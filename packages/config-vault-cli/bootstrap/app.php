@@ -1,0 +1,39 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Kernel;
+use App\Support\VaultLocation;
+use Illuminate\Console\Application as Artisan;
+use KDuma\ConfigVault\Vault;
+use KDuma\LaravelConfigVault\ConfigVault;
+use LaravelZero\Framework\Application;
+use Symfony\Component\Console\Input\InputOption;
+
+$location = VaultLocation::fromArgv($_SERVER['argv'] ?? [], (string) getcwd());
+
+$app = Application::configure(basePath: dirname(__DIR__))->create();
+
+// Unknown commands must fail instead of being proxied to the default command (see App\Kernel).
+$app->singleton(Illuminate\Contracts\Console\Kernel::class, Kernel::class);
+
+// The vault and its project are where the user is, never where the (phar) application lives.
+// All of this happens before the kernel bootstraps, so the .env of the project is the one that gets loaded.
+$app->instance(Vault::class, new Vault($location->vaultDirectory));
+
+// Laravel Zero would bind these under the phar base path, and ExportCommand would guard nothing.
+$app->instance('path.public', $location->projectDirectory.'/public');
+$app->instance('path.storage', $location->projectDirectory.'/storage');
+
+// Same as artisan: {project}/.env (immutable, so real environment variables win).
+$app->useEnvironmentPath($location->projectDirectory);
+
+// Binds the KeyResolver (env reader: Illuminate\Support\Env). The Vault above is kept, the binding uses singletonIf.
+ConfigVault::bind($app);
+
+// --vault-dir is read from argv above; this only lets Symfony accept it.
+Artisan::starting(static function ($artisan): void {
+    $artisan->getDefinition()->addOption(new InputOption('vault-dir', null, InputOption::VALUE_REQUIRED, 'Vault directory (default: ./vault)'));
+});
+
+return $app;

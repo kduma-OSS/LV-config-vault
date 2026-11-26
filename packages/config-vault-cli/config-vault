@@ -1,0 +1,31 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use App\Support\Preflight;
+use App\Support\VaultLocation;
+use Illuminate\Contracts\Console\Kernel;
+use Symfony\Component\Console\Input\ArgvInput;
+use Symfony\Component\Console\Output\ConsoleOutput;
+
+define('LARAVEL_START', microtime(true));
+
+require __DIR__.'/vendor/autoload.php';
+
+// Before anything else is bootstrapped: without sodium nothing in the vault works.
+if (($problem = Preflight::problem()) !== null) {
+    fwrite(STDERR, $problem.PHP_EOL);
+
+    exit(1);
+}
+
+$app = require __DIR__.'/bootstrap/app.php';
+
+$kernel = $app->make(Kernel::class);
+
+$status = $kernel->handle($input = new ArgvInput(VaultLocation::normalizeArgv($_SERVER['argv'])), new ConsoleOutput);
+
+$kernel->terminate($input, $status);
+
+exit($status);

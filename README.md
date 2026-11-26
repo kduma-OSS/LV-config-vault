@@ -9,9 +9,8 @@ This monorepo holds the packages:
 | --- | --- | --- |
 | [`kduma/config-vault`](packages/config-vault/README.md) | Composer | Framework-agnostic core: vault format, crypto, key handling, loader, export. No Illuminate dependency. |
 | [`kduma/laravel-config-vault`](packages/laravel-config-vault/README.md) | Composer | Laravel integration: boot hook, service provider, `vault:*` Artisan commands. Depends on `illuminate/*` only. |
+| [`kduma/config-vault-cli`](packages/config-vault-cli/README.md) | Composer (PHAR only) | Standalone `config-vault` command (Laravel Zero, built into a PHAR): `keys`, `set`, `remove`, `show`, `export`, `check` in any directory with a `vault/`, no Laravel needed. The package contains only the PHAR; its source lives in `packages/config-vault-cli`. |
 | [`@kduma/vite-plugin-config-vault`](packages/vite-plugin-config-vault/README.md) | npm | Vite plugin inlining the plain `VITE_*` / `MIX_*` entries of the vault. |
-
-Planned: `config-vault-cli`, a standalone (Laravel Zero) CLI built on the core and `laravel-config-vault`.
 
 The packages are published to a private [Serverless Registry](https://opensource.duma.sh/systems/serverless-registry), not to Packagist or npmjs.com.
 
@@ -28,6 +27,10 @@ vendor/bin/phpstan analyse
 vendor/bin/pint --test       # without --test it fixes the style
 npm test                     # node --test of the Vite plugin
 ```
+
+The CLI (`packages/config-vault-cli`) is **not** part of the root install: Laravel Zero's own `Illuminate\Foundation` collides with `laravel/framework`, so it has its own
+`composer.json`, `composer.lock` and `vendor/` (`cd packages/config-vault-cli && composer install && vendor/bin/pest && vendor/bin/phpstan analyse`).
+`bin/build-cli-package VERSION` builds the reproducible PHAR and stages the Composer package, see its [README](packages/config-vault-cli/README.md#development).
 
 The root `composer.json` (`kduma/config-vault-monorepo`) is for development only and is never published. It lists the packages as path
 repositories with fixed versions (`0.0.1`) so that `kduma/laravel-config-vault` resolves `kduma/config-vault: ^0.0` locally;

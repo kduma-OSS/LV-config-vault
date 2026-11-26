@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Build the config-vault CLI into a deterministic PHAR and stage it as the Composer package kduma/config-vault-cli
+# (composer.json + bin/config-vault + README + LICENSE). The package is the PHAR only, see packages/config-vault-cli/README.md.
+#
+#   bin/build-cli-package [--box PATH] [--out DIR] VERSION
+#
+# PHP=php85 selects the php binary (default: php). Composer is run with the same binary.
+set -euo pipefail
+# The PHAR records file modes (also of the files Box generates): build with a fixed umask.
+umask 0022
+
+BOX_VERSION=4.7.1
+BOX_SHA256=aedabb38bad96a90868603f118956c3faa662b545c06be66df1b145aba703c0a
+BOX_URL="https://github.com/box-project/box/releases/download/${BOX_VERSION}/box.phar"
+
+usage() {
+    echo "usage: bin/build-cli-package [--box PATH] [--out DIR] VERSION" >&2
+    exit 2
+}
+
+box=""
+out="build/composer-package"
+version=""
+
+while (($#)); do
+    case $1 in
+        --box) box=${2:?--box needs a path}; shift 2 ;;
+        --out) out=${2:?--out needs a directory}; shift 2 ;;
+        -h | --help) usage ;;
+        -*) echo "unknown option: $1" >&2; usage ;;
+        *)
+            [[ -z $version ]] || usage
+            version=$1
+            shift
+            ;;
+    esac
+done
+[[ -n $version ]] || usage
+
+php_bin=${PHP:-php}
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+composer_bin=$(command -v composer) || { echo "composer not found" >&2; exit 1; }
+[[ $out = /* ]] || out="$PWD/$out"
+
+sha256() {
+    sha256sum "$1" | cut -d' ' -f1
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# --- Box, pinned and verified ------------------------------------------------------------------------------------
+if [[ -z $box ]]; then
+    cache="${XDG_CACHE_HOME:-$HOME/.cache}/config-vault-cli"
+    box="$cache/box-$BOX_VERSION.phar"
+    if [[ ! -f $box || $(sha256 "$box") != "$BOX_SHA256" ]]; then
+        mkdir -p "$cache"
+        curl -fsSL --retry 3 -o "$work/box.phar" "$BOX_URL"
+        mv "$work/box.phar" "$box"
+    fi
+fi
+if [[ ! -f $box ]]; then
+    echo "Box not found: $box" >&2
+    exit 1
+fi
+if [[ $(sha256 "$box") != "$BOX_SHA256" ]]; then
+    echo "Box $box has the wrong sha256 (expected $BOX_SHA256, the pinned Box $BOX_VERSION)" >&2
+    exit 1
+fi
+
+# --- Stage a copy of the sources: the developer's vendor/ (with dev dependencies) stays untouched ---------------------
+# The tree mirrors packages/ so the path repositories ../config-vault and ../laravel-config-vault resolve.
+stage="$work/stage"
+mkdir -p "$stage/packages"
+tar -C "$repo/packages" \
+    --exclude='./config-vault-cli/vendor' --exclude='./config-vault-cli/builds' --exclude='./config-vault-cli/VERSION' \
+    --exclude='./config-vault-cli/tests' --exclude='./config-vault-cli/.phpunit.cache' \
+    --exclude='./config-vault/vendor' --exclude='./laravel-config-vault/vendor' \
+    -cf - ./config-vault ./laravel-config-vault ./config-vault-cli | tar -C "$stage/packages" -xf -
+app="$stage/packages/config-vault-cli"
+
+(
+    cd "$app"
+    "$php_bin" "$composer_bin" install --no-dev --optimize-autoloader --classmap-authoritative --no-interaction --no-progress --no-scripts
+)
+
+printf '%s\n' "$version" >"$app/VERSION"
+
+# Same for the files of the stage.
+find "$app" -type f -exec chmod 0644 {} +
+find "$app" -type d -exec chmod 0755 {} +
+
+# --- Compile twice, in two different directories: the hash must not depend on the build location -------------------
+compile() {
+    local dir=$1
+    rm -rf "$dir/builds"
+    (
+        cd "$dir"
+        # --no-restart: Box would otherwise respawn php to set phar.readonly=0 (and could pick up another php.ini)
+        "$php_bin" -d phar.readonly=0 -d memory_limit=-1 "$box" compile --no-restart --no-parallel --sort-compiled-files --no-interaction --silent
+    )
+    [[ -f $dir/builds/config-vault.phar ]] || { echo "Box did not produce builds/config-vault.phar" >&2; exit 1; }
+}
+
+compile "$app"
+first=$(sha256 "$app/builds/config-vault.phar")
+
+cp -a "$stage" "$work/stage2"
+compile "$work/stage2/packages/config-vault-cli"
+second=$(sha256 "$work/stage2/packages/config-vault-cli/builds/config-vault.phar")
+
+if [[ $first != "$second" ]]; then
+    echo "The PHAR is not reproducible: $first != $second" >&2
+    exit 1
+fi
+
+phar="$app/builds/config-vault.phar"
+reported=$("$php_bin" "$phar" --version --no-ansi)
+if [[ $reported != *" $version" ]]; then
+    echo "The PHAR reports '$reported', expected version $version" >&2
+    exit 1
+fi
+
+# --- The Composer package ------------------------------------------------------------------------------------------
+rm -rf "$out"
+mkdir -p "$out/bin"
+cp "$phar" "$out/bin/config-vault"
+chmod 0755 "$out/bin/config-vault"
+cp "$repo/packages/config-vault-cli/README.md" "$out/README.md"
+cp "$repo/LICENSE.md" "$out/LICENSE.md"
+cat >"$out/composer.json" <<'JSON'
+{
+    "name": "kduma/config-vault-cli",
+    "description": "Standalone config-vault CLI as a PHAR: manage the vault of any project without installing Laravel",
+    "keywords": ["kduma", "config", "vault", "secrets", "env", "cli", "phar"],
+    "homepage": "https://github.com/kduma-OSS/LV-config-vault",
+    "license": "MIT",
+    "type": "library",
+    "authors": [
+        {
+            "name": "Krystian Duma",
+            "email": "git@krystian.duma.sh",
+            "role": "Developer"
+        }
+    ],
+    "require": {
+        "php": "^8.5",
+        "ext-sodium": "*"
+    },
+    "bin": ["bin/config-vault"]
+}
+JSON
+
+echo "config-vault-cli $version: $out"
+echo "  bin/config-vault sha256 $first"

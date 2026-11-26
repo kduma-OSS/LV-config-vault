@@ -49,6 +49,76 @@ jobs:
       - name: Pint
         run: vendor/bin/pint --test
 
+  cli:
+    name: CLI (PHAR)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: sodium, mbstring
+          coverage: none
+          tools: composer:v2
+
+      - name: Get Composer cache directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: composer-cli-${{ hashFiles('packages/config-vault-cli/composer.lock') }}
+          restore-keys: composer-cli-
+
+      - name: Install
+        working-directory: packages/config-vault-cli
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Pest
+        working-directory: packages/config-vault-cli
+        run: vendor/bin/pest --fail-on-warning --fail-on-risky --fail-on-deprecation
+
+      - name: PHPStan
+        working-directory: packages/config-vault-cli
+        run: vendor/bin/phpstan analyse --no-progress
+
+      - run: shellcheck bin/build-cli-package
+
+      - name: Build the PHAR and stage the Composer package
+        run: PHP=php bin/build-cli-package 0.0.0-ci
+
+      - name: Pest against the PHAR
+        working-directory: packages/config-vault-cli
+        env:
+          CONFIG_VAULT_PHAR: ${{ github.workspace }}/build/composer-package/bin/config-vault
+        run: vendor/bin/pest tests/Feature/PharTest.php --fail-on-warning --fail-on-risky --fail-on-deprecation
+
+      - name: Install the package into a fresh project and run it
+        run: |
+          project=$(mktemp -d)
+          cd "$project"
+          composer init --no-interaction --name=ci/smoke --stability=dev
+          composer config repositories.cli --json "{\"type\": \"path\", \"url\": \"$GITHUB_WORKSPACE/build/composer-package\", \"options\": {\"symlink\": false}}"
+          composer require --no-interaction --no-progress "kduma/config-vault-cli:@dev"
+          vendor/bin/config-vault --version
+          vendor/bin/config-vault keys dev
+          vendor/bin/config-vault set dev FOO bar --plain
+          vendor/bin/config-vault show dev
+          vendor/bin/config-vault check
+          test "$(vendor/bin/config-vault list --raw | cut -d' ' -f1 | tr '\n' ' ')" = "check completion export help keys list remove set show "
+
+      - name: Install the package next to laravel/framework
+        run: |
+          project=$(mktemp -d)
+          cd "$project"
+          composer init --no-interaction --name=ci/smoke-laravel --stability=dev
+          composer require --no-interaction --no-progress "laravel/framework:^12"
+          composer config repositories.cli --json "{\"type\": \"path\", \"url\": \"$GITHUB_WORKSPACE/build/composer-package\", \"options\": {\"symlink\": false}}"
+          composer require --no-interaction --no-progress "kduma/config-vault-cli:@dev"
+          vendor/bin/config-vault --version
+
   node:
     name: Node 22
     runs-on: ubuntu-latest
