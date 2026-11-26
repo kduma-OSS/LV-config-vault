@@ -43,6 +43,7 @@ php_bin=${PHP:-php}
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 composer_bin=$(command -v composer) || { echo "composer not found" >&2; exit 1; }
 [[ $out = /* ]] || out="$PWD/$out"
+[[ -z $box || $box = /* ]] || box="$PWD/$box" # compile runs in another directory
 
 # The sources come from git (also with --worktree, which lists files with git ls-files).
 if [[ $(git -C "$repo" rev-parse --show-toplevel 2>/dev/null || true) != "$repo" ]]; then
