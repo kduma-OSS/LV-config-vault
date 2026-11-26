@@ -38,6 +38,21 @@ final class VaultException extends \RuntimeException
         return new self(sprintf('Vault: unknown environment "%s" (neither vault/%s.env nor vault/%s.public.key exists).', $env, $env, $env));
     }
 
+    public static function unknownVariant(string $env, string $variant): self
+    {
+        return new self(sprintf('Vault: VAULT_VARIANT is "%s", but vault/%s.%s.env does not exist.', $variant, $env, $variant));
+    }
+
+    public static function missingEnvironment(): self
+    {
+        return new self('Vault: APP_ENV is not set; the vault needs an explicit environment (APP_ENV or --env).');
+    }
+
+    public static function unencryptedCache(): self
+    {
+        return new self('Vault: refusing to cache config without secrets (VAULT_SKIP_ENCRYPTED is set); unset it first.');
+    }
+
     public static function invalidFile(string $path, string $reason): self
     {
         return new self(sprintf('Vault: invalid file %s: %s', $path, $reason));

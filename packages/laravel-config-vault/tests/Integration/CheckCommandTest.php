@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Support\Vault\KeyPair;
+use Support\Vault\KeyResolver;
 use Support\Vault\Vault;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
@@ -36,4 +37,51 @@ it('succeeds when the vault directory does not exist', function (): void {
     $this->artisan('vault:check')->assertSuccessful();
 
     vaultTestSetup();
+});
+
+it('fails for an unknown environment', function (): void {
+    vaultTestKeys('staging');
+
+    $this->artisan('vault:check', ['env' => 'nosuch'])->expectsOutputToContain('unknown environment')->assertFailed();
+});
+
+it('decrypts every entry with --decrypt', function (): void {
+    $pair = vaultTestKeys('staging');
+    file_put_contents(vaultTestDir().'/staging.env', 'A='.KeyPair::seal('staging', 'A', 'x', $pair->publicKey())."\nB=plain\n");
+    file_put_contents(vaultTestDir().'/staging.web.env', 'C='.KeyPair::seal('staging', 'C', 'y', $pair->publicKey())."\n");
+
+    $this->artisan('vault:check', ['env' => 'staging', '--decrypt' => true])->expectsOutputToContain('Decrypted 2 entries')->assertSuccessful();
+    $this->artisan('vault:check', ['env' => 'staging', '--decrypt' => true, '--variant' => 'web'])->expectsOutputToContain('Decrypted 3 entries')->assertSuccessful();
+    $this->artisan('vault:check', ['env' => 'staging', '--decrypt' => true, '--variant' => 'nosuch'])->expectsOutputToContain('does not exist')->assertFailed();
+});
+
+it('defaults --decrypt to APP_ENV when no environment is given', function (): void {
+    $pair = vaultTestKeys('staging');
+    file_put_contents(vaultTestDir().'/staging.env', 'A='.KeyPair::seal('staging', 'A', 'x', $pair->publicKey())."\n");
+    $saved = [$_SERVER['APP_ENV'] ?? null, $_ENV['APP_ENV'] ?? null];
+    $_SERVER['APP_ENV'] = $_ENV['APP_ENV'] = 'staging';
+
+    try {
+        $this->artisan('vault:check', ['--decrypt' => true])->expectsOutputToContain('Decrypted 1 entries of "staging"')->assertSuccessful();
+    } finally {
+        [$_SERVER['APP_ENV'], $_ENV['APP_ENV']] = $saved;
+    }
+});
+
+it('fails --decrypt without the key or with a ciphertext of another key, without touching config', function (): void {
+    $pair = vaultTestKeys('staging', withSecretFile: false);
+    file_put_contents(vaultTestDir().'/staging.env', 'A='.KeyPair::seal('staging', 'A', 'x', $pair->publicKey())."\n");
+
+    $this->artisan('vault:check', ['env' => 'staging', '--decrypt' => true])->expectsOutputToContain('no decryption key')->assertFailed();
+
+    file_put_contents(vaultTestDir().'/staging.decrypt.key', KeyPair::generate()->secretKey()."\n");
+    app()->forgetInstance(KeyResolver::class);
+    $this->artisan('vault:check', ['env' => 'staging', '--decrypt' => true])->expectsOutputToContain('wrong environment key')->assertFailed();
+});
+
+it('reports a corrupt public key by file name', function (): void {
+    file_put_contents(vaultTestDir().'/staging.public.key', "garbage\n");
+    file_put_contents(vaultTestDir().'/staging.env', 'A=vault:v1:abcdef01:QUFB'."\n");
+
+    $this->artisan('vault:check')->expectsOutputToContain('staging.public.key is not a valid key')->assertFailed();
 });

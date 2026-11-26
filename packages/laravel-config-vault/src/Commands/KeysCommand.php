@@ -196,7 +196,7 @@ class KeysCommand extends VaultCommand
 
         if ($rotated) {
             $this->newLine();
-            $this->line(sprintf('Re-encrypted %d file(s). Old ciphertexts and the new key are incompatible with the old ones: commit/deploy the vault files and update VAULT_DECRYPTION_KEY on servers at the same time.', $files));
+            $this->line(sprintf('Re-encrypted %d file(s). Old ciphertexts and the new key are incompatible with the old ones: first set the new VAULT_DECRYPTION_KEY on the servers, then deploy the commit with the vault files (pause auto-deploy in between).', $files));
         }
     }
 }

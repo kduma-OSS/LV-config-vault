@@ -4,19 +4,36 @@ declare(strict_types=1);
 
 namespace App\Console\Commands\Vault;
 
+use Illuminate\Support\Env;
+use Support\Vault\VaultException;
+
 class CheckCommand extends VaultCommand
 {
     #[\Override]
-    protected $signature = 'vault:check {env? : Check only this environment}';
+    protected $signature = 'vault:check {env? : Check only this environment (with --decrypt defaults to APP_ENV)}
+        {--decrypt : Also resolve the key and decrypt every entry that would be loaded (preflight before config:cache)}
+        {--variant= : Variant for --decrypt (default: VAULT_VARIANT)}';
 
     #[\Override]
-    protected $description = 'Check the config vault files for consistency (needs no private key, safe for CI)';
+    protected $description = 'Check the config vault files for consistency (without --decrypt needs no private key, safe for CI)';
 
     #[\Override]
     protected function perform(): int
     {
         $env = $this->argument('env');
-        $problems = $this->vault()->check(is_string($env) && $env !== '' ? $env : null);
+        $env = is_string($env) && $env !== '' ? $env : null;
+
+        if ($this->option('decrypt') && $env === null) {
+            // Deploy scripts (Forge) don't export .env, so default to the app's own APP_ENV.
+            $appEnv = Env::get('APP_ENV');
+            $env = is_string($appEnv) && $appEnv !== '' ? $appEnv : null;
+
+            if ($env === null) {
+                throw new VaultException('Vault: --decrypt needs the environment: set APP_ENV or pass it, e.g. vault:check production --decrypt.');
+            }
+        }
+
+        $problems = $this->vault()->check($env);
 
         foreach ($problems as $problem) {
             $this->components->error($problem);
@@ -26,8 +43,26 @@ class CheckCommand extends VaultCommand
             return self::FAILURE;
         }
 
+        if ($env !== null && $this->option('decrypt')) {
+            $variant = $this->variantOption() ?? $this->envVariant();
+            $vault = $this->vault();
+            $vault->assertLoadable($env, $variant);
+            $count = count($vault->decrypt($env, $vault->entries($env, $variant), $this->resolver()));
+
+            $this->components->info(sprintf('Decrypted %d entries of "%s"%s.', $count, $env, $variant !== null ? sprintf(' (variant "%s")', $variant) : ''));
+
+            return self::SUCCESS;
+        }
+
         $this->components->info('The vault is consistent.');
 
         return self::SUCCESS;
+    }
+
+    private function envVariant(): ?string
+    {
+        $variant = Env::get('VAULT_VARIANT');
+
+        return is_string($variant) && $variant !== '' ? $variant : null;
     }
 }

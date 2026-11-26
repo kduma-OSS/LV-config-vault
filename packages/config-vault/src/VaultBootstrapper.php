@@ -36,11 +36,16 @@ final readonly class VaultBootstrapper
         $input = $console ? new ArgvInput : null;
         $command = $console ? self::commandName($_SERVER['argv'] ?? []) : null;
 
+        // Test runners must never see the vault (a parent process may set any APP_ENV).
+        if ($command === 'test' || $command === 'dusk' || str_starts_with((string) $command, 'dusk:')) {
+            return;
+        }
+
         // vault:* commands work on the files, never on the loaded vault. With cached config Laravel skips .env,
         // so it is loaded here to make VAULT_DECRYPTION_KEY from it visible.
         if ($command !== null && str_starts_with($command, 'vault:')) {
             if ($app->configurationIsCached()) {
-                self::loadDotenv($app);
+                self::loadDotenv($app, $input);
             }
 
             return;
@@ -56,23 +61,61 @@ final readonly class VaultBootstrapper
             return;
         }
 
-        // No guessing: Laravel would fall back to "production" here, the vault needs an explicit environment.
-        $argvEnv = $input?->getParameterOption('--env');
-        $env = is_string($argvEnv) && $argvEnv !== '' ? $argvEnv : self::string('APP_ENV');
-
-        if ($env === null || ($env === 'testing' && ! self::truthy('VAULT_FORCE'))) {
-            return;
-        }
-
         // Exact command names only (abbreviations are not resolved). Bare artisan, --help and -h only describe.
-        $soft = $input !== null && ($command === null || in_array($command, self::SOFT_COMMANDS, true) || $input->hasParameterOption(['--help', '-h']));
-        $keys = $soft || self::truthy('VAULT_SKIP_ENCRYPTED') ? null : $app->make(KeyResolver::class);
+        $soft = $input !== null && ($command === null || in_array($command, self::SOFT_COMMANDS, true) || self::wantsHelp($_SERVER['argv'] ?? []));
+        $variant = self::string('VAULT_VARIANT');
 
         try {
-            (new self($vault, Env::getRepository(), $keys))->load($env, self::string('VAULT_VARIANT'));
+            // No guessing: Laravel would fall back to "production" here, the vault needs an explicit environment.
+            $argvEnv = $input?->getParameterOption('--env');
+            $env = is_string($argvEnv) && $argvEnv !== '' ? $argvEnv : self::string('APP_ENV');
+
+            if ($env === null && $soft) {
+                return;
+            }
+
+            if ($env === null) {
+                throw VaultException::missingEnvironment();
+            }
+
+            if ($env === 'testing' && ! self::truthy('VAULT_FORCE')) {
+                return;
+            }
+
+            if (self::truthy('VAULT_SKIP_ENCRYPTED') && in_array($command, ['config:cache', 'optimize'], true)) {
+                throw VaultException::unencryptedCache();
+            }
+
+            if (! $soft) {
+                $vault->assertLoadable($env, $variant);
+            }
+
+            $keys = $soft || self::truthy('VAULT_SKIP_ENCRYPTED') ? null : $app->make(KeyResolver::class);
+
+            (new self($vault, Env::getRepository(), $keys))->load($env, $variant);
         } catch (VaultException $e) {
             self::writeErrorAndDie($e);
         }
+    }
+
+    /**
+     * -h or --help as whole tokens, before a "--" separator.
+     *
+     * @param  array<int|string, mixed>  $argv
+     */
+    private static function wantsHelp(array $argv): bool
+    {
+        foreach (array_slice($argv, 1) as $token) {
+            if ($token === '--') {
+                return false;
+            }
+
+            if ($token === '-h' || $token === '--help') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -97,10 +140,22 @@ final readonly class VaultBootstrapper
         return null;
     }
 
-    private static function loadDotenv(Application $app): void
+    /** Same choice as LoadEnvironmentVariables::checkForSpecificEnvironmentFile(): .env.{--env or APP_ENV} if it exists, else .env. */
+    private static function loadDotenv(Application $app, ?ArgvInput $input): void
     {
+        $file = $app->environmentFile();
+        $argvEnv = $input?->hasParameterOption('--env') ? $input->getParameterOption('--env') : null;
+
+        foreach ([$argvEnv, Env::get('APP_ENV')] as $env) {
+            if (is_string($env) && $env !== '' && is_file($app->environmentPath().DIRECTORY_SEPARATOR.$file.'.'.$env)) {
+                $file .= '.'.$env;
+
+                break;
+            }
+        }
+
         try {
-            Dotenv::create(Env::getRepository(), $app->environmentPath(), $app->environmentFile())->safeLoad();
+            Dotenv::create(Env::getRepository(), $app->environmentPath(), $file)->safeLoad();
         } catch (InvalidFileException $e) {
             self::writeErrorAndDie($e);
         }

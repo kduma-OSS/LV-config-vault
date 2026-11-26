@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Support\Vault;
 
 use Dotenv\Exception\InvalidFileException;
+use Dotenv\Parser\Entry;
 use Dotenv\Parser\Parser;
 use Illuminate\Contracts\Foundation\Application;
 
@@ -28,7 +29,7 @@ final readonly class Vault
 
     public static function isEncrypted(string $value): bool
     {
-        return str_starts_with($value, KeyPair::PREFIX);
+        return str_starts_with($value, 'vault:'); // anything with this prefix is a ciphertext, a malformed one is an error
     }
 
     public function directory(): string
@@ -108,23 +109,15 @@ final readonly class Vault
      */
     public function readLayer(string $path): array
     {
-        $content = is_file($path) ? file_get_contents($path) : false;
-
-        if ($content === false) {
-            throw VaultException::invalidFile(basename($path), 'cannot read file');
-        }
-
-        try {
-            $parsed = (new Parser)->parse($content);
-        } catch (InvalidFileException $e) {
-            throw VaultException::invalidFile(basename($path), $e->getMessage());
-        }
-
         $entries = [];
 
-        foreach ($parsed as $entry) {
+        foreach ($this->parse($path) as $entry) {
             $raw = $entry->getValue()->map(static fn ($value): string => $value->getChars())->getOrElse('');
             $encrypted = self::isEncrypted($raw);
+
+            if ($encrypted && KeyPair::ciphertextKeyId($raw) === null) {
+                throw VaultException::invalidFile(basename($path), sprintf('%s starts with "vault:" but is not in the vault:v1:<kid>:<base64> format', $entry->getName()));
+            }
 
             if ($encrypted && basename($path) === 'default.env') {
                 throw VaultException::invalidFile('default.env', 'it belongs to all environments and must contain plain values only; move encrypted values to {env}.env');
@@ -134,6 +127,38 @@ final readonly class Vault
         }
 
         return $entries;
+    }
+
+    /** @return list<Entry> */
+    private function parse(string $path): array
+    {
+        $content = is_file($path) ? file_get_contents($path) : false;
+
+        if ($content === false) {
+            throw VaultException::invalidFile(basename($path), 'cannot read file');
+        }
+
+        try {
+            return (new Parser)->parse($content);
+        } catch (InvalidFileException $e) {
+            throw VaultException::invalidFile(basename($path), $e->getMessage());
+        }
+    }
+
+    /** Fails loudly where the vault is meant to be loaded: unknown environment or a variant without a file. */
+    public function assertLoadable(string $env, ?string $variant): void
+    {
+        if ($env === 'default') {
+            throw VaultException::invalidName('environment', $env);
+        }
+
+        if (! $this->isKnownEnvironment($env)) {
+            throw VaultException::unknownEnvironment($env);
+        }
+
+        if ($variant !== null && $variant !== '' && ! is_file($this->layerPath($env, $variant))) {
+            throw VaultException::unknownVariant($env, $variant);
+        }
     }
 
     /** An environment exists once it has a base layer or a key pair. */
@@ -173,8 +198,8 @@ final readonly class Vault
      */
     public function check(?string $env = null): array
     {
-        if ($env !== null && ! self::isValidName($env)) {
-            throw VaultException::invalidName('environment', $env);
+        if ($env !== null) {
+            $this->assertLoadable($env, null);
         }
 
         $paths = glob($this->directory.'/*.env') ?: [];
@@ -187,7 +212,7 @@ final readonly class Vault
 
             if ($file === 'default.env') {
                 $layerEnv = null;
-            } elseif (preg_match('/^('.self::NAME_PATTERN.')(\.'.self::NAME_PATTERN.')?\.env\z/', $file, $m) === 1) {
+            } elseif (preg_match('/^('.self::NAME_PATTERN.')(\.'.self::NAME_PATTERN.')?\.env\z/', $file, $m) === 1 && $m[1] !== 'default') {
                 $layerEnv = $m[1];
             } else {
                 $problems[] = sprintf('Vault: %s is not a valid layer file name ({env}.env or {env}.{variant}.env).', $file);
@@ -207,6 +232,12 @@ final readonly class Vault
                 continue;
             }
 
+            $counts = array_count_values(array_map(static fn (Entry $e): string => $e->getName(), $this->parse($path)));
+
+            foreach (array_keys(array_filter($counts, static fn (int $n): bool => $n > 1)) as $name) {
+                $problems[] = sprintf('Vault: %s is defined more than once in %s (the last one wins).', $name, $file);
+            }
+
             foreach ($entries as $entry) {
                 if (! $entry->encrypted || $layerEnv === null) {
                     continue;
@@ -223,9 +254,7 @@ final readonly class Vault
 
                 $kid = KeyPair::ciphertextKeyId($entry->rawValue);
 
-                if ($kid === null) {
-                    $problems[] = sprintf('Vault: %s in %s is not in the vault:v1:<kid>:<base64> format.', $entry->name, $file);
-                } elseif ($keyIds[$layerEnv] !== null && $kid !== $keyIds[$layerEnv]) {
+                if ($keyIds[$layerEnv] !== null && $kid !== $keyIds[$layerEnv]) {
                     $problems[] = sprintf('Vault: %s in %s was encrypted with a different key (kid %s, current %s); re-encrypt it with vault:set or rotate.', $entry->name, $file, $kid, $keyIds[$layerEnv]);
                 }
             }
@@ -241,6 +270,12 @@ final readonly class Vault
 
         if ($content === false || trim($content) === '') {
             throw VaultException::missingPublicKey($env);
+        }
+
+        try {
+            KeyPair::keyId(trim($content));
+        } catch (VaultException) {
+            throw VaultException::invalidKey(sprintf('expected base64 of %d bytes', SODIUM_CRYPTO_BOX_PUBLICKEYBYTES), $env.'.public.key');
         }
 
         return trim($content);

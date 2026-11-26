@@ -138,15 +138,6 @@ it('lets --env win over APP_ENV', function (): void {
     expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello');
 });
 
-it('does not guess production without APP_ENV or --env', function (): void {
-    ($this->setEnv)('APP_ENV', null);
-    copy($this->base.'/vault/vaulttest.env', $this->base.'/vault/production.env');
-
-    ($this->bootstrap)();
-
-    expect(Env::get('VAULT_TEST_PLAIN'))->toBeNull();
-});
-
 it('leaves the vault alone for vault:* commands and never resolves a key', function (array $argv): void {
     ($this->setEnv)('VAULT_DECRYPTION_KEY', null);
     ($this->setEnv)('VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST', $this->countingCommand);
@@ -273,20 +264,23 @@ it('loads only plain entries with VAULT_SKIP_ENCRYPTED', function (): void {
 });
 
 /** Runs the application bootstrap in a separate PHP process, as the vault dies with exit() on errors. */
-function vaultBootstrapInSubprocess(string $base, array $env): Process
+function vaultBootstrapInSubprocess(string $base, array $env, array $args = ['about']): Process
 {
     $script = $base.'/boot.php';
     file_put_contents($script, '<?php require '.var_export(base_path('vendor/autoload.php'), true).';'
-        .' $app = new App\Application($argv[1]);'
+        .' $base = $argv[1]; $_SERVER["argv"] = ["artisan", ...array_slice($argv, 2)];'
+        .' $app = new App\Application($base);'
         .' $app->bootstrapWith([Illuminate\Foundation\Bootstrap\LoadEnvironmentVariables::class]);'
         .' echo "booted";');
 
-    $process = new Process([PHP_BINARY, $script, $base], null, $env + [
+    $process = new Process([PHP_BINARY, $script, $base, ...$args], null, $env + [
         'VAULT_DECRYPTION_KEY' => false,
         'VAULT_DECRYPTION_KEY_VAULTTEST' => false,
         'VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST' => false,
         'VAULT_SKIP_ENCRYPTED' => false,
         'VAULT_FORCE' => false,
+        'VAULT_VARIANT' => false,
+        'APP_ENV' => false,
     ]);
     $process->run();
 
@@ -348,4 +342,85 @@ it('runs the key command once for config:cache and then boots from the cache wit
     expect($cached->getExitCode())->toBe(0, $cached->getOutput().$cached->getErrorOutput())
         ->and($cached->getOutput())->toContain('s3cret')
         ->and(($this->runs)())->toBe(1);
+});
+
+it('fails loudly without an environment, with an unknown one or with a missing variant', function (array $env, array $args, string $message): void {
+    $process = vaultBootstrapInSubprocess($this->base, $env, $args);
+
+    expect($process->getExitCode())->toBe(1)
+        ->and($process->getOutput())->not->toContain('booted')
+        ->and($process->getErrorOutput())->toContain($message);
+})->with([
+    'no APP_ENV' => [[], ['about'], 'APP_ENV is not set'],
+    'unknown env' => [['APP_ENV' => 'nosuch'], ['about'], 'unknown environment "nosuch"'],
+    'unknown --env' => [[], ['about', '--env=nosuch'], 'unknown environment "nosuch"'],
+    'missing variant' => [['APP_ENV' => 'vaulttest', 'VAULT_VARIANT' => 'web', 'VAULT_DECRYPTION_KEY' => 'x'], ['about'], 'vaulttest.web.env does not exist'],
+    'skip encrypted with config:cache' => [['APP_ENV' => 'vaulttest', 'VAULT_SKIP_ENCRYPTED' => '1'], ['config:cache'], 'refusing to cache config without secrets'],
+    'skip encrypted with optimize' => [['APP_ENV' => 'vaulttest', 'VAULT_SKIP_ENCRYPTED' => '1'], ['optimize'], 'refusing to cache config without secrets'],
+]);
+
+it('keeps soft commands working without an environment, with an unknown one or with a missing variant', function (array $env, array $args): void {
+    $process = vaultBootstrapInSubprocess($this->base, $env, $args);
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())->and($process->getOutput())->toBe('booted');
+})->with([
+    'package:discover without APP_ENV' => [[], ['package:discover']],
+    'list unknown env' => [['APP_ENV' => 'nosuch'], ['list']],
+    'vault:check without APP_ENV' => [[], ['vault:check']],
+    'config:clear missing variant' => [['APP_ENV' => 'vaulttest', 'VAULT_VARIANT' => 'web'], ['config:clear']],
+    '--help' => [[], ['migrate', '--help']],
+]);
+
+it('never loads the vault for artisan test and dusk', function (array $argv): void {
+    ($this->setEnv)('VAULT_DECRYPTION_KEY', null);
+    ($this->setEnv)('VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST', $this->countingCommand);
+    $_SERVER['argv'] = $argv;
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBeNull()
+        ->and(Env::get('VAULT_TEST_SECRET'))->toBeNull()
+        ->and(($this->runs)())->toBe(0);
+})->with([
+    'test' => [['artisan', 'test']],
+    'test with options' => [['artisan', 'test', '--env=vaulttest', '--parallel']],
+    'dusk' => [['artisan', 'dusk']],
+    'dusk:chrome-driver' => [['artisan', 'dusk:chrome-driver']],
+]);
+
+it('matches -h and --help only as whole tokens before a -- separator', function (array $argv): void {
+    ($this->setEnv)('VAULT_DECRYPTION_KEY', null);
+    ($this->setEnv)('VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST', $this->countingCommand);
+    $_SERVER['argv'] = $argv;
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_SECRET'))->toBe('s3cret')->and(($this->runs)())->toBe(1);
+})->with([
+    '-hx' => [['artisan', 'about', '-hx']],
+    '--helpful' => [['artisan', 'about', '--helpful']],
+    'after --' => [['artisan', 'about', '--', '-h']],
+]);
+
+it('loads .env.{env} for vault:* commands with cached config when it exists, else .env', function (): void {
+    ($this->setEnv)('VAULT_DECRYPTION_KEY', null);
+    file_put_contents($this->base.'/bootstrap/cache/config.php', '<?php return [];');
+    file_put_contents($this->base.'/.env', "VAULT_DECRYPTION_KEY=from-dotenv\n");
+    file_put_contents($this->base.'/.env.vaulttest', "VAULT_DECRYPTION_KEY=from-specific\n");
+    $_SERVER['argv'] = ['artisan', 'vault:list', 'vaulttest'];
+
+    ($this->bootstrap)();
+    expect(Env::get('VAULT_DECRYPTION_KEY'))->toBe('from-specific');
+
+    // --env wins over APP_ENV; a file that does not exist falls back to .env
+    Env::getRepository()->clear('VAULT_DECRYPTION_KEY');
+    ($this->setEnv)('APP_ENV', 'other');
+    $_SERVER['argv'] = ['artisan', 'vault:list', 'vaulttest', '--env=vaulttest'];
+    ($this->bootstrap)();
+    expect(Env::get('VAULT_DECRYPTION_KEY'))->toBe('from-specific');
+
+    Env::getRepository()->clear('VAULT_DECRYPTION_KEY');
+    $_SERVER['argv'] = ['artisan', 'vault:list', 'vaulttest'];
+    ($this->bootstrap)();
+    expect(Env::get('VAULT_DECRYPTION_KEY'))->toBe('from-dotenv');
 });

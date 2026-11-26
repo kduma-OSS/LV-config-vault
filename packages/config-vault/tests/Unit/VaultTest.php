@@ -38,12 +38,34 @@ it('merges layers in order with attribution', function (): void {
 });
 
 it('detects encrypted values', function (): void {
-    file_put_contents($this->dir.'/local.env', "A=vault:v1:AAAA\nB=plain\n");
+    file_put_contents($this->dir.'/local.env', "A=vault:v1:abcdef01:QUFB\nB=plain\n");
     $entries = (new Vault($this->dir))->entries('local', null);
 
     expect($entries['A']->encrypted)->toBeTrue()
         ->and($entries['B']->encrypted)->toBeFalse()
         ->and(Vault::isEncrypted('vault:v1:x'))->toBeTrue();
+});
+
+it('rejects a malformed vault: value instead of loading it as a literal', function (string $value): void {
+    file_put_contents($this->dir.'/local.env', 'A='.$value."\n");
+
+    (new Vault($this->dir))->entries('local', null);
+})->with(['vault:v2:AAAA', 'vault:v1:AAAA', 'vault:plain', 'vault:v1:zzzzzzzz:AAAA'])->throws(VaultException::class, 'A starts with "vault:"');
+
+it('names a corrupt public key file', function (): void {
+    file_put_contents($this->dir.'/local.public.key', "not-a-key\n");
+
+    (new Vault($this->dir))->publicKey('local');
+})->throws(VaultException::class, 'local.public.key is not a valid key');
+
+it('refuses to load an unknown environment or a variant without a file', function (): void {
+    file_put_contents($this->dir.'/local.env', "A=1\n");
+    $vault = new Vault($this->dir);
+    $vault->assertLoadable('local', null);
+
+    expect(fn () => $vault->assertLoadable('nosuch', null))->toThrow(VaultException::class, 'unknown environment')
+        ->and(fn () => $vault->assertLoadable('local', 'web'))->toThrow(VaultException::class, 'local.web.env does not exist')
+        ->and(fn () => $vault->check('nosuch'))->toThrow(VaultException::class, 'unknown environment');
 });
 
 it('encrypts with the public key of the env', function (): void {
@@ -125,7 +147,10 @@ it('checks the vault without any private key', function (): void {
     file_put_contents($this->dir.'/default.env', "A=1\n");
     expect($vault->check())->toBe([]);
 
-    file_put_contents($this->dir.'/local.web.env', 'OLD='.KeyPair::seal('local', 'OLD', 'x', $stale->publicKey())."\nBAD=vault:v1:AAAA\n");
+    file_put_contents($this->dir.'/local.web.env', 'OLD='.KeyPair::seal('local', 'OLD', 'x', $stale->publicKey())."\n");
+    file_put_contents($this->dir.'/local.bad.env', "BAD=vault:v1:AAAA\n");
+    file_put_contents($this->dir.'/local.dup.env', "D=1\nD=2\n");
+    file_put_contents($this->dir.'/default.x.env', "A=1\n");
     file_put_contents($this->dir.'/staging.env', 'S='.KeyPair::seal('staging', 'S', 'x', $pair->publicKey())."\n");
     file_put_contents($this->dir.'/a.b.c.env', "A=1\n");
     file_put_contents($this->dir.'/broken.env', "=x\n");
@@ -133,7 +158,9 @@ it('checks the vault without any private key', function (): void {
     $problems = implode("\n", $vault->check());
 
     expect($problems)->toContain('OLD in local.web.env was encrypted with a different key')
-        ->toContain('BAD in local.web.env is not in the vault:v1')
+        ->toContain('local.bad.env: BAD starts with "vault:" but is not in the vault:v1')
+        ->toContain('D is defined more than once in local.dup.env')
+        ->toContain('default.x.env is not a valid layer file name')
         ->toContain('public key for environment "staging" not found')
         ->toContain('a.b.c.env is not a valid layer file name')
         ->toContain('broken.env')
