@@ -16,6 +16,11 @@
     newRows: [], // {name, section}
     editing: null, // {col, name, kind: 'plain'|'secret'}
     filter: '',
+    missingIn: '',
+    reveal: false,
+    revealKey: null,
+    revealed: null, // {at, col, name, value, timer}
+    extraSections: [],
     dead: false,
     busy: false,
     saveBlocked: false,
@@ -65,6 +70,7 @@
 
   function lock(message) {
     state.dead = true;
+    hideReveal(false);
     $('overlay-msg').textContent = message;
     $('overlay').hidden = false;
     const dlg = $('modal');
@@ -72,16 +78,17 @@
     for (const control of document.querySelectorAll('button, input, select')) control.disabled = true;
   }
 
-  async function api(path, body) {
+  async function api(path, body, extra = {}) {
     const init = { credentials: 'same-origin', headers: {} };
     if (body !== undefined) {
       init.method = 'POST';
       init.headers['Content-Type'] = 'application/json';
       init.headers['X-Vault-CSRF'] = state.csrf;
+      Object.assign(init.headers, extra.headers || {});
       init.body = JSON.stringify(body);
     }
     const res = await fetch(path, init);
-    if (res.status === 401 || res.status === 403) {
+    if (res.status === 401 || (res.status === 403 && !extra.soft403)) {
       lock('Session expired or invalid. Start the editor again and open the new URL.');
       throw new AuthError('auth');
     }
@@ -119,6 +126,8 @@
     startPinging(json.idleSeconds);
     state.vaultDir = json.vault && json.vault.directory ? json.vault.directory : '';
     state.problems = json.problems || [];
+    state.reveal = json.reveal === true;
+    if (typeof json.revealKey === 'string') state.revealKey = json.revealKey;
     adoptMatrix(json.matrix);
     render();
   }
@@ -133,6 +142,7 @@
     const sections = [];
     for (const s of state.matrix.sections || []) if (s !== null && !sections.includes(s)) sections.push(s);
     for (const r of state.newRows) if (r.section && !sections.includes(r.section)) sections.push(r.section);
+    for (const x of state.extraSections) if (!sections.includes(x)) sections.push(x);
     return sections;
   }
 
@@ -152,14 +162,15 @@
     clearSnapshot();
     if (!$('modal-save').hidden && $('modal').open) $('modal').close();
   }
+  const isVarOp = (c) => c.op === 'set' || c.op === 'remove';
 
   function pendingFor(col, name) {
-    return state.queue.find((c) => c.column === col && c.name === name) || null;
+    return state.queue.find((c) => isVarOp(c) && c.column === col && c.name === name) || null;
   }
 
   function enqueue(change) {
     touched();
-    const existing = state.queue.findIndex((c) => c.column === change.column && c.name === change.name);
+    const existing = state.queue.findIndex((c) => c.op === change.op && c.column === change.column && c.name === change.name || (isVarOp(c) && isVarOp(change) && c.column === change.column && c.name === change.name));
     if (existing >= 0) {
       wipe(state.queue[existing]);
       state.queue.splice(existing, 1, change);
@@ -192,6 +203,7 @@
     for (const c of state.queue) wipe(c);
     state.queue.length = 0;
     state.newRows.length = 0;
+    state.extraSections.length = 0;
     state.editing = null;
     render();
   }
@@ -205,6 +217,9 @@
     }
     const changes = state.queue.map((c) => {
       const out = { op: c.op, column: c.column, name: c.name };
+      if (c.op === 'add-section' || c.op === 'remove-section') {
+        if (c.before) out.before = c.before;
+      }
       if (c.op === 'set') {
         out.value = c.value;
         out.mode = c.mode;
@@ -223,6 +238,8 @@
     renderGrid();
     renderQueue();
     renderSectionSelect();
+    renderMissingSelect();
+    renderRevealNote();
     if (focusTarget) {
       const target = focusTarget;
       focusTarget = null;
@@ -255,6 +272,121 @@
     $('add-section-name').hidden = select.value !== '__new';
   }
 
+  function renderMissingSelect() {
+    const select = $('missing-filter');
+    const current = state.missingIn;
+    select.replaceChildren(
+      el('option', { value: '', text: 'Missing in: any' }),
+      ...state.matrix.columns.map((c) => el('option', { value: c.id, text: 'Missing in ' + colLabel(c) })),
+    );
+    select.value = state.matrix.columns.some((c) => c.id === current) ? current : '';
+    state.missingIn = select.value;
+  }
+
+  function renderRevealNote() {
+    const note = $('reveal-note');
+    note.hidden = !(state.reveal && !state.revealKey);
+    note.textContent = 'Reveal is available only in the first page load; restart the editor.';
+  }
+
+  // ---------- reveal (the plaintext lives only in state.revealed and in one read-only element) ----------
+  function hideReveal(redraw = true) {
+    const r = state.revealed;
+    if (!r) return;
+    clearTimeout(r.timer);
+    if (r.node) { r.node.textContent = ''; r.node.remove(); }
+    r.node = null;
+    r.value = '';
+    state.revealed = null;
+    if (redraw && !state.dead) render();
+  }
+
+  async function revealCell(at, originCol, name) {
+    hideReveal();
+    if (!state.revealKey) { toast('Reveal is available only in the first page load; restart the editor.', true); return; }
+    const { status, ok, json } = await api('/api/reveal', { column: originCol, name }, { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true });
+    if (status === 403) { toast('Reveal key rejected. Restart the editor.', true); return; }
+    if (status === 422) { toast((json && json.messages && json.messages[0]) || (json && json.message) || 'Cannot reveal this value.', true); return; }
+    if (!ok || !json || typeof json.value !== 'string') { toast('Reveal failed.', true); return; }
+    const entry = { at, col: originCol, name, value: json.value, node: null, timer: null };
+    entry.timer = setTimeout(() => hideReveal(), 15000);
+    state.revealed = entry;
+    json.value = '';
+    focusTarget = null;
+    render();
+  }
+
+  function revealedNode(at, col, name) {
+    const r = state.revealed;
+    if (!r || r.at !== at || r.col !== col || r.name !== name) return null;
+    const node = el('span', { class: 'revealed', tabindex: '0', role: 'textbox', 'aria-readonly': 'true', 'aria-label': 'Revealed value of ' + name + ' (hides after 15 seconds)' });
+    node.textContent = r.value;
+    node.addEventListener('blur', () => { if (state.revealed && state.revealed.node === node) hideReveal(); });
+    node.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideReveal(); });
+    r.node = node;
+    focusTarget = node;
+    return node;
+  }
+
+  function revealButton(at, originCol, name, label) {
+    if (!state.reveal || !state.revealKey) return null;
+    return btn('reveal', 'Reveal the secret for 15 seconds', () => guarded(() => revealCell(at, originCol, name)), 'Reveal ' + label);
+  }
+
+  function removeEverywhere(row) {
+    touched();
+    const skipped = [];
+    let n = 0;
+    for (const col of state.matrix.columns) {
+      const cell = row.cells[col.id];
+      if (!cell || (cell.state !== 'plain' && cell.state !== 'encrypted')) continue;
+      if (!col.editable) { skipped.push(colLabel(col)); continue; }
+      const i = state.queue.findIndex((c) => isVarOp(c) && c.column === col.id && c.name === row.name);
+      if (i >= 0) { wipe(state.queue[i]); state.queue.splice(i, 1); }
+      state.queue.push({ id: ++seq, op: 'remove', column: col.id, name: row.name });
+      n++;
+    }
+    if (skipped.length) toast(row.name + ' is also defined in read-only column(s): ' + skipped.join(', '), true);
+    if (!n && !skipped.length) toast(row.name + ' is not defined in any column.', true);
+    render();
+  }
+
+  function openSections() {
+    const editable = state.matrix.columns.filter((c) => c.editable);
+    const colSelect = (label) => el('select', { 'aria-label': label }, editable.map((c) => el('option', { value: c.id, text: colLabel(c) + ' (' + c.file + ')' })));
+    const known = allSections();
+    const addCol = colSelect('Column of the new section');
+    const addName = el('input', { type: 'text', 'aria-label': 'New section name', placeholder: 'Section name', autocomplete: 'off' });
+    const before = el('select', { 'aria-label': 'Place the new section before' }, [el('option', { value: '', text: 'at the end' }), ...known.map((x) => el('option', { value: x, text: 'before ' + x }))]);
+    const addForm = el('form', { class: 'sec-form', autocomplete: 'off', on: { submit: (e) => {
+      e.preventDefault();
+      const name = addName.value.trim();
+      if (!name) { toast('Enter a section name.', true); return; }
+      const change = { id: ++seq, op: 'add-section', column: addCol.value, name };
+      if (before.value) change.before = before.value;
+      if (!state.extraSections.includes(name)) state.extraSections.push(name);
+      enqueue(change);
+      $('modal').close();
+    } } }, [addCol, addName, before, el('button', { type: 'submit', text: 'Queue add section' })]);
+
+    const rmCol = colSelect('Column of the section to remove');
+    const rmName = el('select', { 'aria-label': 'Section to remove' }, known.map((x) => el('option', { value: x, text: x })));
+    const rmForm = el('form', { class: 'sec-form', on: { submit: (e) => {
+      e.preventDefault();
+      if (!rmName.value) return;
+      enqueue({ id: ++seq, op: 'remove-section', column: rmCol.value, name: rmName.value });
+      $('modal').close();
+    } } }, [rmCol, rmName, el('button', { type: 'submit', text: 'Queue remove section' })]);
+
+    setModal('Sections', [
+      el('h3', { text: 'Add a section' }), addForm,
+      el('h3', { text: 'Remove an empty section' }),
+      el('p', { class: 'hint', text: 'Sections are per column file; only a section without variables in that file can be removed (the server rejects others).' }),
+      rmForm,
+    ]);
+    addName.focus();
+  }
+
   function renderGrid() {
     const table = $('grid');
     const cols = state.matrix.columns;
@@ -272,7 +404,8 @@
 
     const body = el('tbody');
     const needle = state.filter.trim().toLowerCase();
-    const rows = allRows().filter((r) => !needle || r.name.toLowerCase().includes(needle));
+    const rows = allRows().filter((r) => (!needle || r.name.toLowerCase().includes(needle))
+      && (!state.missingIn || ((r.cells[state.missingIn] || { state: 'missing' }).state === 'missing')));
     const groups = [{ title: '(no section)', section: null }, ...allSections().map((s) => ({ title: s, section: s }))];
     let shown = 0;
     for (const group of groups) {
@@ -292,6 +425,12 @@
       name.append(el('button', {
         class: 'link rm-new', type: 'button', text: '✕', title: 'Remove this new row', 'aria-label': 'Remove new row ' + row.name,
         on: { click: () => { state.newRows = state.newRows.filter((r) => r.name !== row.name); render(); } },
+      }));
+    }
+    if (!row.isNew) {
+      name.append(el('button', {
+        class: 'link rm-all', type: 'button', text: '⌫', title: 'Remove this variable from every column', 'aria-label': 'Remove variable ' + row.name + ' everywhere',
+        on: { click: () => removeEverywhere(row) },
       }));
     }
     tr.append(name);
@@ -368,6 +507,10 @@
         if (cell.kid) box.append(el('span', { class: 'kid', title: 'Key id', text: cell.kid }));
         const b = fpBadge(cell.fingerprint, '(of the ciphertext)');
         if (b) box.append(b);
+        const shown = revealedNode(col.id, col.id, row.name);
+        const rb = shown ? null : revealButton(col.id, col.id, row.name, label);
+        if (shown) box.append(shown);
+        if (rb) box.append(rb);
         if (canSecret) {
           const acts = el('span', { class: 'actions' }, [
             btn('replace secret', 'Replace secret', () => startEdit(col, row, 'secret'), 'Replace secret ' + label),
@@ -388,6 +531,12 @@
           box.append(el('span', { class: 'val static', title: value, text: value === '' ? '(empty)' : value }));
         } else if (origin && origin.state === 'encrypted') {
           box.append(el('span', { class: 'origin', title: 'Encrypted in ' + cell.inheritedFrom, text: '🔒' }));
+          const shown = revealedNode(col.id, cell.inheritedFrom, row.name);
+          if (shown) box.append(shown);
+          else {
+            const rb = revealButton(col.id, cell.inheritedFrom, row.name, row.name + ' from ' + cell.inheritedFrom);
+            if (rb) box.append(rb);
+          }
         }
         if (canEdit) {
           const acts = el('span', { class: 'actions' }, [btn('override', 'Override in this layer', () => startEdit(col, row, 'plain'), 'Override ' + label)]);
@@ -452,6 +601,8 @@
 
   function describe(change) {
     if (change.op === 'remove') return 'remove';
+    if (change.op === 'add-section') return 'add section';
+    if (change.op === 'remove-section') return 'remove section';
     if (change.mode === 'secret') return 'set secret';
     return 'set ' + change.mode;
   }
@@ -471,6 +622,7 @@
       const what = el('div', { class: 'what' }, [
         el('div', {}, [el('span', { class: 'q-name', text: c.name }), ' ', el('span', { class: 'q-col', text: '· ' + c.column + ' · ' + describe(c) })]),
       ]);
+      if (c.op === 'add-section' || c.op === 'remove-section') what.firstChild.firstChild.textContent = 'section ' + c.name;
       if (c.op === 'set') {
         what.append(el('div', { class: 'q-val', text: c.mode === 'secret' ? '•••• (new secret)' : (c.value === '' ? '(empty)' : c.value) }));
       }
@@ -582,6 +734,7 @@
     state.queue = state.queue.filter((c) => !sent.has(c.id));
     state.rev++;
     state.newRows = state.newRows.filter((r) => state.queue.some((c) => c.name === r.name));
+    state.extraSections = state.extraSections.filter((x) => state.queue.some((c) => c.section === x || (c.op === 'add-section' && c.name === x)));
     state.editing = null;
     adoptMatrix(json.matrix);
     if ($('modal').open) $('modal').close();
@@ -653,6 +806,9 @@
   }
 
   function init() {
+    $('missing-filter').addEventListener('change', (e) => { state.missingIn = e.target.value; renderGrid(); });
+    $('sections-btn').addEventListener('click', openSections);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) hideReveal(); });
     $('filter').addEventListener('input', (e) => { state.filter = e.target.value; renderGrid(); });
     $('add-form').addEventListener('submit', addVariable);
     $('add-section').addEventListener('change', () => { $('add-section-name').hidden = $('add-section').value !== '__new'; });

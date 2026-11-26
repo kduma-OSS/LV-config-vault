@@ -6,17 +6,33 @@ namespace KDuma\ConfigVault\Editor;
 
 use KDuma\ConfigVault\Editor\Http\Request;
 use KDuma\ConfigVault\Editor\Http\Response;
+use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Matrix\VaultMatrix;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 
 /** The authenticated routes of the editor (the Guard has already checked host, origin, session and CSRF). */
-final readonly class EditorApi
+final class EditorApi
 {
-    private Assets $assets;
+    private readonly Assets $assets;
 
-    public function __construct(private Vault $vault, private ?\Closure $onQuit = null, ?Assets $assets = null, private int $idleSeconds = 900)
-    {
+    /** Issued with the first /api/matrix response only; the UI keeps it in memory, a later holder of the session cookie cannot get it. */
+    private ?string $revealKey = null;
+
+    private bool $revealKeyIssued = false;
+
+    /**
+     * @param  ?KeyResolver  $keys  enables reveal (POST /api/reveal) when given
+     * @param  ?\Closure(): void  $onReveal  called when a reveal needed the private key (resets the key TTL)
+     */
+    public function __construct(
+        private readonly Vault $vault,
+        private readonly ?\Closure $onQuit = null,
+        ?Assets $assets = null,
+        private readonly ?KeyResolver $keys = null,
+        private readonly ?\Closure $onReveal = null,
+        private readonly int $idleSeconds = 900,
+    ) {
         $this->assets = $assets ?? new Assets;
     }
 
@@ -52,6 +68,8 @@ final readonly class EditorApi
             $get && $path === '/api/ping' => Response::empty(204), // keep-alive: the Guard already counted the authenticated request as activity
             $post && $path === '/api/preview' => $this->preview($request),
             $post && $path === '/api/save' => $this->save($request),
+            $get && $path === '/api/export.csv' => $this->export(),
+            $post && $path === '/api/reveal' && $this->keys !== null => $this->reveal($request),
             $post && $path === '/api/quit' => $this->quit(),
             default => Response::empty(404),
         };
@@ -61,13 +79,92 @@ final readonly class EditorApi
     {
         $directory = $this->vault->directory();
 
-        return Response::json(200, [
+        $data = [
             'csrf' => $csrf,
             'vault' => ['directory' => basename(dirname($directory)).'/'.basename($directory)],
             'matrix' => VaultMatrix::build($this->vault)->toArray(),
             'problems' => $this->vault->check(),
             'idleSeconds' => $this->idleSeconds,
-        ]);
+            'reveal' => $this->keys !== null,
+        ];
+
+        if ($this->keys !== null && ! $this->revealKeyIssued) {
+            $this->revealKeyIssued = true;
+            $this->revealKey = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+            $data['revealKey'] = $this->revealKey;
+        }
+
+        return Response::json(200, $data);
+    }
+
+    private function export(): Response
+    {
+        return new Response(200, [
+            'Content-Type' => 'text/csv; charset=utf-8',
+            'Content-Disposition' => 'attachment; filename="vault.csv"',
+        ], CsvExport::render(VaultMatrix::build($this->vault)));
+    }
+
+    /** Decrypts exactly one encrypted entry of the column's own layer; the only place where a plaintext leaves the process. */
+    private function reveal(Request $request): Response
+    {
+        $given = $request->headers['x-vault-reveal'] ?? '';
+
+        if ($this->revealKey === null || ! hash_equals($this->revealKey, $given)) {
+            return Response::empty(403);
+        }
+
+        $data = null;
+
+        if (str_starts_with(ltrim($request->body), '{')) {
+            try {
+                $data = json_decode($request->body, true, 8, JSON_THROW_ON_ERROR);
+            } catch (\JsonException) {
+                $data = null;
+            }
+        }
+
+        if (! is_array($data)) {
+            throw new BadJson;
+        }
+
+        $column = $data['column'] ?? null;
+        $name = $data['name'] ?? null;
+        $columns = ChangeSet::columns($this->vault);
+
+        if (array_diff(array_keys($data), ['column', 'name']) !== [] || ! is_string($column) || ! isset($columns[$column]) || ! is_string($name) || ! Vault::isValidVariableName($name)) {
+            throw new VaultException('Vault: reveal needs a "column" and a "name" of a variable.');
+        }
+        [$env, $variant] = $columns[$column];
+
+        if ($env === null) {
+            throw new VaultException('Vault: default.env holds no encrypted values.');
+        }
+
+        $path = $this->vault->layerPath($env, $variant);
+
+        if (is_link($path)) {
+            throw new VaultException(sprintf('Vault: the file of column "%s" is a symbolic link; the editor does not read through it.', $column));
+        }
+
+        $entry = is_file($path) ? ($this->vault->readLayer($path)[$name] ?? null) : null;
+
+        if ($entry === null) {
+            throw new VaultException(sprintf('Vault: %s is not defined in the file of column "%s"; if it is inherited, reveal it in the column that defines it.', $name, $column));
+        }
+
+        if (! $entry->encrypted) {
+            throw new VaultException(sprintf('Vault: %s is not encrypted in column "%s".', $name, $column));
+        }
+
+        $key = $this->keys?->resolve($env)
+            ?? throw VaultException::missingKey($env, [$name], $this->keys?->ignoredGenericKey($env) ?? false);
+
+        if ($this->onReveal !== null) {
+            ($this->onReveal)();
+        }
+
+        return Response::json(200, ['column' => $column, 'name' => $name, 'value' => $key->open($env, $name, $entry->rawValue)]);
     }
 
     private function preview(Request $request): Response

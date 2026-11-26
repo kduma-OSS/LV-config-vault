@@ -6,6 +6,7 @@ use KDuma\ConfigVault\Editor\Assets;
 use KDuma\ConfigVault\Editor\EditorApi;
 use KDuma\ConfigVault\Editor\Http\Request;
 use KDuma\ConfigVault\KeyPair;
+use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
 
 function apiCall(EditorApi $api, string $method, string $path, string $body = ''): array
@@ -45,11 +46,12 @@ it('serves the matrix with csrf, directory and problems', function (): void {
 
     expect($status)->toBe(200)
         ->and($response->header('Content-Type'))->toContain('application/json')
-        ->and(array_keys($data))->toBe(['csrf', 'vault', 'matrix', 'problems', 'idleSeconds'])
+        ->and(array_keys($data))->toBe(['csrf', 'vault', 'matrix', 'problems', 'idleSeconds', 'reveal'])
         ->and($data['idleSeconds'])->toBe(900)
         ->and($data['csrf'])->toBe('csrf-token')
         ->and($data['vault']['directory'])->toBe(basename(dirname($this->dir)).'/vault')
         ->and($data['problems'])->toBe([])
+        ->and($data['reveal'])->toBeFalse()
         ->and(array_column($data['matrix']['columns'], 'id'))->toBe(['default', 'production'])
         ->and($data['matrix']['columns'][1]['etag'])->toBe(($this->etag)('production.env'))
         ->and(array_column($data['matrix']['rows'], 'name'))->toBe(['APP', 'DEBUG', 'MAIL_HOST']);
@@ -319,6 +321,24 @@ it('does not read or write through symlinked layer files', function (): void {
     unlink($outside);
 });
 
+it('does not reveal through symlinked layer files', function (): void {
+    ($this->write)('staging.public.key', $this->pair->publicKey());
+    $outside = dirname($this->dir).'/outside.env';
+    file_put_contents($outside, 'TOKEN='.(new Vault($this->dir))->encrypt('staging', 'TOKEN', $this->secret)."\n");
+    symlink('../outside.env', $this->dir.'/staging.env');
+    $keys = new KeyResolver($this->dir, static fn (string $name): ?string => $name === 'VAULT_DECRYPTION_KEY' ? $this->pair->secretKey() : null);
+    $api = new EditorApi(new Vault($this->dir), keys: $keys);
+    [, $matrix] = apiCall($api, 'GET', '/api/matrix');
+
+    $response = $api->handle(new Request('POST', '/api/reveal', '/api/reveal', [], ['x-vault-reveal' => $matrix['revealKey']], json_encode(['column' => 'staging', 'name' => 'TOKEN'])), 'csrf-token');
+
+    expect($response->status)->toBe(422)->and($response->body)->toContain('symbolic link')->not->toContain($this->secret);
+
+    unlink($this->dir.'/staging.env');
+    unlink($this->dir.'/staging.public.key');
+    unlink($outside);
+});
+
 it('does not leak file content in parse errors', function (): void {
     ($this->write)('production.env', "KEY=hunter2 secret\n");
     [$status, $data] = apiCall($this->api, 'GET', '/api/matrix');
@@ -371,4 +391,53 @@ it('previews a change in a file that has a value that is not valid UTF-8', funct
 
     expect($status)->toBe(200)
         ->and(file_get_contents($this->dir.'/production.env'))->toBe("APP=new\nLATIN=caf\xE9\n");
+});
+
+it('adds and removes sections through /api/save', function (): void {
+    $etags = ['production.env' => ($this->etag)('production.env'), 'default.env' => ($this->etag)('default.env')];
+
+    [$status] = ($this->post)('/api/save', ['etags' => $etags, 'changes' => [
+        ['op' => 'add-section', 'column' => 'production', 'name' => 'Billing'],
+        ['op' => 'add-section', 'column' => 'default', 'name' => 'Extras', 'before' => 'Mail'],
+    ]]);
+
+    expect($status)->toBe(200)
+        ->and(file_get_contents($this->dir.'/production.env'))->toContain('# == Billing ==')
+        ->and(file_get_contents($this->dir.'/default.env'))->toMatch('/# == Extras ==\n\n# == Mail ==/');
+
+    $etags = ['production.env' => ($this->etag)('production.env'), 'default.env' => ($this->etag)('default.env')];
+    [$status] = ($this->post)('/api/save', ['etags' => $etags, 'changes' => [
+        ['op' => 'remove-section', 'column' => 'production', 'name' => 'Billing'],
+    ]]);
+
+    expect($status)->toBe(200)
+        ->and(file_get_contents($this->dir.'/production.env'))->not->toContain('Billing');
+});
+
+it('refuses to remove a section with entries, add an existing one or use bad section fields', function (array $change): void {
+    $before = file_get_contents($this->dir.'/default.env');
+    [$status, $data] = ($this->post)('/api/save', ['etags' => ['default.env' => ($this->etag)('default.env')], 'changes' => [$change + ['column' => 'default']]]);
+
+    expect($status)->toBe(422)->and($data['error'])->toBe('invalid')
+        ->and(file_get_contents($this->dir.'/default.env'))->toBe($before);
+})->with([
+    'non-empty' => [['op' => 'remove-section', 'name' => 'Mail']],
+    'unknown' => [['op' => 'remove-section', 'name' => 'Nope']],
+    'existing' => [['op' => 'add-section', 'name' => 'Mail']],
+    'invalid name' => [['op' => 'add-section', 'name' => "bad\nname"]],
+    'missing name' => [['op' => 'add-section']],
+    'unknown field' => [['op' => 'add-section', 'name' => 'X', 'value' => 'y']],
+]);
+
+it('exports the matrix as csv without secret values', function (): void {
+    ($this->write)('production.env', "APP=prod\nTOKEN=".(new Vault($this->dir))->encrypt('production', 'TOKEN', $this->secret)."\n");
+    [$status, , $response] = apiCall($this->api, 'GET', '/api/export.csv');
+
+    expect($status)->toBe(200)
+        ->and($response->header('Content-Type'))->toBe('text/csv; charset=utf-8')
+        ->and($response->header('Content-Disposition'))->toBe('attachment; filename="vault.csv"')
+        ->and($response->body)->toStartWith("section,name,default,production\r\n")
+        ->and($response->body)->toContain("Core,APP,base,prod\r\n")
+        ->and($response->body)->toMatch('/TOKEN,,encrypted kid=[0-9a-f]{8} fp=[0-9a-f]{8}\r\n/')
+        ->and($response->body)->not->toContain($this->secret);
 });

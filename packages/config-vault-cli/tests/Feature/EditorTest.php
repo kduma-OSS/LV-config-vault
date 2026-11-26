@@ -6,6 +6,10 @@ it('serves the editor over a real socket and saves changes', function () {
     editorScenario(null);
 });
 
+it('reveals one secret with --reveal', function () {
+    revealScenario(null);
+});
+
 it('refuses to start without a vault and validates its options', function () {
     $project = project();
 

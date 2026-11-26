@@ -11,7 +11,7 @@ use Symfony\Component\Process\Process;
 class EditCommand extends VaultCommand
 {
     #[\Override]
-    protected $signature = 'vault:edit {--open : Open the editor in the browser} {--idle=15 : Minutes without requests before the editor stops} {--port=0 : Port on 127.0.0.1 (0 = random)}';
+    protected $signature = 'vault:edit {--open : Open the editor in the browser} {--idle=15 : Minutes without requests before the editor stops} {--port=0 : Port on 127.0.0.1 (0 = random)} {--reveal : Allow revealing single secrets (needs the private key)} {--key-ttl=5 : Minutes the private key stays in memory after the last reveal}';
 
     #[\Override]
     protected $description = 'Edit the config vault in a local web editor (127.0.0.1 only)';
@@ -24,6 +24,7 @@ class EditCommand extends VaultCommand
     {
         $idle = filter_var($this->option('idle'), FILTER_VALIDATE_INT);
         $port = filter_var($this->option('port'), FILTER_VALIDATE_INT);
+        $keyTtl = filter_var($this->option('key-ttl'), FILTER_VALIDATE_INT);
 
         if ($idle === false || $idle < 1 || $idle > 1440) {
             $this->components->error('--idle must be a whole number of minutes between 1 and 1440.');
@@ -37,6 +38,12 @@ class EditCommand extends VaultCommand
             return self::FAILURE;
         }
 
+        if ($keyTtl === false || $keyTtl < 1) {
+            $this->components->error('--key-ttl must be a whole number of minutes, at least 1.');
+
+            return self::FAILURE;
+        }
+
         $vault = $this->vault();
 
         if (! $vault->exists()) {
@@ -45,12 +52,18 @@ class EditCommand extends VaultCommand
             return self::FAILURE;
         }
 
+        $reveal = (bool) $this->option('reveal');
+
+        if ($reveal) {
+            $this->components->warn('Reveal is enabled: secrets can be shown one at a time in the browser.');
+        }
+
         $open = (bool) $this->option('open');
         $first = true;
         $launcher = null;
 
         try {
-            return Editor::run($vault, new EditorOptions(port: $port, idleSeconds: $idle * 60), function (string $line) use ($open, &$first, &$launcher): void {
+            return Editor::run($vault, new EditorOptions(port: $port, idleSeconds: $idle * 60, reveal: $reveal, keyTtlSeconds: $keyTtl * 60), function (string $line) use ($open, &$first, &$launcher): void {
                 $this->line($line);
 
                 if ($first && $open) {
@@ -58,7 +71,7 @@ class EditCommand extends VaultCommand
                 }
 
                 $first = false;
-            });
+            }, $reveal ? $this->resolver() : null);
         } finally {
             if ($launcher !== null) {
                 $this->removeLauncher($launcher);

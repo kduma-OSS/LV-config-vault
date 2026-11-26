@@ -68,8 +68,11 @@ final class Server
 
     /**
      * Serves until stopped; returns the reason ("quit", "idle timeout", "interrupted", ...).
+     *
+     * @param  ?\Closure(): void  $onTick  called after every pass of the loop (about once a second when idle)
+     * @param  ?\Closure(): void  $onStop  called once when the loop ends, whatever the reason
      */
-    public function serve(Guard $guard): string
+    public function serve(Guard $guard, ?\Closure $onTick = null, ?\Closure $onStop = null): string
     {
         if ($this->listener === null) {
             throw new \LogicException('Call listen() first.');
@@ -82,6 +85,10 @@ final class Server
             while ($this->stopReason === null) {
                 $this->tick($guard, $lastActivity);
 
+                if ($onTick !== null) {
+                    $onTick();
+                }
+
                 if ($this->stopReason === null && $this->stopAfterResponse && ! $this->hasPendingOutput()) {
                     $this->stop('quit');
                 }
@@ -91,6 +98,10 @@ final class Server
                 }
             }
         } finally {
+            if ($onStop !== null) {
+                $onStop();
+            }
+
             foreach ($this->connections as $id => $connection) {
                 $this->close($id);
             }

@@ -46,6 +46,7 @@ config-vault check production --decrypt       # also decrypts every entry (prefl
 
 config-vault edit --open                      # local web editor on 127.0.0.1 (stops after 15 idle minutes; --idle=MIN, --port=N);
                                               # --open uses a temporary local file, so the token never appears in process arguments
+config-vault edit --reveal --key-ttl=5        # also allow revealing single secrets in the browser (needs the private key)
 ```
 
 | Command | Same as | Description |
@@ -56,7 +57,7 @@ config-vault edit --open                      # local web editor on 127.0.0.1 (s
 | `show` | `vault:list` | List the effective entries and their layers (`list` is the built-in command listing commands) |
 | `export` | `vault:export` | Export the merged, decrypted vault |
 | `check` | `vault:check` | Check consistency (and decryptability with `--decrypt`) |
-| `edit` | `vault:edit` | Local web editor of the vault (`--open`, `--idle=`, `--port=`); needs no private key, never shows secrets |
+| `edit` | `vault:edit` | Local web editor of the vault (`--open`, `--idle=`, `--port=`, `--reveal`, `--key-ttl=`); needs no private key and never shows secrets unless `--reveal` |
 
 `config-vault help <command>` shows every argument and option, `config-vault --version` the version of the tool.
 
