@@ -5,10 +5,19 @@ readable and secrets sealed with the environment's **public** key (libsodium sea
 only the holder of the private key can read it. Decryption is plain PHP, no framework needed.
 
 This package has no Laravel or Illuminate dependency (`php`, `ext-sodium`, `vlucas/phpdotenv`, `symfony/process`).
-The Laravel integration (boot hook, Artisan commands, Vite plugin) is [`kduma/laravel-config-vault`](../laravel-config-vault/README.md);
-a CLI can reuse the same services.
+The Laravel integration (boot hook, Artisan commands) is [`kduma/laravel-config-vault`](../laravel-config-vault/README.md), its Vite plugin is
+[`@kduma/vite-plugin-config-vault`](../vite-plugin-config-vault/README.md); a CLI can reuse the same services.
 
 Requirements: PHP 8.5+, `ext-sodium`.
+
+## Installation
+
+```bash
+composer require kduma/config-vault
+```
+
+The package is published to a private [Serverless Registry](https://opensource.duma.sh/systems/serverless-registry), not to Packagist.
+Add the registry as a Composer repository first, see the [repository README](../../README.md#consuming-the-packages).
 
 ```bash
 composer require kduma/config-vault
@@ -163,11 +172,13 @@ Also: `VaultFileEditor` (comment-preserving edits and the round-trip check), `At
 
 ## Tests
 
+From the monorepo root (`composer install` first):
+
 ```bash
 vendor/bin/pest packages/config-vault/tests
 ```
 
-Plain Pest, no application. The package has its own `autoload-dev` (`KDuma\ConfigVault\Tests\`).
+Plain Pest, no application. The package has its own `autoload-dev` (`KDuma\ConfigVault\Tests\`), which the monorepo root maps for development.
 
 ## Credits
 

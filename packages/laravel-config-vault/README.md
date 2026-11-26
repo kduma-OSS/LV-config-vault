@@ -1,6 +1,6 @@
 # Laravel Config Vault
 
-Laravel integration of [`kduma/config-vault`](../config-vault/README.md): boot hook, service provider, `vault:*` Artisan commands and a Vite plugin.
+Laravel integration of [`kduma/config-vault`](../config-vault/README.md): boot hook, service provider and `vault:*` Artisan commands. The Vite plugin is a separate npm package, [`@kduma/vite-plugin-config-vault`](../vite-plugin-config-vault/README.md).
 The crypto, file format and the PHP API (`Vault`, `VaultLoader`, `KeyManager`, `Exporter`, ...) live in the framework-agnostic core package.
 
 
@@ -14,13 +14,19 @@ The vault fills the environment right after `.env` is loaded, so `env()` in `con
 - Private key from an env var, from a command (age, YubiKey, 1Password, ...) or from a file.
 - Preflight command (`vault:check --decrypt`) for deploys, key rotation, export for debugging.
 
-Requirements: PHP 8.5+, `ext-sodium`, Laravel 12 (the commands use only `illuminate/console`, `illuminate/support` and the container; only `ConfigVault::register()` and `VaultBootstrapper` need `Illuminate\Foundation`).
+Requirements: PHP 8.5+, `ext-sodium`, Laravel 12 components. The package depends on `illuminate/console`, `illuminate/contracts` and `illuminate/support`
+(not on `laravel/framework`), so it can be used from other applications built on them. Only `ConfigVault::register()` and `VaultBootstrapper` need
+`Illuminate\Foundation\Application`, provided by `laravel/framework` (listed in `suggest`) or by a compatible foundation package such as the one in Laravel Zero.
 
 ## Installation
 
 ```bash
 composer require kduma/laravel-config-vault   # pulls kduma/config-vault
 ```
+
+The packages are published to a private [Serverless Registry](https://opensource.duma.sh/systems/serverless-registry), not to Packagist.
+Add the registry as a Composer repository first, see the [repository README](../../README.md#consuming-the-packages).
+A plain Laravel application already has `laravel/framework`; elsewhere require a package that provides `Illuminate\Foundation\Application`.
 
 The service provider (commands and container bindings) is discovered automatically. The boot hook is not,
 see the next section.
@@ -207,38 +213,37 @@ It writes nothing and does not touch the config cache; a missing/wrong key or mi
 
 ## Vite plugin
 
-Vite reads `VITE_*` (and Mix `MIX_*`) at build time from `.env*` files and the process environment, not from the PHP vault. The package ships a Vite plugin that fills them from the vault:
+Vite reads `VITE_*` (and Mix `MIX_*`) at build time from `.env*` files and the process environment, not from the PHP vault.
+The npm package [`@kduma/vite-plugin-config-vault`](../vite-plugin-config-vault/README.md) fills them from the vault (it runs `vault:export` of this package):
+
+```bash
+npm install --save-dev @kduma/vite-plugin-config-vault
+```
 
 ```js
 // vite.config.js
-import configVault from './packages/laravel-config-vault/resources/vite/config-vault.js';
+import configVault from '@kduma/vite-plugin-config-vault';
 
 export default defineConfig({
     plugins: [configVault(), /* ... */],
 });
 ```
 
-- Such values end up in the public bundle, so they must be **plain** entries (`vault:set production VITE_APP_TITLE "..." --plain`).
-- The plugin runs `php artisan vault:export <env> [--variant=] --only=VITE_ --only=MIX_ --format=json` and inlines the result as `import.meta.env.*`.
-  Names already defined in `.env*` files or the process environment are skipped, so real env and `.env` win like at runtime.
-- The build needs PHP and the environment name (`APP_ENV`, from the process env or `.env`; `VAULT_VARIANT` for a variant). A non-zero exit of PHP fails the build with its output.
-- Without a `vault/` directory (e.g. CI) it does nothing and does not run PHP. With a vault but no `APP_ENV` it warns and does nothing.
-- Options: `env`, `variant`, `prefixes` (default `['VITE_', 'MIX_']`), `php` (default `$PHP_BINARY` or `php`), `artisan` (default `artisan`), `cwd` (default the Vite root).
-- Test: `node --test 'packages/laravel-config-vault/resources/vite/*.test.mjs'`.
+Such values end up in the public bundle, so they must be **plain** entries (`vault:set production VITE_APP_TITLE "..." --plain`).
+Options and behaviour are described in the plugin's README.
 
 ## Testing behaviour
 
 The vault is skipped when `APP_ENV=testing` (unless `VAULT_FORCE=1`), and `artisan test` / `dusk` never load it, so test suites do not need keys.
 
 The pure logic is tested in the core package (`packages/config-vault/tests`, plain Pest, no application). This package's tests
-(`packages/laravel-config-vault/tests/Integration`) need a Laravel application: they use the host application's `Tests\TestCase`
-(standalone you would use `orchestra/testbench`, which is not wired up yet). Some tests boot a throw-away application in a subprocess
+(`packages/laravel-config-vault/tests`) run on [Orchestra Testbench](https://packages.tools/testbench) through `KDuma\LaravelConfigVault\Tests\TestCase`,
+which registers the service provider. Some tests boot a throw-away application in a subprocess
 (the boot hook terminates the process with `exit(1)` on errors).
-In a host project, add the directories to `phpunit.xml` and `uses(TestCase::class)->in('../packages/laravel-config-vault/tests/Integration')` to `tests/Pest.php`.
-Each package has its own `autoload-dev`; do not map them in the root `composer.json` (the helper files are `require_once`d).
+Run everything from the monorepo root (`composer install` first):
 
 ```bash
-vendor/bin/pest packages/config-vault/tests packages/laravel-config-vault/tests
+vendor/bin/pest
 ```
 
 ## Deployment notes
