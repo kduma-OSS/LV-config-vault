@@ -38,6 +38,8 @@ it('validates its options', function (array $option, string $message): void {
     'port negative' => [['--port', '-1'], '--port'],
     'port text' => [['--port', 'http'], '--port'],
     'key ttl zero' => [['--key-ttl', '0'], '--key-ttl'],
+    'key ttl huge' => [['--key-ttl', '9223372036854775807'], '--key-ttl'],
+    'key ttl over a day' => [['--key-ttl', '1441'], '--key-ttl'],
     'key ttl text' => [['--key-ttl', 'long'], '--key-ttl'],
 ]);
 

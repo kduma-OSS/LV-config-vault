@@ -290,6 +290,8 @@
   }
 
   // ---------- reveal (the plaintext lives only in state.revealed and in one read-only element) ----------
+  let ownReveal = false;
+
   function hideReveal(redraw = true) {
     const r = state.revealed;
     if (!r) return;
@@ -308,11 +310,13 @@
     if (status === 403) { toast('Reveal key rejected. Restart the editor.', true); return; }
     if (status === 422) { toast((json && json.messages && json.messages[0]) || (json && json.message) || 'Cannot reveal this value.', true); return; }
     if (!ok || !json || typeof json.value !== 'string') { toast('Reveal failed.', true); return; }
+    hideReveal(false);
     const entry = { at, col: originCol, name, value: json.value, node: null, timer: null };
     entry.timer = setTimeout(() => hideReveal(), 15000);
     state.revealed = entry;
     json.value = '';
     focusTarget = null;
+    ownReveal = true;
     render();
   }
 
@@ -354,26 +358,47 @@
   function openSections() {
     const editable = state.matrix.columns.filter((c) => c.editable);
     const colSelect = (label) => el('select', { 'aria-label': label }, editable.map((c) => el('option', { value: c.id, text: colLabel(c) + ' (' + c.file + ')' })));
-    const known = allSections();
+    const colById = (id) => state.matrix.columns.find((c) => c.id === id);
+    // Sections of one column's file, plus the ones queued for it; removable = no row of that column uses it.
+    const sectionsOf = (id) => {
+      const col = colById(id);
+      const list = [];
+      const add = (x) => { if (x && !list.includes(x)) list.push(x); };
+      for (const x of (col && col.sections) || []) add(x);
+      for (const c of state.queue) if (c.op === 'add-section' && c.column === id) add(c.name);
+      return list;
+    };
+    const used = (id, section) => allRows().some((r) => r.section === section && r.cells[id] && (r.cells[id].state === 'plain' || r.cells[id].state === 'encrypted'));
+    const fill = (select, items, first) => {
+      select.replaceChildren(...(first ? [first] : []), ...items);
+    };
     const addCol = colSelect('Column of the new section');
     const addName = el('input', { type: 'text', 'aria-label': 'New section name', placeholder: 'Section name', autocomplete: 'off' });
-    const before = el('select', { 'aria-label': 'Place the new section before' }, [el('option', { value: '', text: 'at the end' }), ...known.map((x) => el('option', { value: x, text: 'before ' + x }))]);
+    const before = el('select', { 'aria-label': 'Place the new section before' });
+    const refreshBefore = () => fill(before, sectionsOf(addCol.value).map((x) => el('option', { value: x, text: 'before ' + x })), el('option', { value: '', text: 'at the end' }));
+    addCol.addEventListener('change', refreshBefore);
+    refreshBefore();
     const addForm = el('form', { class: 'sec-form', autocomplete: 'off', on: { submit: (e) => {
       e.preventDefault();
       const name = addName.value.trim();
       if (!name) { toast('Enter a section name.', true); return; }
       const change = { id: ++seq, op: 'add-section', column: addCol.value, name };
       if (before.value) change.before = before.value;
-      if (!state.extraSections.includes(name)) state.extraSections.push(name);
       enqueue(change);
       $('modal').close();
     } } }, [addCol, addName, before, el('button', { type: 'submit', text: 'Queue add section' })]);
 
     const rmCol = colSelect('Column of the section to remove');
-    const rmName = el('select', { 'aria-label': 'Section to remove' }, known.map((x) => el('option', { value: x, text: x })));
+    const rmName = el('select', { 'aria-label': 'Section to remove' });
+    const refreshRm = () => {
+      const empty = sectionsOf(rmCol.value).filter((x) => !used(rmCol.value, x));
+      fill(rmName, empty.map((x) => el('option', { value: x, text: x })));
+    };
+    rmCol.addEventListener('change', refreshRm);
+    refreshRm();
     const rmForm = el('form', { class: 'sec-form', on: { submit: (e) => {
       e.preventDefault();
-      if (!rmName.value) return;
+      if (!rmName.value) { toast('This column has no empty section to remove.', true); return; }
       enqueue({ id: ++seq, op: 'remove-section', column: rmCol.value, name: rmName.value });
       $('modal').close();
     } } }, [rmCol, rmName, el('button', { type: 'submit', text: 'Queue remove section' })]);
@@ -388,6 +413,8 @@
   }
 
   function renderGrid() {
+    if (ownReveal) ownReveal = false;
+    else hideReveal(false);
     const table = $('grid');
     const cols = state.matrix.columns;
     const head = el('tr', {}, [el('th', { scope: 'col', text: 'Variable' })]);

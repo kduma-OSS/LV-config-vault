@@ -40,7 +40,7 @@ final class VaultMatrix
 
             $values[$id] = $entries;
             $documents[$id] = $document;
-            $columns[] = new MatrixColumn($id, $env, $variant, basename($path), $exists, $exists && ! $link ? $document->etag() : null, $reason === null, $reason);
+            $columns[] = new MatrixColumn($id, $env, $variant, basename($path), $exists, $exists && ! $link ? $document->etag() : null, $reason === null, $reason, $exists && ! $link ? $document->sections() : []);
         }
 
         $rows = [];

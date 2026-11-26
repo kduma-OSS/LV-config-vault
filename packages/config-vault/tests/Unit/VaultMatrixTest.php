@@ -206,3 +206,16 @@ it('exposes a value that is not valid UTF-8 as a binary cell without a value, al
         ->and($matrix->cell('OK', 'default')->value)->toBe('fine')
         ->and($json)->toContain('"binary":true');
 });
+
+it('exposes the sections of every column file, including empty ones', function (): void {
+    ($this->write)('default.env', "# == Core ==\nAPP=a\n\n# == Empty ==\n");
+    ($this->write)('production.env', "# == Other ==\n");
+    ($this->write)('staging.public.key', $this->pair->publicKey());
+
+    $columns = VaultMatrix::build($this->vault)->toArray()['columns'];
+    $byId = array_column($columns, 'sections', 'id');
+
+    expect($byId['default'])->toBe(['Core', 'Empty'])
+        ->and($byId['production'])->toBe(['Other'])
+        ->and($byId['staging'])->toBe([]);
+});

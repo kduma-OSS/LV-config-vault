@@ -38,8 +38,8 @@ class EditCommand extends VaultCommand
             return self::FAILURE;
         }
 
-        if ($keyTtl === false || $keyTtl < 1) {
-            $this->components->error('--key-ttl must be a whole number of minutes, at least 1.');
+        if ($keyTtl === false || $keyTtl < 1 || $keyTtl > 1440) {
+            $this->components->error('--key-ttl must be a whole number of minutes between 1 and 1440.');
 
             return self::FAILURE;
         }
