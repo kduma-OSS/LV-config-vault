@@ -11,7 +11,7 @@
         "encryption",
         "libsodium"
     ],
-    "homepage": "https://github.com/kduma-OSS/config-vault",
+    "homepage": "https://github.com/kduma-OSS/LV-config-vault",
     "license": "MIT",
     "type": "library",
     "authors": [

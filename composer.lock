@@ -1597,7 +1597,7 @@
             "dist": {
                 "type": "path",
                 "url": "packages/config-vault",
-                "reference": "4b070df296bf00ecf265445e4a3332405ed0ff19"
+                "reference": "85c8c72b692dc9084b7a41a1b7310702db3f213e"
             },
             "require": {
                 "ext-sodium": "*",
@@ -1627,7 +1627,7 @@
                 }
             ],
             "description": "Framework-agnostic config vault: per-environment sealed-box encrypted secrets and plain values kept in the repository (libsodium, dotenv layers)",
-            "homepage": "https://github.com/kduma-OSS/config-vault",
+            "homepage": "https://github.com/kduma-OSS/LV-config-vault",
             "keywords": [
                 "config",
                 "dotenv",
@@ -1649,7 +1649,7 @@
             "dist": {
                 "type": "path",
                 "url": "packages/laravel-config-vault",
-                "reference": "c5d341487cd1b0bc3e0af9bd956c24b77845d0c4"
+                "reference": "cfe2917e03d5aac10e1e60b71a1281cdc95b00e3"
             },
             "require": {
                 "ext-sodium": "*",
@@ -1698,7 +1698,7 @@
                 }
             ],
             "description": "Config vault for Laravel: per-environment sealed-box encrypted secrets and plain values kept in the repository and loaded into the environment at boot",
-            "homepage": "https://github.com/kduma-OSS/config-vault",
+            "homepage": "https://github.com/kduma-OSS/LV-config-vault",
             "keywords": [
                 "config",
                 "encryption",

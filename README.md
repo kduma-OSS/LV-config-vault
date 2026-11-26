@@ -54,7 +54,7 @@ git tag laravel-config-vault-v0.1.0 && git push origin laravel-config-vault-v0.1
 
 1. Deploy the registry and set the repository **variable** `REGISTRY_URL` to its `PUBLIC_URL` (e.g. `https://packages.example.com`).
 2. In the registry create a credential with the `publish` role and grants on `kduma/*` and `@kduma/*`, and add a `gh` secret scoped to `publish`
-   that trusts this repository (`kduma-OSS/config-vault`; restrict it to `ref: refs/tags/*` or to the workflow `.github/workflows/release.yml`).
+   that trusts this repository (`kduma-OSS/LV-config-vault`; restrict it to `ref: refs/tags/*` or to the workflow `.github/workflows/release.yml`).
 3. Push the tag. Re-running a workflow is safe (`skip-existing`).
 
 Composer reads the version from the tag; do not put `version` into a package `composer.json`. For npm the action writes the version
