@@ -43,6 +43,9 @@ config-vault export dev --only=VITE_ --output=.env.local   # to a 0600 file inst
 
 config-vault check                            # consistency of all vault files, needs no private key (CI)
 config-vault check production --decrypt       # also decrypts every entry (preflight before a deploy)
+
+config-vault edit --open                      # local web editor on 127.0.0.1 (stops after 15 idle minutes; --idle=MIN, --port=N);
+                                              # --open uses a temporary local file, so the token never appears in process arguments
 ```
 
 | Command | Same as | Description |
@@ -53,6 +56,7 @@ config-vault check production --decrypt       # also decrypts every entry (prefl
 | `show` | `vault:list` | List the effective entries and their layers (`list` is the built-in command listing commands) |
 | `export` | `vault:export` | Export the merged, decrypted vault |
 | `check` | `vault:check` | Check consistency (and decryptability with `--decrypt`) |
+| `edit` | `vault:edit` | Local web editor of the vault (`--open`, `--idle=`, `--port=`); needs no private key, never shows secrets |
 
 `config-vault help <command>` shows every argument and option, `config-vault --version` the version of the tool.
 
@@ -84,7 +88,7 @@ The CLI has its own `composer.json` (`kduma/config-vault-cli-src`, **not publish
 The path repositories use `"symlink": false`, so `vendor/kduma/*` is a **copy made at install time**, not a link to `packages/`. Reason: the PHAR
 must contain real files (Box would otherwise follow symlinks out of the project, and the build copies the packages into a temporary tree anyway), and
 the tests then run against the same layout as the built PHAR. Consequence: after changing `packages/config-vault` or `packages/laravel-config-vault`
-run `composer update 'kduma/*'` in `packages/config-vault-cli` (or reinstall) before running the CLI tests, otherwise they still use the old copy.
+run `composer reinstall 'kduma/*'` in `packages/config-vault-cli` (Composer 2.1 or newer; `composer update` does not refresh an unchanged path copy; fallback: `rm -rf vendor/kduma && composer install`) before running the CLI tests, otherwise they still use the old copy.
 
 ```bash
 cd packages/config-vault-cli

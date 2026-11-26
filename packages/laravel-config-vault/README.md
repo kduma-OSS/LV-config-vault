@@ -216,6 +216,13 @@ no duplicate keys in a file, no encrypted `VITE_*`/`MIX_*` value, no `VITE_*`/`M
 With `--decrypt` (and no `{env}` it uses the application's `APP_ENV`) it also finds the private key (`--variant` or `VAULT_VARIANT` selects the layers) and decrypts every entry that would be loaded.
 It writes nothing and does not touch the config cache; a missing/wrong key or missing variant file exits with 1. This is the deploy preflight.
 
+### `vault:edit [--open] [--idle=15] [--port=0]`
+
+Starts a local web editor for the vault (a spreadsheet of variables x layers with preview, diff and save) and prints a one-time URL (`http://127.0.0.1:<port>/?token=...`).
+It listens on `127.0.0.1` only, never shows the plaintext of a secret (secrets are write-only, encrypted in the process), and needs no private key.
+`--open` also opens the URL in the browser (`open`, `xdg-open` or `start`; if that fails you get a hint). It opens a temporary local launcher file (private directory, mode 0600, removed when the editor stops) that redirects to the URL, so the one-time token never appears in process arguments, `--idle` is the number of minutes without requests after which it stops,
+`--port` a fixed port (0 = random). Stop it with the Quit button, Ctrl+C or by waiting. It refuses to start without a vault. Details and the security model: [the core package](../config-vault/README.md#editor).
+
 ## Vite plugin
 
 Vite reads `VITE_*` (and Mix `MIX_*`) at build time from `.env*` files and the process environment, not from the PHP vault.

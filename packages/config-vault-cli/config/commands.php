@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Commands\CheckCommand;
+use App\Commands\EditCommand;
 use App\Commands\ExportCommand;
 use App\Commands\KeysCommand;
 use App\Commands\RemoveCommand;
@@ -26,6 +27,7 @@ return [
         ShowCommand::class,
         ExportCommand::class,
         CheckCommand::class,
+        EditCommand::class,
     ],
 
     'hidden' => [],

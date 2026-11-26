@@ -1649,7 +1649,7 @@
             "dist": {
                 "type": "path",
                 "url": "packages/laravel-config-vault",
-                "reference": "9b03e397972ba5dbd1911df4dd132c026d5afd36"
+                "reference": "cd510c090022c04565cebbfbc66014caa33f2938"
             },
             "require": {
                 "ext-sodium": "*",
@@ -1660,6 +1660,7 @@
                 "laravel/prompts": "^0.3",
                 "php": "^8.5",
                 "symfony/console": "^7.2",
+                "symfony/process": "^7.2",
                 "vlucas/phpdotenv": "^5.6"
             },
             "require-dev": {
@@ -10035,5 +10036,5 @@
         "php": "^8.5"
     },
     "platform-dev": {},
-    "plugin-api-version": "2.11.0"
+    "plugin-api-version": "2.9.0"
 }

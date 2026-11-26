@@ -558,7 +558,7 @@ final class VaultFileEditor
         try {
             $entries = (new Parser)->parse($content);
         } catch (InvalidFileException $e) {
-            throw VaultException::invalidFile(basename($path), $e->getMessage());
+            throw VaultException::dotenvSyntax(basename($path), $e);
         }
 
         $signatures = [];

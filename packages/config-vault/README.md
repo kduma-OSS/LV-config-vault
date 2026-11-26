@@ -228,6 +228,48 @@ cannot leak a secret. A layer that cannot be read is a column with `editable = f
 Also: `VaultFileEditor` (comment-preserving edits and the round-trip check), `AtomicFile` (write through a temp file with the final mode), `VaultException`
 (messages contain key names and paths, never values or keys).
 
+## Editor
+
+`KDuma\ConfigVault\Editor\Editor::run(Vault $vault, EditorOptions $options, callable $say): int` serves a local web editor (a spreadsheet of names x layers) until it is quit,
+idle or interrupted. It blocks the process and returns the exit code (0). `$say` receives the start URL and the final "stopped" line, nothing else is ever output.
+
+```php
+use KDuma\ConfigVault\Editor\{Editor, EditorOptions};
+
+exit(Editor::run(new Vault('vault'), new EditorOptions(port: 0, idleSeconds: 900), fn (string $line) => print $line."\n"));
+```
+
+The commands `vault:edit` (Laravel package) and `edit` (CLI) wrap it. The static UI lives in `resources/editor/` (plain HTML/JS/CSS, no build step, no CDN).
+
+### Security model
+
+- Listens on `127.0.0.1` only (never `0.0.0.0` or `::`), one process, `Connection: close`, at most 16 connections.
+- The `Host` header must be exactly `127.0.0.1:<port>` or `localhost:<port>` (421 otherwise: DNS rebinding). A present `Origin` must equal `http://<Host>` (403 otherwise; `null` too).
+- The start URL carries a one-time token (32 random bytes). `GET /?token=...` exchanges it for an `HttpOnly; SameSite=Strict` session cookie and invalidates it; the answer is the editor page itself (200) rather than a redirect, because browsers withhold `SameSite=Strict` cookies from a redirect that follows a cross-site navigation (e.g. the `--open` launcher file), and the page removes the token from the address bar. A wrong or used token gets 403 (a redirect to `/` if the browser already has the session).
+  Everything else needs the cookie (401).
+- `POST` needs `Content-Type: application/json` (415) and the `X-Vault-CSRF` header with the session's CSRF token (403).
+- Every response carries `Cache-Control: no-store`, a strict `Content-Security-Policy` (`default-src 'self'; frame-ancestors 'none'; ...`), `X-Content-Type-Options`, `Referrer-Policy: no-referrer`,
+  `X-Frame-Options: DENY` and the `Cross-Origin-*` policies. Only `GET` and `POST`; no `Transfer-Encoding`.
+- Limits: header block 16 KiB, body 1 MiB (decided from `Content-Length` before reading), 10 s to send a request. The server stops after 15 minutes (configurable) without an authenticated request,
+  on `POST /api/quit` and on SIGINT/SIGTERM. It never logs requests.
+- Secrets are write-only: no plaintext of an encrypted value and no private key is ever sent to the browser. A new secret travels once from the browser to the process, is encrypted there
+  with the public key of the environment and never echoed; the UI only shows `kid` and a fingerprint.
+- Saving is a preview/save flow: changes are rendered per file (comments preserved), compared by etag with the files on disk (409 when they changed), and the result is validated with
+  `Vault::check()` on a temporary copy (without any private key); only problems introduced by the change block the save (422). Files are written atomically.
+
+### API
+
+All JSON is UTF-8. `GET /`, `/app.js`, `/app.css` are the UI; anything else unknown is 404.
+
+| Route | Description |
+| --- | --- |
+| `GET /api/matrix` | `{csrf, vault, matrix, problems}`; the matrix columns carry the etag of their file |
+| `POST /api/preview` | body `{etags, changes}` -> `{files: [{file, diff}], problems}` |
+| `POST /api/save` | same body -> `{saved, matrix}`; 409 `{error: "conflict", files}`; 422 `{error: "invalid", messages}` |
+| `POST /api/quit` | `{}` and the server stops |
+
+A change is `{op: "set", column, name, value, mode: "literal"|"expression"|"secret", section?, after?}` or `{op: "remove", column, name}`; `column` is `default`, `{env}` or `{env}.{variant}`.
+
 ## Security notes
 
 - The private key never goes into the repository in plain form (`*.decrypt.key` is git-ignored; wrap it with age if it must be stored).

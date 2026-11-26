@@ -1894,7 +1894,7 @@
             "dist": {
                 "type": "path",
                 "url": "../laravel-config-vault",
-                "reference": "212b23e10293c388a7c4aa562a0f4d71a332bdb3"
+                "reference": "2fd5ee61a356b6fce202283cc503945df8a4e33f"
             },
             "require": {
                 "ext-sodium": "*",
@@ -1905,6 +1905,7 @@
                 "laravel/prompts": "^0.3",
                 "php": "^8.5",
                 "symfony/console": "^7.2",
+                "symfony/process": "^7.2",
                 "vlucas/phpdotenv": "^5.6"
             },
             "require-dev": {

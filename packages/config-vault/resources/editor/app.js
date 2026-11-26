@@ -1,0 +1,591 @@
+(() => {
+  'use strict';
+
+  class AuthError extends Error {}
+
+  const $ = (id) => document.getElementById(id);
+  const NAME_RE = /^[A-Z_][A-Z0-9_]*$/;
+  const NO_SECTION = '';
+
+  const state = {
+    csrf: '',
+    vaultDir: '',
+    matrix: { columns: [], sections: [], rows: [] },
+    problems: [],
+    queue: [],
+    newRows: [], // {name, section}
+    editing: null, // {col, name, kind: 'plain'|'secret'}
+    filter: '',
+    dead: false,
+  };
+  let seq = 0;
+  let focusTarget = null;
+  let lastPreview = null;
+
+  // ---------- helpers ----------
+  function el(tag, props = {}, children = []) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(props)) {
+      if (value === undefined || value === null || value === false) continue;
+      if (key === 'class') node.className = value;
+      else if (key === 'text') node.textContent = value;
+      else if (key === 'on') for (const [ev, fn] of Object.entries(value)) node.addEventListener(ev, fn);
+      else node.setAttribute(key, value === true ? '' : String(value));
+    }
+    for (const child of [].concat(children)) {
+      if (child === null || child === undefined || child === false) continue;
+      node.append(child);
+    }
+    return node;
+  }
+
+  function svgLock() {
+    return el('span', { class: 'lock', 'aria-label': 'encrypted', role: 'img', text: '🔒' });
+  }
+
+  function fpClass(fp) {
+    let h = 0;
+    for (let i = 0; i < fp.length; i++) h = (h * 31 + fp.charCodeAt(i)) >>> 0;
+    return 'fp-' + (h % 8);
+  }
+
+  function fpBadge(fp, extra) {
+    if (!fp) return null;
+    return el('span', { class: 'badge ' + fpClass(fp), title: 'Fingerprint ' + fp + (extra ? ' ' + extra : ''), text: String(fp).slice(0, 6) });
+  }
+
+  function toast(message, error = false) {
+    const node = el('div', { class: 'toast' + (error ? ' error' : ''), text: message });
+    $('toasts').append(node);
+    setTimeout(() => node.remove(), error ? 7000 : 4000);
+  }
+
+  function lock(message) {
+    state.dead = true;
+    $('overlay-msg').textContent = message;
+    $('overlay').hidden = false;
+    const dlg = $('modal');
+    if (dlg.open) dlg.close();
+    for (const control of document.querySelectorAll('button, input, select')) control.disabled = true;
+  }
+
+  async function api(path, body) {
+    const init = { credentials: 'same-origin', headers: {} };
+    if (body !== undefined) {
+      init.method = 'POST';
+      init.headers['Content-Type'] = 'application/json';
+      init.headers['X-Vault-CSRF'] = state.csrf;
+      init.body = JSON.stringify(body);
+    }
+    const res = await fetch(path, init);
+    if (res.status === 401 || res.status === 403) {
+      lock('Session expired or invalid. Start the editor again and open the new URL.');
+      throw new AuthError('auth');
+    }
+    let json = null;
+    try { json = await res.json(); } catch { json = null; }
+    return { status: res.status, ok: res.ok, json };
+  }
+
+  async function guarded(fn) {
+    try {
+      await fn();
+    } catch (error) {
+      if (!(error instanceof AuthError)) toast('Request failed. Is the editor still running?', true);
+    }
+  }
+
+  // ---------- data ----------
+  function columnById(id) { return state.matrix.columns.find((c) => c.id === id); }
+
+  function colLabel(col) {
+    if (col.id === 'default') return 'default';
+    return col.variant ? col.env + ' · ' + col.variant : col.env;
+  }
+
+  function adoptMatrix(matrix) {
+    state.matrix = matrix;
+    const known = new Set(matrix.rows.map((r) => r.name));
+    state.newRows = state.newRows.filter((r) => !known.has(r.name));
+  }
+
+  async function load() {
+    const { ok, json } = await api('/api/matrix');
+    if (!ok || !json) { toast('Could not load the vault.', true); return; }
+    state.csrf = json.csrf;
+    state.vaultDir = json.vault && json.vault.directory ? json.vault.directory : '';
+    state.problems = json.problems || [];
+    adoptMatrix(json.matrix);
+    render();
+  }
+
+  function allRows() {
+    const rows = state.matrix.rows.map((r) => ({ name: r.name, section: r.section, comments: r.comments || [], cells: r.cells, isNew: false }));
+    for (const r of state.newRows) rows.push({ name: r.name, section: r.section, comments: [], cells: {}, isNew: true });
+    return rows;
+  }
+
+  function allSections() {
+    const sections = [];
+    for (const s of state.matrix.sections || []) if (s !== null && !sections.includes(s)) sections.push(s);
+    for (const r of state.newRows) if (r.section && !sections.includes(r.section)) sections.push(r.section);
+    return sections;
+  }
+
+  // ---------- queue ----------
+  function wipe(change) {
+    if (change && change.mode === 'secret') change.value = '';
+  }
+
+  function pendingFor(col, name) {
+    return state.queue.find((c) => c.column === col && c.name === name) || null;
+  }
+
+  function enqueue(change) {
+    const existing = state.queue.findIndex((c) => c.column === change.column && c.name === change.name);
+    if (existing >= 0) {
+      wipe(state.queue[existing]);
+      state.queue.splice(existing, 1, change);
+    } else {
+      state.queue.push(change);
+    }
+    state.editing = null;
+    render();
+  }
+
+  function queueSet(col, row, value, mode) {
+    const cell = row.cells[col.id];
+    const change = { id: ++seq, op: 'set', column: col.id, name: row.name, value, mode };
+    if ((!cell || cell.state === 'missing' || cell.state === 'inherited') && row.section) change.section = row.section;
+    enqueue(change);
+  }
+
+  function undo(id) {
+    const i = state.queue.findIndex((c) => c.id === id);
+    if (i >= 0) {
+      wipe(state.queue[i]);
+      state.queue.splice(i, 1);
+    }
+    render();
+  }
+
+  function discardAll() {
+    for (const c of state.queue) wipe(c);
+    state.queue.length = 0;
+    state.newRows.length = 0;
+    state.editing = null;
+    render();
+  }
+
+  function payload() {
+    const touched = new Set(state.queue.map((c) => c.column));
+    const etags = {};
+    for (const id of touched) {
+      const col = columnById(id);
+      if (col) etags[col.file] = col.exists ? col.etag : null;
+    }
+    const changes = state.queue.map((c) => {
+      const out = { op: c.op, column: c.column, name: c.name };
+      if (c.op === 'set') {
+        out.value = c.value;
+        out.mode = c.mode;
+        if (c.section) out.section = c.section;
+      }
+      return out;
+    });
+    return { etags, changes };
+  }
+
+  // ---------- rendering ----------
+  function render() {
+    if (state.dead) return;
+    $('vault-dir').textContent = state.vaultDir;
+    renderProblems();
+    renderGrid();
+    renderQueue();
+    renderSectionSelect();
+    if (focusTarget) {
+      const target = focusTarget;
+      focusTarget = null;
+      target.focus();
+      if (target.select) target.select();
+    }
+  }
+
+  function renderProblems() {
+    const box = $('problems');
+    box.replaceChildren();
+    box.hidden = state.problems.length === 0;
+    if (box.hidden) return;
+    const details = el('details', {}, [
+      el('summary', { text: state.problems.length + ' problem' + (state.problems.length === 1 ? '' : 's') + ' reported by the vault check' }),
+      el('ul', {}, state.problems.map((p) => el('li', { text: p }))),
+    ]);
+    box.append(details);
+  }
+
+  function renderSectionSelect() {
+    const select = $('add-section');
+    const current = select.value;
+    select.replaceChildren(
+      el('option', { value: NO_SECTION, text: '(no section)' }),
+      ...allSections().map((s) => el('option', { value: 's:' + s, text: s })),
+      el('option', { value: '__new', text: 'New section…' }),
+    );
+    if ([...select.options].some((o) => o.value === current)) select.value = current;
+    $('add-section-name').hidden = select.value !== '__new';
+  }
+
+  function renderGrid() {
+    const table = $('grid');
+    const cols = state.matrix.columns;
+    const head = el('tr', {}, [el('th', { scope: 'col', text: 'Variable' })]);
+    for (const col of cols) {
+      const flags = [];
+      if (!col.editable) flags.push(el('span', { class: 'col-flag', text: ' read-only', title: col.reason || 'This column cannot be edited' }));
+      else if (!col.exists) flags.push(el('span', { class: 'col-flag', text: ' (new file)', title: 'The file does not exist yet and will be created' }));
+      head.append(el('th', { scope: 'col', title: col.reason || col.file }, [
+        el('span', { class: 'col-label', text: colLabel(col) }),
+        ...flags,
+        el('span', { class: 'col-file', text: col.file }),
+      ]));
+    }
+
+    const body = el('tbody');
+    const needle = state.filter.trim().toLowerCase();
+    const rows = allRows().filter((r) => !needle || r.name.toLowerCase().includes(needle));
+    const groups = [{ title: '(no section)', section: null }, ...allSections().map((s) => ({ title: s, section: s }))];
+    let shown = 0;
+    for (const group of groups) {
+      const inGroup = rows.filter((r) => (r.section ?? null) === group.section);
+      if (!inGroup.length) continue;
+      body.append(el('tr', { class: 'section' }, [el('th', { colspan: cols.length + 1, scope: 'colgroup', text: group.title })]));
+      for (const row of inGroup) { body.append(renderRow(row)); shown++; }
+    }
+    if (!shown) body.append(el('tr', {}, [el('td', { colspan: cols.length + 1, class: 'hint', text: needle ? 'No variable matches the filter.' : 'No variables yet. Use "Add variable".' })]));
+    table.replaceChildren(el('thead', {}, [head]), body);
+  }
+
+  function renderRow(row) {
+    const tr = el('tr');
+    const name = el('th', { scope: 'row', class: 'name' + (row.isNew ? ' is-new' : ''), title: row.comments.length ? row.comments.join('\n') : row.name, text: row.name });
+    if (row.isNew && !state.queue.some((c) => c.name === row.name)) {
+      name.append(el('button', {
+        class: 'link rm-new', type: 'button', text: '✕', title: 'Remove this new row', 'aria-label': 'Remove new row ' + row.name,
+        on: { click: () => { state.newRows = state.newRows.filter((r) => r.name !== row.name); render(); } },
+      }));
+    }
+    tr.append(name);
+    for (const col of state.matrix.columns) tr.append(renderCell(col, row));
+    return tr;
+  }
+
+  function startEdit(col, row, kind) {
+    state.editing = { col: col.id, name: row.name, kind };
+    render();
+  }
+
+  function btn(text, title, fn, label) {
+    return el('button', { class: 'link', type: 'button', text, title, 'aria-label': label || title, on: { click: fn } });
+  }
+
+  function renderCell(col, row) {
+    const cell = row.cells[col.id] || { state: 'missing' };
+    const pend = pendingFor(col.id, row.name);
+    const td = el('td', { class: 'cell-td' });
+    const box = el('div', { class: 'cell' });
+    td.append(box);
+    if (!col.editable) td.classList.add('readonly');
+    if (pend) td.classList.add('pending');
+    const editing = state.editing && state.editing.col === col.id && state.editing.name === row.name ? state.editing : null;
+    const label = row.name + ' in ' + colLabel(col);
+    const canEdit = col.editable && !state.dead;
+    const canSecret = canEdit && col.id !== 'default';
+
+    if (editing) {
+      box.append(editing.kind === 'secret' ? secretEditor(col, row, label) : plainEditor(col, row, cell, label));
+      return td;
+    }
+
+    if (pend) {
+      if (pend.op === 'remove') {
+        box.append(el('span', { class: 'val removed static', text: 'removed' }));
+      } else if (pend.mode === 'secret') {
+        box.append(svgLock(), el('span', { class: 'secret', text: '•••• (new secret)' }));
+      } else {
+        box.append(el('span', { class: 'val static', title: pend.value, text: pend.value === '' ? '(empty)' : pend.value }));
+        if (pend.mode === 'expression') box.append(el('span', { class: 'badge expr', text: 'expr' }));
+      }
+      box.append(el('span', { class: 'badge pend', text: 'pending' }), btn('undo', 'Undo this change', () => undo(pend.id), 'Undo change to ' + label));
+      return td;
+    }
+
+    switch (cell.state) {
+      case 'plain': {
+        const value = cell.value ?? '';
+        const v = el('button', { class: 'val' + (value === '' ? ' empty' : ''), type: 'button', title: value, text: value === '' ? '(empty)' : value, 'aria-label': 'Edit ' + label });
+        if (canEdit) v.addEventListener('click', () => startEdit(col, row, 'plain'));
+        else v.classList.add('static');
+        box.append(v);
+        if (cell.expression) box.append(el('span', { class: 'badge expr', title: 'References other variables', text: 'expr' }));
+        const b = fpBadge(cell.fingerprint);
+        if (b) box.append(b);
+        if (canEdit) {
+          const acts = el('span', { class: 'actions' });
+          if (canSecret) acts.append(btn('🔒', 'Replace with a secret', () => startEdit(col, row, 'secret'), 'Replace ' + label + ' with a secret'));
+          acts.append(btn('✕', 'Remove from this layer', () => enqueue({ id: ++seq, op: 'remove', column: col.id, name: row.name }), 'Remove ' + label));
+          box.append(acts);
+        }
+        break;
+      }
+      case 'encrypted': {
+        box.append(svgLock());
+        if (cell.kid) box.append(el('span', { class: 'kid', title: 'Key id', text: cell.kid }));
+        const b = fpBadge(cell.fingerprint, '(of the ciphertext)');
+        if (b) box.append(b);
+        if (canSecret) {
+          const acts = el('span', { class: 'actions' }, [
+            btn('replace secret', 'Replace secret', () => startEdit(col, row, 'secret'), 'Replace secret ' + label),
+            btn('✕', 'Remove from this layer', () => enqueue({ id: ++seq, op: 'remove', column: col.id, name: row.name }), 'Remove ' + label),
+          ]);
+          box.append(acts);
+        }
+        break;
+      }
+      case 'inherited': {
+        td.classList.add('inherited');
+        const origin = cell.inheritedFrom ? (row.cells[cell.inheritedFrom] || null) : null;
+        box.append(el('span', { class: 'origin', text: '↑ ' + (cell.inheritedFrom || '?') }));
+        if (origin && origin.state === 'plain') {
+          const value = origin.value ?? '';
+          box.append(el('span', { class: 'val static', title: value, text: value === '' ? '(empty)' : value }));
+        } else if (origin && origin.state === 'encrypted') {
+          box.append(el('span', { class: 'origin', title: 'Encrypted in ' + cell.inheritedFrom, text: '🔒' }));
+        }
+        if (canEdit) {
+          const acts = el('span', { class: 'actions' }, [btn('override', 'Override in this layer', () => startEdit(col, row, 'plain'), 'Override ' + label)]);
+          if (canSecret) acts.append(btn('🔒', 'Override with a secret', () => startEdit(col, row, 'secret'), 'Override ' + label + ' with a secret'));
+          box.append(acts);
+        }
+        break;
+      }
+      default: {
+        if (canEdit) {
+          const acts = el('span', { class: 'actions' }, [btn('+', 'Add a value', () => startEdit(col, row, 'plain'), 'Add value for ' + label)]);
+          if (canSecret) acts.append(btn('🔒', 'Add a secret', () => startEdit(col, row, 'secret'), 'Add secret for ' + label));
+          box.append(acts);
+        }
+      }
+    }
+    return td;
+  }
+
+  function plainEditor(col, row, cell, label) {
+    const initial = cell.state === 'plain' ? (cell.value ?? '') : cell.state === 'inherited' && cell.inheritedFrom && row.cells[cell.inheritedFrom] && row.cells[cell.inheritedFrom].state === 'plain' ? (row.cells[cell.inheritedFrom].value ?? '') : '';
+    const input = el('input', { type: 'text', 'aria-label': 'Value of ' + label, autocomplete: 'off', spellcheck: 'false' });
+    input.value = initial;
+    const exprBox = el('input', { type: 'checkbox', 'aria-label': 'Treat the value of ' + label + ' as an expression' });
+    exprBox.checked = cell.state === 'plain' && !!cell.expression;
+    const exprLabel = el('label', { title: 'Expression: ${VAR} references are resolved at load time' }, [exprBox, 'expression']);
+    const syncExpr = () => { exprLabel.hidden = !input.value.includes('${'); };
+    syncExpr();
+    input.addEventListener('input', syncExpr);
+    const save = () => {
+      const value = input.value;
+      const mode = exprBox.checked && value.includes('${') ? 'expression' : 'literal';
+      if (cell.state === 'plain' && value === (cell.value ?? '') && mode === (cell.expression ? 'expression' : 'literal')) { state.editing = null; render(); return; }
+      queueSet(col, row, value, mode);
+    };
+    const cancel = () => { state.editing = null; render(); };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); save(); }
+      else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+    });
+    focusTarget = input;
+    return el('div', { class: 'editor' }, [input, exprLabel, btn('save', 'Save (Enter)', save, 'Save value of ' + label), btn('cancel', 'Cancel (Escape)', cancel, 'Cancel editing ' + label)]);
+  }
+
+  function secretEditor(col, row, label) {
+    const input = el('input', { type: 'password', autocomplete: 'off', 'aria-label': 'New secret for ' + label, placeholder: 'new secret' });
+    const save = () => {
+      if (input.value === '') { toast('A secret cannot be empty.', true); return; }
+      const value = input.value;
+      input.value = '';
+      queueSet(col, row, value, 'secret');
+    };
+    const cancel = () => { input.value = ''; state.editing = null; render(); };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); save(); }
+      else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+    });
+    focusTarget = input;
+    return el('form', { class: 'editor', autocomplete: 'off', on: { submit: (e) => e.preventDefault() } }, [el('span', { text: '🔒' }), input, btn('save', 'Save (Enter)', save, 'Save secret for ' + label), btn('cancel', 'Cancel (Escape)', cancel, 'Cancel editing ' + label)]);
+  }
+
+  function describe(change) {
+    if (change.op === 'remove') return 'remove';
+    if (change.mode === 'secret') return 'set secret';
+    return 'set ' + change.mode;
+  }
+
+  function renderQueue() {
+    const list = $('queue-list');
+    const n = state.queue.length;
+    $('count').textContent = String(n);
+    $('queue-count').textContent = String(n);
+    $('preview-btn').disabled = n === 0 || state.dead;
+    $('discard-btn').disabled = n === 0 || state.dead;
+    if (!n) {
+      list.replaceChildren(el('li', { class: 'queue-empty', text: 'No pending changes.' }));
+      return;
+    }
+    list.replaceChildren(...state.queue.map((c) => {
+      const what = el('div', { class: 'what' }, [
+        el('div', {}, [el('span', { class: 'q-name', text: c.name }), ' ', el('span', { class: 'q-col', text: '· ' + c.column + ' · ' + describe(c) })]),
+      ]);
+      if (c.op === 'set') {
+        what.append(el('div', { class: 'q-val', text: c.mode === 'secret' ? '•••• (new secret)' : (c.value === '' ? '(empty)' : c.value) }));
+      }
+      return el('li', {}, [what, el('button', { type: 'button', text: 'Undo', 'aria-label': 'Undo ' + describe(c) + ' ' + c.name + ' in ' + c.column, on: { click: () => undo(c.id) } })]);
+    }));
+  }
+
+  // ---------- modal ----------
+  function setModal(title, nodes, { save = false, reload = false } = {}) {
+    $('modal-title').textContent = title;
+    $('modal-body').replaceChildren(...nodes);
+    $('modal-save').hidden = !save;
+    $('modal-reload').hidden = !reload;
+    $('modal-save').disabled = false;
+    if (!$('modal').open) $('modal').showModal();
+  }
+
+  function msgList(items, cls) {
+    return el('ul', { class: 'msg-list ' + (cls || '') }, items.map((m) => el('li', { text: m })));
+  }
+
+  function diffBlock(text) {
+    const block = el('div', { class: 'diff' });
+    for (const line of String(text).split('\n')) {
+      let cls = '';
+      if (line.startsWith('+++') || line.startsWith('---')) cls = 'meta';
+      else if (line.startsWith('@@')) cls = 'hunk';
+      else if (line.startsWith('+')) cls = 'add';
+      else if (line.startsWith('-')) cls = 'del';
+      block.append(el('div', { class: cls, text: line === '' ? ' ' : line }));
+    }
+    return block;
+  }
+
+  async function preview() {
+    if (!state.queue.length) return;
+    const { status, ok, json } = await api('/api/preview', payload());
+    if (status === 409) return conflict(json);
+    if (status === 422) return invalid(json);
+    if (!ok || !json) { toast('Preview failed.', true); return; }
+    lastPreview = json;
+    const nodes = [];
+    const fresh = json.newProblems || [];
+    const existing = (json.problems || []).filter((p) => !fresh.includes(p));
+    if (fresh.length) {
+      nodes.push(el('h3', { class: 'msg-error', text: 'These changes introduce problems, saving is disabled' }), msgList(fresh, 'msg-error'));
+    }
+    if (!json.files.length) nodes.push(el('p', { text: 'No file would change.' }));
+    for (const f of json.files) nodes.push(el('div', { class: 'diff-file', text: f.file }), diffBlock(f.diff));
+    if (existing.length) {
+      nodes.push(el('h3', { class: 'hint', text: 'Existing problems (not caused by these changes)' }), msgList(existing, 'hint'));
+    }
+    setModal('Preview of ' + state.queue.length + ' change' + (state.queue.length === 1 ? '' : 's'), nodes, { save: true });
+    $('modal-save').disabled = fresh.length > 0;
+  }
+
+  function conflict(json) {
+    const files = json && json.files ? json.files.join(', ') : '';
+    setModal('Conflict', [
+      el('p', { class: 'msg-error', text: 'Files changed on disk: ' + files }),
+      el('p', { text: 'Reload to pick up the new content. Your pending changes are kept; preview them again afterwards.' }),
+    ], { reload: true });
+  }
+
+  function invalid(json) {
+    const messages = json && json.messages && json.messages.length ? json.messages : ['The changes were rejected.'];
+    setModal('Cannot apply the changes', [msgList(messages, 'msg-error')]);
+  }
+
+  async function save() {
+    if (!state.queue.length) return;
+    const { status, ok, json } = await api('/api/save', payload());
+    if (status === 409) return conflict(json);
+    if (status === 422) return invalid(json);
+    if (!ok || !json) { setModal('Save failed', [el('p', { class: 'msg-error', text: 'The server could not save the changes.' })]); return; }
+    for (const c of state.queue) wipe(c);
+    state.queue.length = 0;
+    state.newRows.length = 0;
+    state.editing = null;
+    lastPreview = null;
+    adoptMatrix(json.matrix);
+    $('modal').close();
+    render();
+    toast('Saved: ' + (json.saved || []).join(', '));
+    guarded(async () => {
+      const r = await api('/api/matrix');
+      if (r.ok && r.json) { state.problems = r.json.problems || []; state.csrf = r.json.csrf || state.csrf; adoptMatrix(r.json.matrix); render(); }
+    });
+  }
+
+  async function reload() {
+    await load();
+    $('modal').close();
+    toast('Reloaded from disk. Preview your changes again.');
+  }
+
+  async function quit() {
+    if (state.queue.length && !window.confirm('You have ' + state.queue.length + ' unsaved change(s). Quit anyway?')) return;
+    const { ok } = await api('/api/quit', {});
+    if (!ok) { toast('Could not stop the editor.', true); return; }
+    for (const c of state.queue) wipe(c);
+    state.queue.length = 0;
+    lock('Editor stopped, you can close this tab.');
+  }
+
+  // ---------- wiring ----------
+  function addVariable(event) {
+    event.preventDefault();
+    const name = $('add-name').value.trim();
+    if (!NAME_RE.test(name)) { toast('Name must match ^[A-Z_][A-Z0-9_]*$', true); return; }
+    if (allRows().some((r) => r.name === name)) { toast(name + ' already exists.', true); return; }
+    const choice = $('add-section').value;
+    let section = null;
+    if (choice === '__new') {
+      section = $('add-section-name').value.trim();
+      if (!section) { toast('Enter a section name.', true); return; }
+    } else if (choice.startsWith('s:')) {
+      section = choice.slice(2);
+    }
+    state.newRows.push({ name, section });
+    $('add-name').value = '';
+    $('add-section-name').value = '';
+    $('add-section').value = section ? 's:' + section : NO_SECTION;
+    state.filter = '';
+    $('filter').value = '';
+    render();
+  }
+
+  function init() {
+    $('filter').addEventListener('input', (e) => { state.filter = e.target.value; renderGrid(); });
+    $('add-form').addEventListener('submit', addVariable);
+    $('add-section').addEventListener('change', () => { $('add-section-name').hidden = $('add-section').value !== '__new'; });
+    $('preview-btn').addEventListener('click', () => guarded(preview));
+    $('discard-btn').addEventListener('click', discardAll);
+    $('quit-btn').addEventListener('click', () => guarded(quit));
+    $('modal-save').addEventListener('click', () => guarded(save));
+    $('modal-reload').addEventListener('click', () => guarded(reload));
+    $('modal-close').addEventListener('click', () => $('modal').close());
+    $('modal').addEventListener('close', () => { lastPreview = null; });
+    guarded(load);
+  }
+
+  // the start URL carries the one-time token: drop it from the address bar and the history
+  if (location.search !== '') history.replaceState(null, '', '/');
+  init();
+})();
