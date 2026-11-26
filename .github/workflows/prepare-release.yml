@@ -1,0 +1,76 @@
+name: Prepare release
+
+# Manual: Actions -> Prepare release -> Run workflow (on main). Runs the tests, then bin/release bumps the versions,
+# commits to main, pushes annotated tags and starts release.yml for every tag (the registry credential trusts that workflow only).
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Package to release
+        type: choice
+        options: [all, config-vault, laravel-config-vault, vite-plugin-config-vault]
+        default: all
+      bump:
+        description: Version bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      reason:
+        description: Release description (tag annotation and GitHub Release notes)
+        type: string
+        required: true
+      force:
+        description: Release even packages without changes since their last tag
+        type: boolean
+        default: false
+      dry_run:
+        description: Only print the plan, change nothing
+        type: boolean
+        default: false
+
+# two releases must never run at once
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  tests:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
+  release:
+    needs: tests
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # tags and history for the change detection
+
+      # keeps composer.lock in sync with the changed path repository versions
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: sodium, mbstring
+          coverage: none
+          tools: composer:v2
+
+      - name: Prepare release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE: ${{ inputs.package }}
+          BUMP: ${{ inputs.bump }}
+          REASON: ${{ inputs.reason }}
+          FORCE: ${{ inputs.force }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=(--package "$PACKAGE" --bump "$BUMP" --reason "$REASON")
+          [[ $FORCE == true ]] && args+=(--force)
+          [[ $DRY_RUN == true ]] && args+=(--dry-run)
+          bin/release "${args[@]}"
