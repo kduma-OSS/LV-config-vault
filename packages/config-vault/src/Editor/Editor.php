@@ -21,7 +21,7 @@ final class Editor
     {
         return self::serve(
             $options,
-            static fn (Server $server): \Closure => (new EditorApi($vault, onQuit: static fn () => $server->stopAfterResponse()))->handle(...),
+            static fn (Server $server): \Closure => (new EditorApi($vault, onQuit: static fn () => $server->stopAfterResponse(), idleSeconds: $options->idleSeconds))->handle(...),
             $say,
         );
     }

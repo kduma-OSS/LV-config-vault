@@ -15,7 +15,7 @@ final readonly class EditorApi
 {
     private Assets $assets;
 
-    public function __construct(private Vault $vault, private ?\Closure $onQuit = null, ?Assets $assets = null)
+    public function __construct(private Vault $vault, private ?\Closure $onQuit = null, ?Assets $assets = null, private int $idleSeconds = 900)
     {
         $this->assets = $assets ?? new Assets;
     }
@@ -66,6 +66,7 @@ final readonly class EditorApi
             'vault' => ['directory' => basename(dirname($directory)).'/'.basename($directory)],
             'matrix' => VaultMatrix::build($this->vault)->toArray(),
             'problems' => $this->vault->check(),
+            'idleSeconds' => $this->idleSeconds,
         ]);
     }
 

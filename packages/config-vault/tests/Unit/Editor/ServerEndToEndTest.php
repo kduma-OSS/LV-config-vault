@@ -69,7 +69,7 @@ function parseHttpResponse(string $response): array
     }
 
     expect($headers['connection'] ?? null)->toBe('close')
-        ->and($headers['content-length'] ?? null)->toBe((string) strlen($body));
+        ->and($headers['content-length'] ?? null)->toBe($status === 204 ? null : (string) strlen($body));
 
     return [$status, $headers, $body];
 }

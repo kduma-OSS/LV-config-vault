@@ -115,6 +115,7 @@
     const { ok, json } = await api('/api/matrix');
     if (!ok || !json) { toast('Could not load the vault.', true); return; }
     state.csrf = json.csrf;
+    startPinging(json.idleSeconds);
     state.vaultDir = json.vault && json.vault.directory ? json.vault.directory : '';
     state.problems = json.problems || [];
     adoptMatrix(json.matrix);
@@ -572,7 +573,12 @@
 
   // ---------- keep-alive ----------
   // the server stops after a while without requests: keep it alive while changes are queued
-  const PING_MS = 60000;
+  let pingTimer = null;
+  function startPinging(idleSeconds) {
+    const seconds = Math.min(60, Math.max(5, (Number(idleSeconds) || 900) / 3));
+    if (pingTimer !== null) clearInterval(pingTimer);
+    pingTimer = setInterval(() => { ping(); }, seconds * 1000);
+  }
 
   async function ping() {
     if (state.dead || !state.queue.length || document.visibilityState !== 'visible') return;
@@ -620,7 +626,7 @@
     $('modal-close').addEventListener('click', () => $('modal').close());
     $('modal').addEventListener('close', () => { lastPreview = null; });
     document.addEventListener('visibilitychange', () => { ping(); });
-    setInterval(() => { ping(); }, PING_MS);
+    startPinging(null);
     guarded(load);
   }
 

@@ -45,7 +45,8 @@ it('serves the matrix with csrf, directory and problems', function (): void {
 
     expect($status)->toBe(200)
         ->and($response->header('Content-Type'))->toContain('application/json')
-        ->and(array_keys($data))->toBe(['csrf', 'vault', 'matrix', 'problems'])
+        ->and(array_keys($data))->toBe(['csrf', 'vault', 'matrix', 'problems', 'idleSeconds'])
+        ->and($data['idleSeconds'])->toBe(900)
         ->and($data['csrf'])->toBe('csrf-token')
         ->and($data['vault']['directory'])->toBe(basename(dirname($this->dir)).'/vault')
         ->and($data['problems'])->toBe([])

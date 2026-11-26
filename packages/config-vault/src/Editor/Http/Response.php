@@ -113,6 +113,10 @@ final readonly class Response
             $head .= $name.': '.$value."\r\n";
         }
 
+        if ($this->status === 204 || $this->status === 304) {
+            return $head."Connection: close\r\n\r\n";
+        }
+
         return $head.'Content-Length: '.strlen($this->body)."\r\nConnection: close\r\n\r\n".$this->body;
     }
 }

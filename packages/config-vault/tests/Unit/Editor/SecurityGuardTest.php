@@ -285,3 +285,9 @@ it('serialises responses with Content-Length and Connection: close', function ()
 
     expect($wire)->toBe("HTTP/1.1 409 Conflict\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"a\":\"é/\"}");
 });
+
+it('sends no Content-Length and no body with 204', function (): void {
+    $wire = Response::empty(204)->toWire();
+
+    expect($wire)->toBe("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+});

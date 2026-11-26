@@ -263,7 +263,7 @@ All JSON is UTF-8. `GET /`, `/app.js`, `/app.css` are the UI; anything else unkn
 
 | Route | Description |
 | --- | --- |
-| `GET /api/matrix` | `{csrf, vault, matrix, problems}`; the matrix columns carry the etag of their file |
+| `GET /api/matrix` | `{csrf, vault, matrix, problems, idleSeconds}` (the UI pings every `min(60, max(5, idleSeconds/3))` s while changes are queued); the matrix columns carry the etag of their file |
 | `POST /api/preview` | body `{etags, changes}` -> `{files: [{file, diff}], problems}` |
 | `POST /api/save` | same body -> `{saved, matrix}`; 409 `{error: "conflict", files}`; 422 `{error: "invalid", messages}` |
 | `GET /api/ping` | keep-alive: empty `204`; counts as activity. The UI calls it every 60 s while changes are queued (and the tab is visible) and warns when the server stops answering |
