@@ -24,6 +24,22 @@ check() { # description command...
 }
 eq() { if [[ $2 == "$3" ]]; then ok "$1"; else fail "$1 (got '$2', want '$3')"; fi; }
 
+jqw() { # file indent jq-args...: rewrite a JSON file in place (temp file + mv), like bin/release's jq_edit
+    local file=$1 indent=$2 tmp; shift 2
+    tmp=$(mktemp -p "$WORK")
+    jq --indent "$indent" "$@" "$file" >"$tmp" && mv "$tmp" "$file"
+}
+pin_fixture() { # VERSION CONSTRAINT: set the version fields bin/release reads/writes to a fixed state (run in the repo)
+    local v=$1 c=$2
+    jqw composer.json 4 --arg v "$v" --arg c "$c" '
+        (.repositories[]? | select(.options.versions? != null) | .options.versions) |= (.["kduma/config-vault"] = $v | .["kduma/laravel-config-vault"] = $v)
+        | .["require-dev"]["kduma/config-vault"] = $c
+        | .["require-dev"]["kduma/laravel-config-vault"] = $c'
+    jqw packages/laravel-config-vault/composer.json 4 --arg c "$c" '.require["kduma/config-vault"] = $c'
+    jqw packages/vite-plugin-config-vault/package.json 2 --arg v "$v" '.version = $v'
+    jqw package-lock.json 2 --arg v "$v" '.packages["packages/vite-plugin-config-vault"].version = $v'
+}
+
 mkrepo() { # sets REPO, creates origin + clone with an initial commit
     REPO=$(mktemp -d -p "$WORK")
     git init -q --bare -b main "$REPO/origin.git"
@@ -40,6 +56,7 @@ mkrepo() { # sets REPO, creates origin + clone with an initial commit
         echo t >"packages/$p/tests/t.php"
     done
     echo "test('x')" >packages/vite-plugin-config-vault/index.test.mjs
+    pin_fixture 0.1.0 '^0.1'
     git add -A && git commit -q -m init && git push -q origin main
     export GH_LOG="$REPO/gh.log"; : >"$GH_LOG"
 }
@@ -133,6 +150,23 @@ eq "clean tree" "$(git status --porcelain)" ""
 eq "no new tags" "$(git tag | wc -l | tr -d ' ')" 3
 eq "no gh calls" "$(wc -c <"$GH_LOG" | tr -d ' ')" 0
 eq "origin untouched" "$(git ls-remote origin refs/heads/main | cut -f1)" "$origin_head"
+
+echo "# current state after the 0.0.1 release (constraint ^0.0)"
+mkrepo; pin_fixture 0.0.1 '^0.0'; git commit -qam fixture && git push -q origin main
+tag_all 0.0.1; touch_src config-vault
+head=$(git rev-parse HEAD); origin_head=$(git ls-remote origin refs/heads/main | cut -f1)
+out=$(rel --package config-vault --bump patch --dry-run)
+check "patch: core planned 0.0.2" grep -q '| config-vault | 0.0.1 | 0.0.2 | yes | release |' <<<"$out"
+check "patch: laravel not released (^0.0 allows 0.0.2)" bash -c '! grep -q "requires" <<<"$1"' _ "$out"
+out=$(rel --package config-vault --bump minor --dry-run)
+check "minor: core planned 0.1.0" grep -q '| config-vault | 0.0.1 | 0.1.0 | yes | release |' <<<"$out"
+check "minor: laravel released with ^0.1" grep -q '| laravel-config-vault | 0.0.1 | 0.1.0 | no | release (requires ^0.1) |' <<<"$out"
+eq "dry-runs: same HEAD" "$(git rev-parse HEAD)" "$head"
+eq "dry-runs: clean tree" "$(git status --porcelain)" ""
+eq "dry-runs: constraint untouched" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '^0.0'
+eq "dry-runs: tags unchanged" "$(git tag | wc -l | tr -d ' ')" 3
+eq "dry-runs: no gh calls" "$(wc -c <"$GH_LOG" | tr -d ' ')" 0
+eq "dry-runs: origin untouched" "$(git ls-remote origin refs/heads/main | cut -f1)" "$origin_head"
 
 echo
 if ((fails == 0)); then echo "All $n assertions passed"; else echo "$fails of $n failed"; exit 1; fi

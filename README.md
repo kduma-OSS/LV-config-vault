@@ -30,8 +30,8 @@ npm test                     # node --test of the Vite plugin
 ```
 
 The root `composer.json` (`kduma/config-vault-monorepo`) is for development only and is never published. It lists the packages as path
-repositories with fixed versions (`0.1.0`) so that `kduma/laravel-config-vault` resolves `kduma/config-vault: ^0.1` locally;
-`bin/release` raises the `versions` map and the constraints there on a release. Each package has its own `autoload-dev`; the root `composer.json` maps the test namespaces.
+repositories with fixed versions (`0.0.1`) so that `kduma/laravel-config-vault` resolves `kduma/config-vault: ^0.0` locally
+(the numbers are whatever the last release set); `bin/release` raises the `versions` map and the constraints there on a release. Each package has its own `autoload-dev`; the root `composer.json` maps the test namespaces.
 The Laravel integration tests run on Orchestra Testbench (`packages/laravel-config-vault/tests/TestCase.php`).
 CI (`.github/workflows/tests.yml`) runs the same commands on every push and pull request.
 
@@ -42,9 +42,9 @@ Every package is versioned and released separately; releases are cut with the **
 
 | Tag | Publishes |
 | --- | --- |
-| `config-vault-v0.1.0` | `kduma/config-vault` 0.1.0 (Composer) |
-| `laravel-config-vault-v0.1.0` | `kduma/laravel-config-vault` 0.1.0 (Composer) |
-| `vite-plugin-config-vault-v0.1.0` | `@kduma/vite-plugin-config-vault` 0.1.0 (npm) |
+| `config-vault-v0.0.1` | `kduma/config-vault` 0.0.1 (Composer) |
+| `laravel-config-vault-v0.0.1` | `kduma/laravel-config-vault` 0.0.1 (Composer) |
+| `vite-plugin-config-vault-v0.0.1` | `@kduma/vite-plugin-config-vault` 0.0.1 (npm) |
 
 ### Cutting a release
 
@@ -67,8 +67,9 @@ What happens:
 3. Version files are updated: `version` in the npm `package.json` and `package-lock.json`, and the `versions` map and the `require-dev`
    constraints of the path repositories in the root `composer.json` (then `composer.lock` is refreshed). Composer packages have no `version`
    in their `composer.json`; the version comes from the tag.
-4. If `config-vault` gets a version that the `kduma/config-vault` constraint of `laravel-config-vault` does not allow (`^0.1` allows `<0.2.0`),
-   the constraint is raised to `^0.2` (`^1` for 1.x) and `laravel-config-vault` is released too, with the same bump.
+4. If `config-vault` gets a version that the `kduma/config-vault` constraint of `laravel-config-vault` does not allow, the constraint is raised
+   and `laravel-config-vault` is released too, with the same bump. `^0.0` allows only `0.0.x`, so a `minor` release of `config-vault` raises it
+   to `^0.1` (which allows `<0.2.0`); a `patch` release does not touch it. For 1.x the constraint is `^1`.
 5. One commit `Release <package> vX.Y.Z, ...` by `github-actions[bot]` goes to `main` (only when a version file changed),
    then annotated tags (message: the reason and `git log --oneline` of the package since its previous tag), all in one atomic push.
 6. For every tag, in the order above, `gh workflow run release.yml --ref <tag>` is started. Tags pushed with `GITHUB_TOKEN` do not trigger
@@ -77,7 +78,8 @@ What happens:
    (version from the tag, `path`/`workspace`, `tag-prefix`) and creates the GitHub Release with the tag annotation as the notes.
    A hand-pushed tag `git push origin <package>-vX.Y.Z` triggers the same workflow. Re-running is safe (`skip-existing`; the Release is created once).
 
-**First release:** `package=all`, `bump=minor` gives `0.1.0` for all three packages (the files already say `0.1.0`, so there is no commit, only tags).
+**First release:** `package=all`, `bump=patch` with no tags (base `0.0.0`) gave `0.0.1` for all three packages. The release commit set the
+version files to `0.0.1` and the constraints to `^0.0`.
 
 Registry versions are immutable, so a published version cannot be redone: release the next one. `main` must accept pushes from `github-actions[bot]`
 (no required PR for it), otherwise the push of the release commit fails and nothing is tagged. Two release runs never overlap (`concurrency`).
@@ -95,7 +97,7 @@ Registry versions are immutable, so a published version cannot be redone: releas
 ### Local dry run
 
 ```bash
-bin/release --package all --bump minor --reason "First release" --dry-run
+bin/release --package all --bump patch --reason "First release" --dry-run
 bin/release --package config-vault --bump minor --reason "..." [--force] --dry-run
 ```
 
