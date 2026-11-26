@@ -1,0 +1,57 @@
+name: Release
+
+# One tag per package: config-vault-v1.2.3, laravel-config-vault-v1.2.3, vite-plugin-config-vault-v1.2.3.
+# The version is taken from the tag (tag-prefix). Publishing uses GitHub Actions OIDC, no stored secrets:
+# the registry needs a credential with the `publish` role and a `gh` secret that trusts this repository.
+on:
+  push:
+    tags:
+      - 'config-vault-v*'
+      - 'laravel-config-vault-v*'
+      - 'vite-plugin-config-vault-v*'
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  config-vault:
+    if: startsWith(github.ref_name, 'config-vault-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: kduma-OSS/serverless-registry-action/publish@v1
+        with:
+          ecosystem: composer
+          registry: ${{ vars.REGISTRY_URL }}
+          path: packages/config-vault
+          tag-prefix: config-vault-v
+
+  laravel-config-vault:
+    if: startsWith(github.ref_name, 'laravel-config-vault-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: kduma-OSS/serverless-registry-action/publish@v1
+        with:
+          ecosystem: composer
+          registry: ${{ vars.REGISTRY_URL }}
+          path: packages/laravel-config-vault
+          tag-prefix: laravel-config-vault-v
+
+  vite-plugin-config-vault:
+    if: startsWith(github.ref_name, 'vite-plugin-config-vault-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - uses: kduma-OSS/serverless-registry-action/publish@v1
+        with:
+          ecosystem: npm
+          registry: ${{ vars.REGISTRY_URL }}
+          workspace: packages/vite-plugin-config-vault
+          tag-prefix: vite-plugin-config-vault-v
