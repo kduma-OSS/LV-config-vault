@@ -18,11 +18,11 @@ const fakePhp = () => {
 
     return file;
 };
-const run = (options = {}, mode = 'production') => configVault({ php: fakePhp(), cwd: dir, ...options }).config({}, { mode });
+const run = (options = {}, mode = 'production', userConfig = {}) => configVault({ php: fakePhp(), cwd: dir, ...options }).config({ root: dir, ...userConfig }, { mode });
 
 beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'config-vault-'));
-    for (const key of ['APP_ENV', 'VAULT_VARIANT', 'VITE_OWN', 'FAKE_FAIL']) delete process.env[key];
+    for (const key of ['APP_ENV', 'VAULT_VARIANT', 'VITE_OWN', 'VITE_API_URL', 'VAULT_LOADED', 'OTHER', 'FAKE_FAIL']) delete process.env[key];
     process.env.FAKE_JSON = '{"VITE_TITLE":"Hello \\"w\\"","VITE_OWN":"vault","MIX_X":"1"}';
 });
 afterEach(() => {
@@ -149,6 +149,93 @@ test('exposes a MIX_* value defined in .env in a real vite build', async () => {
         assert.doesNotMatch(code, /vault"/);
         assert.match(code, /title/);
     }
+});
+
+const viteBuild = async (options, userConfig = {}) => {
+    const result = await build({
+        logLevel: 'silent',
+        configFile: false,
+        ...userConfig,
+        plugins: [configVault({ php: fakePhp(), env: 'local', ...options })],
+        build: { write: false, lib: { entry: join(dir, 'main.js'), formats: ['es'] } },
+    });
+
+    return (Array.isArray(result) ? result[0] : result).output[0].code;
+};
+
+test('uses the value from the custom envDir Vite loads, not the Laravel root one', async () => {
+    mkdirSync(join(dir, 'vault'));
+    mkdirSync(join(dir, 'envs'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_API_URL=vault\n');
+    writeFileSync(join(dir, '.env'), 'VITE_API_URL=root\nVITE_ROOT_ONLY=root\n');
+    writeFileSync(join(dir, 'envs', '.env'), 'VITE_API_URL=envdir\n');
+    writeFileSync(join(dir, 'main.js'), 'console.log(import.meta.env.VITE_API_URL, import.meta.env.VITE_ROOT_ONLY);\n');
+    process.env.FAKE_JSON = '{"VITE_API_URL":"vault","VITE_ROOT_ONLY":"vault"}';
+
+    const code = await viteBuild({}, { root: dir, envDir: 'envs' });
+
+    assert.match(code, /envdir/);
+    assert.doesNotMatch(code, /"root"/);
+    assert.match(code, /"vault"/);
+});
+
+test('envDir is resolved against the Vite root, also when options.cwd differs', () => {
+    const laravel = join(dir, 'laravel');
+    const front = join(dir, 'front');
+    mkdirSync(join(laravel, 'vault'), { recursive: true });
+    mkdirSync(join(front, 'envs'), { recursive: true });
+    writeFileSync(join(laravel, 'vault', 'local.env'), 'VITE_API_URL=vault\n');
+    writeFileSync(join(laravel, '.env'), 'VITE_API_URL=root\nAPP_ENV=local\n');
+    writeFileSync(join(front, 'envs', '.env'), 'VITE_API_URL=envdir\n');
+    process.env.FAKE_JSON = '{"VITE_API_URL":"vault"}';
+
+    const plugin = configVault({ php: fakePhp(), cwd: laravel });
+
+    assert.equal(plugin.config({ root: front, envDir: 'envs' }, { mode: 'production' }).define['import.meta.env.VITE_API_URL'], '"envdir"');
+    // default envDir is the Vite root, which has no .env: the Laravel root file is not seen by Vite
+    assert.equal(plugin.config({ root: front }, { mode: 'production' }).define['import.meta.env.VITE_API_URL'], '"vault"');
+    // APP_ENV was still read from the Laravel root
+    assert.match(readArgs(), /vault:export local /);
+});
+
+test('envDir: false only counts the process env', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_API_URL=x\n');
+    writeFileSync(join(dir, '.env'), 'APP_ENV=local\nVITE_API_URL=root\nVITE_OWN=root\n');
+    process.env.VITE_OWN = 'real';
+    process.env.FAKE_JSON = '{"VITE_API_URL":"vault","VITE_OWN":"vault"}';
+
+    const { define } = run({ env: 'local' }, 'production', { envDir: false });
+
+    assert.equal(define['import.meta.env.VITE_API_URL'], '"vault"');
+    assert.equal(define['import.meta.env.VITE_OWN'], '"real"');
+});
+
+test('empty prefixes make the plugin a no-op that never runs php', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+
+    assert.equal(run({ php: '/nonexistent/php', env: 'local', prefixes: [] }), undefined);
+});
+
+test('invalid prefixes throw when the plugin is created', () => {
+    for (const prefixes of [[''], ['VITE_', ''], 'VITE_', [1], null]) {
+        assert.throws(() => configVault({ prefixes }), /\[config-vault\] .*prefixes/);
+    }
+});
+
+test('names listed in VAULT_LOADED are inherited vault values, never overrides', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.VITE_OWN = 'inherited';
+    process.env.VITE_API_URL = 'real';
+    process.env.VAULT_LOADED = ' VITE_OWN ,OTHER,,';
+    process.env.FAKE_JSON = '{"VITE_OWN":"vault","VITE_API_URL":"vault"}';
+
+    const { define } = run({ env: 'local' });
+
+    assert.equal(define['import.meta.env.VITE_OWN'], '"vault"');
+    assert.equal(define['import.meta.env.VITE_API_URL'], '"real"');
 });
 
 function readArgs() {
