@@ -2,8 +2,8 @@
 
 declare(strict_types=1);
 
-use KDuma\LaravelConfigVault\KeyPair;
-use KDuma\LaravelConfigVault\VaultException;
+use KDuma\ConfigVault\KeyPair;
+use KDuma\ConfigVault\VaultException;
 
 it('round trips a value', function (): void {
     $pair = KeyPair::generate();

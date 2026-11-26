@@ -2,9 +2,8 @@
 
 declare(strict_types=1);
 
-namespace KDuma\LaravelConfigVault;
+namespace KDuma\ConfigVault;
 
-use Illuminate\Support\Env;
 use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
 
@@ -39,11 +38,15 @@ final class KeyResolver
     ) {
         $this->envReader = $envReader !== null
             ? \Closure::fromCallable($envReader)
-            : static function (string $key): ?string {
-                $value = Env::get($key);
+            : self::processEnvironment(...);
+    }
 
-                return is_string($value) ? $value : null;
-            };
+    /** Default reader: $_SERVER, then $_ENV, then getenv() (what a plain PHP process sees). */
+    public static function processEnvironment(string $key): ?string
+    {
+        $value = $_SERVER[$key] ?? $_ENV[$key] ?? getenv($key);
+
+        return is_string($value) ? $value : null;
     }
 
     /** Suffix of the per-environment variables, e.g. "web-1" becomes "WEB_1". */

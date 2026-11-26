@@ -6,29 +6,23 @@ namespace KDuma\LaravelConfigVault;
 
 use Dotenv\Dotenv;
 use Dotenv\Exception\InvalidFileException;
-use Dotenv\Loader\Loader;
-use Dotenv\Parser\Entry;
-use Dotenv\Parser\Value;
-use Dotenv\Repository\RepositoryInterface;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\Env;
+use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Vault;
+use KDuma\ConfigVault\VaultException;
+use KDuma\ConfigVault\VaultLoader;
 use Symfony\Component\Console\Input\ArgvInput;
 use Symfony\Component\Console\Output\ConsoleOutput;
 
 /**
- * Loads vault entries into the environment repository. Real env and .env always win.
- * Without a KeyResolver only plain entries are loaded (encrypted ones are skipped silently).
+ * Laravel boot policy of the vault: which commands and environments load it, how errors are reported.
+ * The loading itself is {@see VaultLoader}; real env and .env always win.
  */
-final readonly class VaultBootstrapper
+final class VaultBootstrapper
 {
     /** Commands that never need decrypted values and must work without a key (and must not ask for it at boot). */
     private const array SOFT_COMMANDS = ['config:clear', 'optimize:clear', 'vendor:publish', 'package:discover', 'list', 'help'];
-
-    public function __construct(
-        private Vault $vault,
-        private RepositoryInterface $repository,
-        private ?KeyResolver $keys = null,
-    ) {}
 
     public static function boot(Application $app): void
     {
@@ -92,7 +86,7 @@ final readonly class VaultBootstrapper
 
             $keys = $soft || self::truthy('VAULT_SKIP_ENCRYPTED') ? null : $app->make(KeyResolver::class);
 
-            (new self($vault, Env::getRepository(), $keys))->load($env, $variant);
+            (new VaultLoader($vault, Env::getRepository(), $keys))->load($env, $variant);
         } catch (VaultException $e) {
             self::writeErrorAndDie($e);
         }
@@ -175,68 +169,6 @@ final readonly class VaultBootstrapper
         http_response_code(500);
 
         exit(1);
-    }
-
-    /**
-     * @return list<string> names of the loaded entries
-     */
-    public function load(string $env, ?string $variant): array
-    {
-        $entries = array_filter(
-            $this->vault->entries($env, $variant),
-            fn (VaultEntry $entry): bool => ! $this->repository->has($entry->name),
-        );
-
-        $secrets = $this->keys === null ? [] : $this->vault->decrypt($env, array_filter($entries, static fn (VaultEntry $entry): bool => $entry->encrypted), $this->keys);
-        $pending = [];
-
-        foreach ($entries as $name => $entry) {
-            if (! $entry->encrypted) {
-                $pending[$name] = $entry->entry;
-            } elseif (array_key_exists($name, $secrets)) { // decrypted values are literal, they never interpolate
-                $pending[$name] = new Entry((string) $name, Value::blank()->append($secrets[$name], false));
-            }
-        }
-
-        $loaded = [];
-        $loader = new Loader;
-
-        // An entry waits while a ${VAR} it references is still to be loaded from the vault (it may come from another layer).
-        // Cycles make no progress: whatever is left is loaded as it is.
-        while ($pending !== []) {
-            $ready = array_filter($pending, fn (Entry $entry): bool => array_intersect_key(array_flip($this->references($entry)), $pending) === []);
-            $ready = $ready === [] ? $pending : $ready;
-
-            $loader->load($this->repository, array_values($ready));
-            $pending = array_diff_key($pending, $ready);
-            array_push($loaded, ...array_map(strval(...), array_keys($ready)));
-        }
-
-        return $loaded;
-    }
-
-    /**
-     * Names of the variables the value references with ${NAME} (not counting itself), found the way phpdotenv's Resolver does.
-     *
-     * @return list<string>
-     */
-    private function references(Entry $entry): array
-    {
-        $value = $entry->getValue()->getOrElse(null);
-
-        if (! $value instanceof Value) {
-            return [];
-        }
-
-        $names = [];
-
-        foreach ($value->getVars() as $position) {
-            if (preg_match('/\A\$\{([a-zA-Z0-9_.]+)\}/', mb_substr($value->getChars(), $position, null, 'UTF-8'), $m) === 1 && $m[1] !== $entry->getName()) {
-                $names[] = $m[1];
-            }
-        }
-
-        return $names;
     }
 
     private static function string(string $key): ?string

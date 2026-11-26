@@ -7,11 +7,11 @@ use Dotenv\Parser\Parser;
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
 use Dotenv\Repository\RepositoryInterface;
-use KDuma\LaravelConfigVault\KeyPair;
-use KDuma\LaravelConfigVault\KeyResolver;
-use KDuma\LaravelConfigVault\Vault;
-use KDuma\LaravelConfigVault\VaultBootstrapper;
-use KDuma\LaravelConfigVault\VaultException;
+use KDuma\ConfigVault\KeyPair;
+use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Vault;
+use KDuma\ConfigVault\VaultException;
+use KDuma\ConfigVault\VaultLoader;
 
 function vaultRepo(): RepositoryInterface
 {
@@ -28,10 +28,10 @@ beforeEach(function (): void {
     $this->boot = function (array $env = []) {
         $keys = new KeyResolver($this->dir, fn (string $k): ?string => $env[$k] ?? null);
 
-        return new VaultBootstrapper(new Vault($this->dir), $this->repo, $keys);
+        return new VaultLoader(new Vault($this->dir), $this->repo, $keys);
     };
     // no key resolver: plain entries only
-    $this->bootPlain = fn () => new VaultBootstrapper(new Vault($this->dir), $this->repo);
+    $this->bootPlain = fn () => new VaultLoader(new Vault($this->dir), $this->repo);
 });
 
 afterEach(function (): void {

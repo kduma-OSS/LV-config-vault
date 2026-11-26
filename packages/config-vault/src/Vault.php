@@ -2,12 +2,11 @@
 
 declare(strict_types=1);
 
-namespace KDuma\LaravelConfigVault;
+namespace KDuma\ConfigVault;
 
 use Dotenv\Exception\InvalidFileException;
 use Dotenv\Parser\Entry;
 use Dotenv\Parser\Parser;
-use Illuminate\Contracts\Foundation\Application;
 
 final readonly class Vault
 {
@@ -16,15 +15,15 @@ final readonly class Vault
 
     public function __construct(private string $directory) {}
 
-    /** The only place that decides where the vault lives. */
-    public static function forApplication(Application $app): self
-    {
-        return new self($app->basePath('vault'));
-    }
-
     public static function isValidName(string $name): bool
     {
         return preg_match('/^'.self::NAME_PATTERN.'\z/', $name) === 1;
+    }
+
+    /** Variable names accepted by vault:set. */
+    public static function isValidVariableName(string $name): bool
+    {
+        return preg_match('/^[A-Z_][A-Z0-9_]*\z/', $name) === 1;
     }
 
     public static function isEncrypted(string $value): bool

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace KDuma\LaravelConfigVault;
+namespace KDuma\ConfigVault;
 
 use Dotenv\Exception\InvalidFileException;
 use Dotenv\Parser\Parser;

@@ -1,17 +1,17 @@
 {
-    "name": "kduma/laravel-config-vault",
-    "description": "Config vault for Laravel: per-environment sealed-box encrypted secrets and plain values kept in the repository and loaded into the environment at boot",
+    "name": "kduma/config-vault",
+    "description": "Framework-agnostic config vault: per-environment sealed-box encrypted secrets and plain values kept in the repository (libsodium, dotenv layers)",
     "keywords": [
         "kduma",
-        "laravel",
         "config",
         "vault",
         "secrets",
         "env",
+        "dotenv",
         "encryption",
         "libsodium"
     ],
-    "homepage": "https://github.com/kduma/laravel-config-vault",
+    "homepage": "https://github.com/kduma/config-vault",
     "license": "MIT",
     "type": "library",
     "authors": [
@@ -24,30 +24,20 @@
     "require": {
         "php": "^8.5",
         "ext-sodium": "*",
-        "laravel/framework": "^12.0",
-        "laravel/prompts": "^0.3",
-        "symfony/console": "^7.2",
         "symfony/process": "^7.2",
         "vlucas/phpdotenv": "^5.6"
     },
     "autoload": {
         "psr-4": {
-            "KDuma\\LaravelConfigVault\\": "src"
+            "KDuma\\ConfigVault\\": "src"
         }
     },
     "autoload-dev": {
         "psr-4": {
-            "KDuma\\LaravelConfigVault\\Tests\\": "tests"
+            "KDuma\\ConfigVault\\Tests\\": "tests"
         }
     },
     "config": {
         "sort-packages": true
-    },
-    "extra": {
-        "laravel": {
-            "providers": [
-                "KDuma\\LaravelConfigVault\\ConfigVaultServiceProvider"
-            ]
-        }
     }
 }

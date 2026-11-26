@@ -2,8 +2,8 @@
 
 declare(strict_types=1);
 
-use KDuma\LaravelConfigVault\AtomicFile;
-use KDuma\LaravelConfigVault\VaultException;
+use KDuma\ConfigVault\AtomicFile;
+use KDuma\ConfigVault\VaultException;
 
 beforeEach(function (): void {
     $this->dir = sys_get_temp_dir().'/vault-atomic-'.bin2hex(random_bytes(4));

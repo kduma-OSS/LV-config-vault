@@ -3,8 +3,8 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Env;
-use KDuma\LaravelConfigVault\KeyPair;
-use KDuma\LaravelConfigVault\Vault;
+use KDuma\ConfigVault\KeyPair;
+use KDuma\ConfigVault\Vault;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
 

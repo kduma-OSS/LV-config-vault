@@ -2,8 +2,8 @@
 
 declare(strict_types=1);
 
-use KDuma\LaravelConfigVault\Vault;
-use KDuma\LaravelConfigVault\VaultException;
+use KDuma\ConfigVault\Vault;
+use KDuma\ConfigVault\VaultException;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
 

@@ -6,6 +6,9 @@ namespace KDuma\LaravelConfigVault;
 
 use Illuminate\Contracts\Foundation\Application as ApplicationContract;
 use Illuminate\Foundation\Application;
+use Illuminate\Support\Env;
+use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Vault;
 
 /**
  * Entry point that wires the vault into the application.
@@ -27,7 +30,15 @@ final class ConfigVault
     /** Boot and the vault commands share one Vault and one KeyResolver (memoized keys). Keeps existing bindings. */
     public static function bind(ApplicationContract $app): void
     {
-        $app->singletonIf(Vault::class, static fn (ApplicationContract $app): Vault => Vault::forApplication($app));
-        $app->singletonIf(KeyResolver::class, static fn (ApplicationContract $app): KeyResolver => new KeyResolver($app->make(Vault::class)->directory()));
+        // The only place that decides where the vault lives.
+        $app->singletonIf(Vault::class, static fn (ApplicationContract $app): Vault => new Vault($app->basePath('vault')));
+        $app->singletonIf(KeyResolver::class, static fn (ApplicationContract $app): KeyResolver => new KeyResolver(
+            $app->make(Vault::class)->directory(),
+            static function (string $key): ?string {
+                $value = Env::get($key);
+
+                return is_string($value) ? $value : null;
+            },
+        ));
     }
 }

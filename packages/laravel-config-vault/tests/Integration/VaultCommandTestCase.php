@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Env;
-use KDuma\LaravelConfigVault\KeyPair;
-use KDuma\LaravelConfigVault\KeyResolver;
+use KDuma\ConfigVault\KeyPair;
+use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Vault;
 use KDuma\LaravelConfigVault\Tests\Integration\VaultTestSetCommand;
-use KDuma\LaravelConfigVault\Vault;
 
 require_once __DIR__.'/VaultTestSetCommand.php';
 

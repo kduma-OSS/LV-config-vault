@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace KDuma\LaravelConfigVault;
+namespace KDuma\ConfigVault;
 
 final readonly class KeyPair
 {

@@ -5,9 +5,9 @@ declare(strict_types=1);
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Bootstrap\LoadEnvironmentVariables;
 use Illuminate\Support\Env;
+use KDuma\ConfigVault\KeyPair;
+use KDuma\ConfigVault\KeyResolver;
 use KDuma\LaravelConfigVault\ConfigVault;
-use KDuma\LaravelConfigVault\KeyPair;
-use KDuma\LaravelConfigVault\KeyResolver;
 use Symfony\Component\Process\Process;
 
 const VAULT_TEST_VARS = [

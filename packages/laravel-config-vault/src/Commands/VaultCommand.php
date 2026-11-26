@@ -5,10 +5,14 @@ declare(strict_types=1);
 namespace KDuma\LaravelConfigVault\Commands;
 
 use Illuminate\Console\Command;
-use KDuma\LaravelConfigVault\KeyResolver;
-use KDuma\LaravelConfigVault\Vault;
-use KDuma\LaravelConfigVault\VaultException;
-use KDuma\LaravelConfigVault\VaultFileEditor;
+use KDuma\ConfigVault\Exporter;
+use KDuma\ConfigVault\KeyManager;
+use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Vault;
+use KDuma\ConfigVault\VaultException;
+use KDuma\ConfigVault\VaultFileEditor;
+use KDuma\ConfigVault\VaultLister;
+use KDuma\ConfigVault\VaultWriter;
 
 abstract class VaultCommand extends Command
 {
@@ -38,6 +42,26 @@ abstract class VaultCommand extends Command
     protected function resolver(): KeyResolver
     {
         return $this->laravel->make(KeyResolver::class);
+    }
+
+    protected function keyManager(): KeyManager
+    {
+        return new KeyManager($this->vault(), $this->resolver(), $this->editor());
+    }
+
+    protected function exporter(): Exporter
+    {
+        return new Exporter($this->vault(), $this->resolver(), $this->editor());
+    }
+
+    protected function lister(): VaultLister
+    {
+        return new VaultLister($this->vault(), $this->resolver());
+    }
+
+    protected function writer(): VaultWriter
+    {
+        return new VaultWriter($this->vault(), $this->editor());
     }
 
     protected function editor(): VaultFileEditor

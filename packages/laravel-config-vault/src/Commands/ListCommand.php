@@ -5,8 +5,7 @@ declare(strict_types=1);
 namespace KDuma\LaravelConfigVault\Commands;
 
 use Illuminate\Support\Env;
-use KDuma\LaravelConfigVault\KeyPair;
-use KDuma\LaravelConfigVault\VaultEntry;
+use KDuma\ConfigVault\ListedEntry;
 
 class ListCommand extends VaultCommand
 {
@@ -20,22 +19,22 @@ class ListCommand extends VaultCommand
     protected function perform(): int
     {
         $env = $this->envArgument();
-        $entries = $this->vault()->entries($env, $this->variantOption());
-        $values = $this->option('reveal') ? $this->vault()->decrypt($env, $entries, $this->resolver()) : [];
 
         // The vault is not loaded for vault:* commands, so a name defined here comes from the real env or .env and wins over the vault.
+        $entries = $this->lister()->list($env, $this->variantOption(), (bool) $this->option('reveal'), Env::getRepository());
+
         $this->table(
             ['Key', 'Value', 'Fingerprint', 'Type', 'Layer', 'Overridden by env'],
             array_map(
-                fn (VaultEntry $entry): array => [
+                static fn (ListedEntry $entry): array => [
                     $entry->name,
-                    $this->option('reveal') ? $values[$entry->name] : ($entry->encrypted ? '******' : $entry->rawValue),
-                    $entry->encrypted ? (string) KeyPair::ciphertextFingerprint($entry->rawValue) : KeyPair::fingerprint($entry->rawValue),
+                    $entry->value,
+                    $entry->fingerprint,
                     $entry->encrypted ? 'encrypted' : 'plain',
                     $entry->layer,
-                    Env::getRepository()->has($entry->name) ? 'yes' : '',
+                    $entry->overriddenByEnvironment ? 'yes' : '',
                 ],
-                array_values($entries),
+                $entries,
             ),
         );
 

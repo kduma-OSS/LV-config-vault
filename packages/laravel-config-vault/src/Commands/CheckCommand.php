@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace KDuma\LaravelConfigVault\Commands;
 
 use Illuminate\Support\Env;
-use KDuma\LaravelConfigVault\VaultException;
+use KDuma\ConfigVault\VaultException;
 
 class CheckCommand extends VaultCommand
 {
