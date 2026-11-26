@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace KDuma\LaravelConfigVault\Commands;
 
 use Illuminate\Console\Command;
+use Illuminate\Support\Env;
 use KDuma\ConfigVault\Exporter;
 use KDuma\ConfigVault\KeyManager;
 use KDuma\ConfigVault\KeyResolver;
@@ -51,7 +52,7 @@ abstract class VaultCommand extends Command
 
     protected function exporter(): Exporter
     {
-        return new Exporter($this->vault(), $this->resolver(), $this->editor());
+        return new Exporter($this->vault(), $this->resolver(), $this->editor(), Env::getRepository());
     }
 
     protected function lister(): VaultLister

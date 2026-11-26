@@ -95,6 +95,42 @@ test('inlines the values into a real vite build', async () => {
     assert.match(output[0].code, /Hello (\\"w\\"|"w")/);
 });
 
+test('adds the prefixes to envPrefix, keeping the ones of the user', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+
+    const call = (userConfig, options = {}) => configVault({ php: fakePhp(), cwd: dir, env: 'local', ...options }).config(userConfig, { mode: 'production' });
+
+    assert.deepEqual(call({}).envPrefix, ['VITE_', 'MIX_']);
+    assert.deepEqual(call({ envPrefix: 'APP_' }).envPrefix, ['APP_', 'VITE_', 'MIX_']);
+    assert.deepEqual(call({ envPrefix: ['APP_', 'MIX_'] }).envPrefix, ['APP_', 'MIX_', 'VITE_']);
+    assert.deepEqual(call({}, { prefixes: ['PUB_'] }).envPrefix, ['VITE_', 'PUB_']);
+});
+
+test('exposes a MIX_* value defined in .env in a real vite build', async () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'MIX_X=vault\n');
+    writeFileSync(join(dir, '.env'), 'MIX_X=from-dotenv\n');
+    writeFileSync(join(dir, 'main.js'), 'console.log(import.meta.env.MIX_X, import.meta.env.VITE_TITLE);\n');
+    process.env.FAKE_JSON = '{"MIX_X":"vault","VITE_TITLE":"title"}';
+
+    for (const userConfig of [{}, { envPrefix: 'APP_' }]) {
+        const result = await build({
+            root: dir,
+            logLevel: 'silent',
+            configFile: false,
+            ...userConfig,
+            plugins: [configVault({ php: fakePhp(), env: 'local' })],
+            build: { write: false, lib: { entry: join(dir, 'main.js'), formats: ['es'] } },
+        });
+        const { code } = (Array.isArray(result) ? result[0] : result).output[0];
+
+        assert.match(code, /from-dotenv/);
+        assert.doesNotMatch(code, /vault"/);
+        assert.match(code, /title/);
+    }
+});
+
 function readArgs() {
     return readFileSync(join(dir, 'args'), 'utf8').trim();
 }

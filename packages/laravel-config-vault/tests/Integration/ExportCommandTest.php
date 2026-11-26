@@ -6,6 +6,7 @@ use Dotenv\Loader\Loader;
 use Dotenv\Parser\Parser;
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
+use Illuminate\Support\Env;
 use KDuma\ConfigVault\KeyPair;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
@@ -180,4 +181,17 @@ it('filters dotenv output with --only and rejects an unknown format', function (
     expect(file_get_contents($this->out))->toBe("APP_NAME=Staging\n");
 
     $this->artisan('vault:export', ['env' => 'staging', '--format' => 'yaml'])->assertFailed();
+});
+
+it('resolves references to variables that only the environment defines', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_APP_NAME=\"\${VT_EXPORT_NAME}\"\nOTHER=1\n");
+    Env::getRepository()->set('VT_EXPORT_NAME', 'From env');
+
+    try {
+        $this->artisan('vault:export', ['env' => 'staging', '--only' => ['VITE_'], '--format' => 'json', '--output' => $this->out])->assertSuccessful();
+    } finally {
+        Env::getRepository()->clear('VT_EXPORT_NAME');
+    }
+
+    expect(json_decode((string) file_get_contents($this->out), true))->toBe(['VITE_APP_NAME' => 'From env']);
 });

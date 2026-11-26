@@ -6,9 +6,14 @@ namespace KDuma\ConfigVault;
 
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
+use Dotenv\Repository\RepositoryInterface;
 
 /**
  * Renders the vault as the application sees it: layers merged, decrypted, ${VAR} interpolated, as literal values.
+ *
+ * With an $environment (the real environment / .env the application boots with) it behaves like the boot:
+ * values defined there win over the vault, also for the vault names themselves, and ${VAR} may reference them.
+ * Only names of the vault entries are exported, never the rest of the environment.
  */
 final readonly class Exporter
 {
@@ -18,6 +23,7 @@ final readonly class Exporter
         private Vault $vault,
         private KeyResolver $keys,
         private VaultFileEditor $editor = new VaultFileEditor,
+        private ?RepositoryInterface $environment = null,
     ) {}
 
     /**
@@ -44,20 +50,38 @@ final readonly class Exporter
         }
 
         // loaded like at boot (layers, decryption, ${VAR} interpolation) into a scratch repository
-        $repository = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
+        $scratch = ArrayAdapter::create()->get();
+        $builder = RepositoryBuilder::createWithNoAdapters();
+
+        if ($this->environment instanceof RepositoryInterface) {
+            $builder = $builder->addReader(new EnvironmentReader($this->environment)); // read first: the environment wins
+        }
+
+        $repository = $builder->addReader($scratch)->addWriter($scratch)->make();
         $matches = static fn (string $name): bool => $only === [] || array_any($only, static fn (string $prefix): bool => str_starts_with($name, $prefix));
 
         // with a prefix filter the private key is needed only when a selected entry is encrypted
-        $needsKey = $only === [] || array_any(
-            $this->vault->entries($env, $variant),
-            static fn (VaultEntry $entry): bool => $entry->encrypted && $matches($entry->name),
+        $entries = $this->vault->entries($env, $variant);
+        $overridden = fn (VaultEntry $entry): bool => $this->environment?->has($entry->name) === true;
+        $needsKey = array_any(
+            $entries,
+            fn (VaultEntry $entry): bool => $entry->encrypted && $matches($entry->name) && ! $overridden($entry),
         );
 
         $lines = [];
         $expected = [];
         $values = [];
 
-        foreach ((new VaultLoader($this->vault, $repository, $needsKey ? $this->keys : null))->load($env, $variant) as $name) {
+        $names = (new VaultLoader($this->vault, $repository, $needsKey ? $this->keys : null))->load($env, $variant);
+
+        // names the environment already defines are not loaded, the application sees the environment value
+        foreach ($entries as $name => $entry) {
+            if ($this->environment?->has((string) $name) === true) {
+                $names[] = (string) $name;
+            }
+        }
+
+        foreach ($names as $name) {
             if (! $matches($name)) {
                 continue;
             }

@@ -149,9 +149,11 @@ foreach ((new VaultLister($vault, $keys))->list('production', null, reveal: fals
 
 **`Exporter`**: the values exactly as the application sees them (layers, decryption, interpolation), as dotenv or JSON, optionally only names with given prefixes.
 The dotenv output is parsed back and compared, a value that does not round-trip is an error. The key is needed only if a selected entry is encrypted.
+Pass the surrounding environment as the optional `environment:` argument (a phpdotenv `RepositoryInterface`) to resolve `${VAR}` like the boot does:
+its values win over the vault and may be referenced, but only vault entries are exported (an entry the environment defines is exported with the environment value).
 
 ```php
-$exporter = new Exporter($vault, $keys);
+$exporter = new Exporter($vault, $keys, environment: $repository); // environment is optional
 $dotenv = $exporter->render('production', null, only: ['VITE_'], format: 'dotenv');
 $path = Exporter::resolveOutputPath('out.env', forbiddenDirectories: [$publicDir]); // must exist, must not be inside a forbidden directory
 $exporter->write($path, $dotenv);                                                    // atomic, mode 0600

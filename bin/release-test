@@ -39,6 +39,11 @@ mkrepo() { # sets REPO, creates origin + clone with an initial commit
         echo "<?php // $p" >"packages/$p/src/a.php"
         echo t >"packages/$p/tests/t.php"
     done
+    # seed known versions: the tests below do not depend on what the real manifests currently say
+    jq --indent 4 '.repositories[0].options.versions |= map_values("0.1.0") | ."require-dev" |= with_entries(if .key | startswith("kduma/") then .value = "^0.1" else . end)' composer.json >composer.json.new && mv composer.json.new composer.json
+    jq --indent 4 '.require["kduma/config-vault"] = "^0.1"' packages/laravel-config-vault/composer.json >packages/laravel-config-vault/composer.json.new && mv packages/laravel-config-vault/composer.json.new packages/laravel-config-vault/composer.json
+    jq '.version = "0.1.0"' packages/vite-plugin-config-vault/package.json >package.json.new && mv package.json.new packages/vite-plugin-config-vault/package.json
+    jq '.packages["packages/vite-plugin-config-vault"].version = "0.1.0"' package-lock.json >package-lock.json.new && mv package-lock.json.new package-lock.json
     echo "test('x')" >packages/vite-plugin-config-vault/index.test.mjs
     git add -A && git commit -q -m init && git push -q origin main
     export GH_LOG="$REPO/gh.log"; : >"$GH_LOG"

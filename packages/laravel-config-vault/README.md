@@ -195,7 +195,8 @@ Shows the effective keys, their value fingerprint (see Value format), their sour
 
 ### `vault:export {env} [--variant=] [--only=*] [--format=dotenv|json] [--output=]`
 
-Prints the merged `.env` with **resolved** values (interpolated and decrypted) as literals. References to variables outside the vault are not resolved. For debugging and comparisons.
+Prints the merged `.env` with **resolved** values (interpolated and decrypted) as literals. A `${VAR}` reference to a variable outside the vault is resolved against the real environment and `.env` (the command boots with them), exactly like the application does at boot;
+values defined there win over the vault, also for names the vault has too (the exported value is the one the application sees). Only names of vault entries are exported, never the rest of the environment. For debugging and comparisons.
 
 - `--only=<prefix>` (repeatable) exports only matching names, e.g. `--only=VITE_ --only=MIX_`; the private key is needed only if a matching entry is encrypted. `--format=json` prints one JSON object (used by the Vite plugin).
 - Without `--output` it prints plain text to stdout.
