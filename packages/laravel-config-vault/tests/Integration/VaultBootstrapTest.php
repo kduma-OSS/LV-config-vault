@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Composer\Autoload\ClassLoader;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Bootstrap\LoadEnvironmentVariables;
 use Illuminate\Support\Env;
@@ -276,11 +277,17 @@ it('loads only plain entries with VAULT_SKIP_ENCRYPTED', function (): void {
         ->and(Env::get('VAULT_TEST_SECRET'))->toBeNull();
 });
 
+/** Composer autoloader of the project running the tests (the subprocess apps need it, they live in a temp directory). */
+function vaultTestAutoloader(): string
+{
+    return dirname((new ReflectionClass(ClassLoader::class))->getFileName(), 2).'/autoload.php';
+}
+
 /** Runs the application bootstrap in a separate PHP process, as the vault dies with exit() on errors. */
 function vaultBootstrapInSubprocess(string $base, array $env, array $args = ['about']): Process
 {
     $script = $base.'/boot.php';
-    file_put_contents($script, '<?php require '.var_export(base_path('vendor/autoload.php'), true).';'
+    file_put_contents($script, '<?php require '.var_export(vaultTestAutoloader(), true).';'
         .' $base = $argv[1]; $_SERVER["argv"] = ["artisan", ...array_slice($argv, 2)];'
         .' $app = new Illuminate\Foundation\Application($base); KDuma\LaravelConfigVault\ConfigVault::register($app);'
         .' $app->bootstrapWith([Illuminate\Foundation\Bootstrap\LoadEnvironmentVariables::class]);'
@@ -321,7 +328,7 @@ it('runs the key command once for config:cache and then boots from the cache wit
     mkdir($base.'/config');
     file_put_contents($base.'/config/app.php', '<?php return ["providers" => Illuminate\\Support\\ServiceProvider::defaultProviders()->toArray()];');
     file_put_contents($base.'/config/vaulttest.php', '<?php return ["secret" => env("VAULT_TEST_SECRET"), "plain" => env("VAULT_TEST_PLAIN")];');
-    file_put_contents($base.'/bootstrap/app.php', '<?php require '.var_export(base_path('vendor/autoload.php'), true).';'
+    file_put_contents($base.'/bootstrap/app.php', '<?php require '.var_export(vaultTestAutoloader(), true).';'
         .' $app = new Illuminate\\Foundation\\Application(dirname(__DIR__)); KDuma\\LaravelConfigVault\\ConfigVault::register($app);'
         .' $app->singleton(Illuminate\\Contracts\\Console\\Kernel::class, Illuminate\\Foundation\\Console\\Kernel::class);'
         .' $app->singleton(Illuminate\\Contracts\\Debug\\ExceptionHandler::class, Illuminate\\Foundation\\Exceptions\\Handler::class);'
@@ -362,7 +369,7 @@ it('works when registered in bootstrap/app.php after Application::configure()->c
     mkdir($base.'/config');
     file_put_contents($base.'/config/app.php', '<?php return ["providers" => Illuminate\\Support\\ServiceProvider::defaultProviders()->toArray()];');
     file_put_contents($base.'/config/vaulttest.php', '<?php return ["secret" => env("VAULT_TEST_SECRET"), "plain" => env("VAULT_TEST_PLAIN")];');
-    file_put_contents($base.'/bootstrap/app.php', '<?php require '.var_export(base_path('vendor/autoload.php'), true).';'
+    file_put_contents($base.'/bootstrap/app.php', '<?php require '.var_export(vaultTestAutoloader(), true).';'
         .' $app = Illuminate\\Foundation\\Application::configure(basePath: dirname(__DIR__))->create();'
         .' KDuma\\LaravelConfigVault\\ConfigVault::register($app);'
         .' return $app;');

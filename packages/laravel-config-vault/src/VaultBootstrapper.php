@@ -6,7 +6,7 @@ namespace KDuma\LaravelConfigVault;
 
 use Dotenv\Dotenv;
 use Dotenv\Exception\InvalidFileException;
-use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Foundation\Application;
 use Illuminate\Support\Env;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
