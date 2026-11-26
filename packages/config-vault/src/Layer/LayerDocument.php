@@ -90,8 +90,9 @@ final readonly class LayerDocument
 
         $reason = match (true) {
             $parsed === null => $otherReason ?? 'the content is not valid dotenv syntax',
+            $otherReason !== null && self::entryLinesParseAlone($lines) => $otherReason, // a stray line, not the rest of a multi-line value
             ! self::linesParseAlone($lines, $parsed) => 'a value spans several lines',
-            default => $otherReason ?? $sectionReason,
+            default => $sectionReason,
         };
 
         return new self($file, $content, $lines, $entries, $sections, $reason);
@@ -185,6 +186,18 @@ final readonly class LayerDocument
             $entry->getValue()->map(static fn ($v): string => $v->getChars())->getOrElse(''),
             $entry->getValue()->map(static fn ($v): array => array_values($v->getVars()))->getOrElse([]),
         ], $entries);
+    }
+
+    /** @param  list<LayerLine>  $lines */
+    private static function entryLinesParseAlone(array $lines): bool
+    {
+        foreach ($lines as $line) {
+            if ($line->kind === LineKind::Entry && count(self::signatures($line->text) ?? []) !== 1) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

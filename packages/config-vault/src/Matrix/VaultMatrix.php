@@ -63,9 +63,9 @@ final class VaultMatrix
 
         $cells = [];
 
-        foreach ($rows as $name => $row) {
+        foreach ($rows as $row) {
             foreach ($columns as $column) {
-                $cells[$name][$column->id] = self::cell($name, $column, $values);
+                $cells[$row->name][$column->id] = self::cell($row->name, $column, $values);
             }
         }
 

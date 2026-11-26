@@ -40,7 +40,7 @@ const SECTIONED = "TOP=1\n\n# == Mail ==\n# host\nMAIL_HOST=a\nMAIL_PORT=25\n\n#
 it('replaces an existing key in place, drops duplicates and ignores the position', function (): void {
     $out = ($this->render)("# c\nexport A=1\nB=2\nA=3\n", [new SetValue('A', 'new value', position: Position::start())]);
 
-    expect($out)->toBe("# c\nA=\"new value\"\nB=2\n");
+    expect($out)->toBe("# c\nexport A=\"new value\"\nB=2\n");
 });
 
 it('keeps CRLF files CRLF, also for inserted lines', function (): void {
@@ -249,4 +249,35 @@ it('writes expressions through VaultWriter for plain values only', function (): 
     $writer->set('production', 'LIT', '${A}', true, null);
 
     expect(file_get_contents($this->file))->toContain('LIT="\${A}"');
+});
+
+it('keeps indentation, the export prefix and an inline comment when replacing a value', function (): void {
+    expect(($this->render)("A=1 # keep me\n", [new SetValue('A', 'x')]))->toBe("A=x # keep me\n")
+        ->and(($this->render)("A=\"1\" # keep me\n", [new SetValue('A', 'x')]))->toBe("A=x # keep me\n")
+        ->and(($this->render)("A='1'\t# keep me\n", [new SetValue('A', 'two words')]))->toBe("A=\"two words\"\t# keep me\n")
+        ->and(($this->render)("  export A=1  # c\nB=2\n", [new SetValue('A', 'x')]))->toBe("  export A=x  # c\nB=2\n")
+        ->and(($this->render)("A=\"a # b\"\n", [new SetValue('A', 'x')]))->toBe("A=x\n")
+        ->and(($this->render)("A=\"a # b\" # real\n", [new SetValue('A', 'x')]))->toBe("A=x # real\n")
+        ->and(($this->render)("A=1 # c\r\nB=2\r\n", [new SetValue('A', 'x')]))->toBe("A=x # c\r\nB=2\r\n")
+        ->and(($this->render)('A=1 # c', [new SetValue('A', 'x')]))->toBe('A=x # c');
+});
+
+it('refuses a literal value that looks like a ciphertext', function (): void {
+    expect(fn () => ($this->render)("A=1\n", [new SetValue('A', 'vault:v1:secretvalue')]))->toThrow(VaultException::class)
+        ->and(function (): void {
+            try {
+                ($this->render)("A=1\n", [new SetValue('A', 'vault:v1:secretvalue')]);
+            } catch (VaultException $e) {
+                expect($e->getMessage())->not->toContain('secretvalue');
+            }
+        })->not->toThrow(Throwable::class);
+});
+
+it('reports an unrecognised line before a multi-line value', function (): void {
+    expect(LayerDocument::parse('x', "A=\nB\n")->reason())->toContain('line 2 is not a comment');
+});
+
+it('keeps comments attached to the section header they sit on', function (): void {
+    expect(($this->render)("# about\n# == S ==\nA=1\n", [new SetValue('N', 'x', position: Position::start())]))->toBe("N=x\n\n# about\n# == S ==\nA=1\n")
+        ->and(($this->render)("TOP=1\n\n# about\n# == S ==\nA=1\n", [new AddSection('N', before: 'S')]))->toBe("TOP=1\n\n# == N ==\n\n# about\n# == S ==\nA=1\n");
 });

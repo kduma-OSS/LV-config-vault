@@ -194,6 +194,9 @@ Duplicate keys are allowed (the last one wins, `check()` reports them).
 
 **Structural edits**: `VaultFileEditor::renderEdits()` returns the new content, `apply()` writes it atomically. Edits apply in order, only to editable
 documents, inserted lines use the line ending of the file, and the result is verified with the dotenv parser (only the requested entries change).
+Replacing an existing key keeps its indentation, `export ` prefix and trailing inline comment (`A=1 # note` becomes `A=x # note`); the legacy
+`set()`/`render()` still replace the whole line. A literal value starting with `vault:` is refused. `Position::start()` and `AddSection(before:)`
+insert above the comment lines directly over a section header, so those comments stay with it.
 
 ```php
 $editor->apply($path, [

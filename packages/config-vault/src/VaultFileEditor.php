@@ -190,6 +190,10 @@ final class VaultFileEditor
             throw VaultException::invalidFile($file, sprintf('the value of %s is not a valid vault:v1 ciphertext', $key));
         }
 
+        if ($edit->mode === ValueMode::Literal && Vault::isEncrypted($edit->value)) {
+            throw VaultException::invalidFile($file, sprintf('the value of %s must not start with "vault:" unless it is a ciphertext', $key));
+        }
+
         $formatted = match ($edit->mode) {
             ValueMode::Literal => $this->format($edit->value),
             ValueMode::Expression => $this->formatExpression($edit->value),
@@ -200,7 +204,7 @@ final class VaultFileEditor
 
         if ($existing !== []) {
             $first = array_shift($existing);
-            $lines[$first] = $newLine.$this->ending($lines[$first]);
+            $lines[$first] = $this->replacedLine($lines[$first], $key, $formatted);
 
             foreach ($existing as $index) { // later duplicates are dropped, the last one would win otherwise
                 unset($lines[$index]);
@@ -210,7 +214,7 @@ final class VaultFileEditor
             [$index, $section] = $this->insertionPoint($doc, $edit->position ?? Position::end());
             $this->insertLines($lines, $index, [$newLine.$ending], $ending);
 
-            if ($edit->position?->kind === PositionKind::Start && isset($doc->lines()[$index]) && $doc->lines()[$index]->kind === LineKind::Section) {
+            if ($edit->position?->kind === PositionKind::Start && $this->startsWithSection($doc, $index)) {
                 $this->insertLines($lines, $index + 1, [$ending], $ending); // keep the section header visually apart
             }
 
@@ -275,7 +279,7 @@ final class VaultFileEditor
             $new = $last !== null && $last->kind !== LineKind::Blank ? [$ending, $header] : [$header];
             $this->insertLines($lines, count($lines), $new, $ending);
         } else {
-            $index = $this->sectionLine($doc, $edit->before);
+            $index = $this->withComments($doc, $this->sectionLine($doc, $edit->before));
             $this->insertLines($lines, $index, [$header, $ending], $ending);
         }
 
@@ -303,6 +307,84 @@ final class VaultFileEditor
             unset($lines[$index - 1]);
         }
         $lines = array_values($lines);
+    }
+
+    /** Moves an index up over the comment lines directly above it (they belong to the line at the index). */
+    private function withComments(LayerDocument $doc, int $index): int
+    {
+        while ($index > 0 && $doc->lines()[$index - 1]->kind === LineKind::Comment) {
+            $index--;
+        }
+
+        return $index;
+    }
+
+    /** Whether the first non-comment line at or after the index is a section header. */
+    private function startsWithSection(LayerDocument $doc, int $index): bool
+    {
+        $lines = $doc->lines();
+
+        while (isset($lines[$index]) && $lines[$index]->kind === LineKind::Comment) {
+            $index++;
+        }
+
+        return isset($lines[$index]) && $lines[$index]->kind === LineKind::Section;
+    }
+
+    /**
+     * The line with a new value: indentation, the export prefix and a trailing inline comment of the original are kept.
+     */
+    private function replacedLine(#[\SensitiveParameter] string $line, string $key, #[\SensitiveParameter] string $formatted): string
+    {
+        $ending = $this->ending($line);
+        $body = substr($line, 0, strlen($line) - strlen($ending));
+        $prefix = preg_match('/^\s*(export\s+)?/', $body, $m) === 1 ? $m[0] : '';
+        $suffix = '';
+
+        $whole = $this->lineSignature($body);
+
+        if ($whole !== null) {
+            $offset = 0;
+
+            while (preg_match('/\s#/', $body, $m, PREG_OFFSET_CAPTURE, $offset) === 1) {
+                $at = $m[0][1];
+                $offset = $at + 1;
+
+                if ($this->lineSignature(substr($body, 0, $at)) === $whole) {
+                    // include all whitespace before the "#"
+                    $start = $at;
+
+                    while ($start > 0 && ctype_space($body[$start - 1]) && $start > strlen($prefix)) {
+                        $start--;
+                    }
+                    $suffix = substr($body, $start);
+
+                    break;
+                }
+            }
+        }
+
+        return $prefix.$key.'='.$formatted.$suffix.$ending;
+    }
+
+    /** @return ?array{0: string, 1: string, 2: list<int>} name, characters, interpolation positions of a single entry */
+    private function lineSignature(#[\SensitiveParameter] string $text): ?array
+    {
+        try {
+            $entries = (new Parser)->parse($text);
+        } catch (InvalidFileException) {
+            return null;
+        }
+
+        if (count($entries) !== 1) {
+            return null;
+        }
+
+        return [
+            $entries[0]->getName(),
+            $entries[0]->getValue()->map(static fn ($v): string => $v->getChars())->getOrElse(''),
+            $entries[0]->getValue()->map(static fn ($v): array => array_values($v->getVars()))->getOrElse([]),
+        ];
     }
 
     /** @return list<int> indexes of the entry lines of the key */
@@ -344,7 +426,7 @@ final class VaultFileEditor
             case PositionKind::Start:
                 foreach ($lines as $index => $line) {
                     if ($line->kind === LineKind::Section) {
-                        return [$index, null];
+                        return [$this->withComments($doc, $index), null];
                     }
 
                     if ($line->kind === LineKind::Entry) {

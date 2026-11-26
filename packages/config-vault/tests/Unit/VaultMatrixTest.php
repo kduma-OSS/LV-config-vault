@@ -175,3 +175,15 @@ it('throws for an unknown cell', function (): void {
 
     expect(fn () => VaultMatrix::build($this->vault)->cell('NOPE', 'production'))->toThrow(VaultException::class);
 });
+
+it('handles all-digit names (PHP int array keys)', function (): void {
+    ($this->write)('production.env', "A=1\n123=5\n");
+
+    $matrix = VaultMatrix::build($this->vault);
+    $column = $matrix->columns()[1]->id;
+
+    expect(array_map(static fn ($r): string => $r->name, $matrix->rows()))->toBe(['A', '123'])
+        ->and($matrix->cell('123', $column)->state)->toBe(CellState::Plain)
+        ->and($matrix->cell('123', $column)->value)->toBe('5')
+        ->and(json_encode($matrix->toArray()))->toContain('"name":"123"');
+});
