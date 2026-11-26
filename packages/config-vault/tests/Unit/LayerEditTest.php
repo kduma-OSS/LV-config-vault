@@ -281,3 +281,11 @@ it('keeps comments attached to the section header they sit on', function (): voi
     expect(($this->render)("# about\n# == S ==\nA=1\n", [new SetValue('N', 'x', position: Position::start())]))->toBe("N=x\n\n# about\n# == S ==\nA=1\n")
         ->and(($this->render)("TOP=1\n\n# about\n# == S ==\nA=1\n", [new AddSection('N', before: 'S')]))->toBe("TOP=1\n\n# == N ==\n\n# about\n# == S ==\nA=1\n");
 });
+
+it('keeps an inline comment glued to the closing quote', function (): void {
+    file_put_contents($this->file, "A=\"x\"#c\nB=\"a#b\" # real\nC=x#y\n");
+
+    (new VaultFileEditor)->apply($this->file, [new SetValue('A', 'new v'), new SetValue('B', 'n'), new SetValue('C', 'z')]);
+
+    expect(file_get_contents($this->file))->toBe("A=\"new v\"#c\nB=n # real\nC=z#y\n"); // phpdotenv: an unquoted value ends at "#"
+});

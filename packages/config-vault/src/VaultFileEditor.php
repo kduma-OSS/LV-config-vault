@@ -346,7 +346,8 @@ final class VaultFileEditor
         if ($whole !== null) {
             $offset = 0;
 
-            while (preg_match('/\s#/', $body, $m, PREG_OFFSET_CAPTURE, $offset) === 1) {
+            // every "#" is a candidate (also one glued to a closing quote, A="x"#c); the parse check rejects one inside the value
+            while (preg_match('/#/', $body, $m, PREG_OFFSET_CAPTURE, $offset) === 1) {
                 $at = $m[0][1];
                 $offset = $at + 1;
 
