@@ -40,7 +40,7 @@ final class VaultMatrix
 
             $values[$id] = $entries;
             $documents[$id] = $document;
-            $columns[] = new MatrixColumn($id, $env, $variant, basename($path), $exists, $exists && ! $link ? $document->etag() : null, $reason === null, $reason, $exists && ! $link ? $document->sections() : []);
+            $columns[] = new MatrixColumn($id, $env, $variant, basename($path), $exists, $exists && ! $link ? $document->etag() : null, $reason === null, $reason, $exists && ! $link ? self::sectionInfo($document) : []);
         }
 
         $rows = [];
@@ -135,5 +135,18 @@ final class VaultMatrix
             KeyPair::fingerprint($entry->rawValue),
             $inheritedFrom,
         );
+    }
+
+    /** @return list<array{name: string, entries: int, keys: list<string>}> */
+    private static function sectionInfo(LayerDocument $document): array
+    {
+        $keys = [];
+        foreach ($document->entries() as $entry) {
+            if ($entry->section !== null) {
+                $keys[$entry->section][] = $entry->name;
+            }
+        }
+
+        return array_map(static fn (string $name): array => ['name' => $name, 'entries' => count($keys[$name] ?? []), 'keys' => $keys[$name] ?? []], $document->sections());
     }
 }

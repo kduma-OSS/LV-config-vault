@@ -295,18 +295,23 @@
   function hideReveal(redraw = true) {
     const r = state.revealed;
     if (!r) return;
+    state.revealed = null; // first: removing a focused node fires blur synchronously
     clearTimeout(r.timer);
-    if (r.node) { r.node.textContent = ''; r.node.remove(); }
+    const node = r.node;
     r.node = null;
     r.value = '';
-    state.revealed = null;
+    if (node) { node.textContent = ''; if (node.isConnected) node.remove(); }
     if (redraw && !state.dead) render();
   }
 
+  let revealInFlight = 0;
+
   async function revealCell(at, originCol, name) {
+    const token = ++revealInFlight;
     hideReveal();
     if (!state.revealKey) { toast('Reveal is available only in the first page load; restart the editor.', true); return; }
     const { status, ok, json } = await api('/api/reveal', { column: originCol, name }, { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true });
+    if (token !== revealInFlight) { if (json) json.value = ''; return; } // a newer request superseded this one
     if (status === 403) { toast('Reveal key rejected. Restart the editor.', true); return; }
     if (status === 422) { toast((json && json.messages && json.messages[0]) || (json && json.message) || 'Cannot reveal this value.', true); return; }
     if (!ok || !json || typeof json.value !== 'string') { toast('Reveal failed.', true); return; }
@@ -364,11 +369,26 @@
       const col = colById(id);
       const list = [];
       const add = (x) => { if (x && !list.includes(x)) list.push(x); };
-      for (const x of (col && col.sections) || []) add(x);
+      for (const x of (col && col.sections) || []) add(x.name);
       for (const c of state.queue) if (c.op === 'add-section' && c.column === id) add(c.name);
       return list;
     };
-    const used = (id, section) => allRows().some((r) => r.section === section && r.cells[id] && (r.cells[id].state === 'plain' || r.cells[id].state === 'encrypted'));
+    // Entries left in a section of one column's file after the queued changes (queued sets of new keys count, queued removes do not).
+    const remaining = (id, section) => {
+      const col = colById(id);
+      const info = ((col && col.sections) || []).find((x) => x.name === section);
+      const keys = info ? info.keys || [] : [];
+      const n = info ? info.entries : 0;
+      const removed = new Set();
+      const added = new Set();
+      for (const c of state.queue) {
+        if (c.column !== id) continue;
+        if (c.op === 'remove' && keys.includes(c.name)) removed.add(c.name);
+        else if (c.op === 'set' && c.section === section && !keys.includes(c.name)) added.add(c.name);
+      }
+      return n - removed.size + added.size;
+    };
+    const used = (id, section) => remaining(id, section) > 0;
     const fill = (select, items, first) => {
       select.replaceChildren(...(first ? [first] : []), ...items);
     };

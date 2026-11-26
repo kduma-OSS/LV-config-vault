@@ -11,7 +11,7 @@ final readonly class MatrixColumn
      * @param  string  $file  base name of the layer file
      * @param  ?string  $etag  null when the file does not exist
      * @param  ?string  $reason  why the column cannot be edited (never contains values)
-     * @param  list<string>  $sections  section names declared in this column's file (empty when it is missing, unreadable or a symlink)
+     * @param  list<array{name: string, entries: int, keys: list<string>}>  $sections  sections declared in this column's file with the number of entries and their names (empty when it is missing, unreadable or a symlink)
      */
     public function __construct(
         public string $id,

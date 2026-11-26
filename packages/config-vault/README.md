@@ -299,7 +299,7 @@ All JSON is UTF-8. `GET /`, `/app.js`, `/app.css` are the UI; anything else unkn
 | `GET /api/ping` | keep-alive: empty `204`; counts as activity. The UI calls it every 60 s while changes are queued (and the tab is visible) and warns when the server stops answering |
 | `POST /api/quit` | `{}` and the server stops |
 
-A change is `{op: "set", column, name, value, mode: "literal"|"expression"|"secret", section?, after?}` `{op: "remove", column, name}`, `{op: "add-section", column, name, before?}` or `{op: "remove-section", column, name}` (empty sections only, else 422); `column` is `default`, `{env}` or `{env}.{variant}`.
+A change is `{op: "set", column, name, value, mode: "literal"|"expression"|"secret", section?, after?}`, `{op: "remove", column, name}`, `{op: "add-section", column, name, before?}` or `{op: "remove-section", column, name}` (empty sections only, else 422); `column` is `default`, `{env}` or `{env}.{variant}`. Each column in the matrix carries `sections`: a list of `{name, entries, keys}` for the sections declared in that column's file, where `keys` are the variable names in the section and `entries` their count (a section is removable when it reaches 0).
 In the diff of a preview, bytes that are not valid UTF-8 are shown as U+FFFD (display only). A new key without `section`/`after` is placed outside every section: after the last entry above the first section header, or (when the file has only sections) before the first header.
 
 ## Security notes
