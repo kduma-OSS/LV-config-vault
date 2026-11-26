@@ -118,8 +118,8 @@ it('marks revealed values whose control characters were replaced', function (): 
 
     $output = Artisan::output();
 
-    expect($output)->toContain('a?[31mb *')->toContain('Values marked * contain control characters shown as ?; use export for the exact value.')
-        ->and(substr_count($output, ' *'))->toBe(2);
+    expect($output)->toContain('a?[31mb')->toContain('(?)')->toContain('Values of rows typed "(?)" contain control characters shown as ?; use export for the exact value.')
+        ->and(substr_count($output, '(?)'))->toBe(2); // the marked row and the footnote
 });
 
 it('has no notice when no value was altered', function (): void {

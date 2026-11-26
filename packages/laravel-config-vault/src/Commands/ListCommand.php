@@ -34,9 +34,9 @@ class ListCommand extends VaultCommand
 
                     return [
                         OutputSafe::message($entry->name),
-                        OutputSafe::message($entry->value).($mark ? ' *' : ''),
+                        OutputSafe::message($entry->value),
                         OutputSafe::message($entry->fingerprint),
-                        $entry->encrypted ? 'encrypted' : 'plain',
+                        ($entry->encrypted ? 'encrypted' : 'plain').($mark ? ' (?)' : ''),
                         OutputSafe::message($entry->layer),
                         $entry->overriddenByEnvironment ? 'yes' : '',
                     ];
@@ -46,7 +46,7 @@ class ListCommand extends VaultCommand
         );
 
         if ($altered) {
-            $this->components->warn('Values marked * contain control characters shown as ?; use export for the exact value.');
+            $this->components->warn('Values of rows typed "(?)" contain control characters shown as ?; use export for the exact value.');
         }
 
         return self::SUCCESS;

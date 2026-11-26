@@ -17,7 +17,7 @@ final class OutputSafe
     /** Replaces control characters; $keepLayout leaves tab and newline alone. */
     public static function clean(string $text, string $replacement = '?', bool $keepLayout = true): string
     {
-        if (! mb_check_encoding($text, 'UTF-8')) {
+        if (! self::isUtf8($text)) {
             // Not UTF-8: a lone 0x80-0x9F byte can be a C1 control on an 8-bit terminal.
             $text = preg_replace('/[\x80-\x9F]/', $replacement, $text) ?? '';
         }
@@ -40,9 +40,8 @@ final class OutputSafe
     /** How many characters clean() would replace in the text. */
     public static function replaced(string $text): int
     {
-        $count = ! self::isUtf8($text) ? (int) preg_match_all('/[\x80-\x9F]/', $text) : 0;
-
-        return $count + (int) preg_match_all(self::DANGEROUS, $text);
+        // NUL is replaced itself, so the NULs in the result are exactly the replacements (no double counting of byte pairs)
+        return substr_count(self::clean($text, "\0"), "\0");
     }
 
     private static function isUtf8(string $text): bool
