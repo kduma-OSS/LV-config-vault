@@ -1,11 +1,11 @@
-// node --test packages/config-vault/resources/vite/config-vault.test.mjs
+// npm test (in the monorepo root or in packages/vite-plugin-config-vault)
 import assert from 'node:assert/strict';
 import { chmodSync, readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import { build } from 'vite';
-import configVault from './config-vault.js';
+import configVault from './index.js';
 
 let dir;
 const saved = { ...process.env };
@@ -92,7 +92,7 @@ test('inlines the values into a real vite build', async () => {
     });
     const { output } = Array.isArray(result) ? result[0] : result;
 
-    assert.match(output[0].code, /Hello \\"w\\"/);
+    assert.match(output[0].code, /Hello (\\"w\\"|"w")/);
 });
 
 function readArgs() {

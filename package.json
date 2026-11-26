@@ -1,0 +1,13 @@
+{
+  "name": "config-vault-monorepo",
+  "private": true,
+  "workspaces": [
+    "packages/vite-plugin-config-vault"
+  ],
+  "scripts": {
+    "test": "npm test --workspaces"
+  },
+  "devDependencies": {
+    "vite": "^7.0.0"
+  }
+}
