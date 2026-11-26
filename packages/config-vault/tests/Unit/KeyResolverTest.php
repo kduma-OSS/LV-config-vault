@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-use Support\Vault\KeyPair;
-use Support\Vault\KeyResolver;
-use Support\Vault\VaultException;
+use KDuma\LaravelConfigVault\KeyPair;
+use KDuma\LaravelConfigVault\KeyResolver;
+use KDuma\LaravelConfigVault\VaultException;
 
 beforeEach(function (): void {
     $this->root = sys_get_temp_dir().'/vault-keys-'.bin2hex(random_bytes(4));

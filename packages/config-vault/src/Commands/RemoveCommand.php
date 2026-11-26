@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace App\Console\Commands\Vault;
+namespace KDuma\LaravelConfigVault\Commands;
 
 class RemoveCommand extends VaultCommand
 {

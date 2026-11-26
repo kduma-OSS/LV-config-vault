@@ -7,11 +7,11 @@ use Dotenv\Parser\Parser;
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
 use Dotenv\Repository\RepositoryInterface;
-use Support\Vault\KeyPair;
-use Support\Vault\KeyResolver;
-use Support\Vault\Vault;
-use Support\Vault\VaultBootstrapper;
-use Support\Vault\VaultException;
+use KDuma\LaravelConfigVault\KeyPair;
+use KDuma\LaravelConfigVault\KeyResolver;
+use KDuma\LaravelConfigVault\Vault;
+use KDuma\LaravelConfigVault\VaultBootstrapper;
+use KDuma\LaravelConfigVault\VaultException;
 
 function vaultRepo(): RepositoryInterface
 {

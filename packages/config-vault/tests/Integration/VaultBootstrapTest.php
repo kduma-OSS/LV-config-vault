@@ -2,11 +2,12 @@
 
 declare(strict_types=1);
 
-use App\Application;
+use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Bootstrap\LoadEnvironmentVariables;
 use Illuminate\Support\Env;
-use Support\Vault\KeyPair;
-use Support\Vault\KeyResolver;
+use KDuma\LaravelConfigVault\ConfigVault;
+use KDuma\LaravelConfigVault\KeyPair;
+use KDuma\LaravelConfigVault\KeyResolver;
 use Symfony\Component\Process\Process;
 
 const VAULT_TEST_VARS = [
@@ -48,6 +49,7 @@ beforeEach(function (): void {
 
     $this->bootstrap = function (): Application {
         $app = new Application($this->base);
+        ConfigVault::register($app);
         $app->bootstrapWith([LoadEnvironmentVariables::class]);
 
         return $app;
@@ -269,7 +271,7 @@ function vaultBootstrapInSubprocess(string $base, array $env, array $args = ['ab
     $script = $base.'/boot.php';
     file_put_contents($script, '<?php require '.var_export(base_path('vendor/autoload.php'), true).';'
         .' $base = $argv[1]; $_SERVER["argv"] = ["artisan", ...array_slice($argv, 2)];'
-        .' $app = new App\Application($base);'
+        .' $app = new Illuminate\Foundation\Application($base); KDuma\LaravelConfigVault\ConfigVault::register($app);'
         .' $app->bootstrapWith([Illuminate\Foundation\Bootstrap\LoadEnvironmentVariables::class]);'
         .' echo "booted";');
 
@@ -309,7 +311,7 @@ it('runs the key command once for config:cache and then boots from the cache wit
     file_put_contents($base.'/config/app.php', '<?php return ["providers" => Illuminate\\Support\\ServiceProvider::defaultProviders()->toArray()];');
     file_put_contents($base.'/config/vaulttest.php', '<?php return ["secret" => env("VAULT_TEST_SECRET"), "plain" => env("VAULT_TEST_PLAIN")];');
     file_put_contents($base.'/bootstrap/app.php', '<?php require '.var_export(base_path('vendor/autoload.php'), true).';'
-        .' $app = new App\\Application(dirname(__DIR__));'
+        .' $app = new Illuminate\\Foundation\\Application(dirname(__DIR__)); KDuma\\LaravelConfigVault\\ConfigVault::register($app);'
         .' $app->singleton(Illuminate\\Contracts\\Console\\Kernel::class, Illuminate\\Foundation\\Console\\Kernel::class);'
         .' $app->singleton(Illuminate\\Contracts\\Debug\\ExceptionHandler::class, Illuminate\\Foundation\\Exceptions\\Handler::class);'
         .' return $app;');
@@ -342,6 +344,33 @@ it('runs the key command once for config:cache and then boots from the cache wit
     expect($cached->getExitCode())->toBe(0, $cached->getOutput().$cached->getErrorOutput())
         ->and($cached->getOutput())->toContain('s3cret')
         ->and(($this->runs)())->toBe(1);
+});
+
+it('works when registered in bootstrap/app.php after Application::configure()->create()', function (): void {
+    $base = $this->base;
+    mkdir($base.'/config');
+    file_put_contents($base.'/config/app.php', '<?php return ["providers" => Illuminate\\Support\\ServiceProvider::defaultProviders()->toArray()];');
+    file_put_contents($base.'/config/vaulttest.php', '<?php return ["secret" => env("VAULT_TEST_SECRET"), "plain" => env("VAULT_TEST_PLAIN")];');
+    file_put_contents($base.'/bootstrap/app.php', '<?php require '.var_export(base_path('vendor/autoload.php'), true).';'
+        .' $app = Illuminate\\Foundation\\Application::configure(basePath: dirname(__DIR__))->create();'
+        .' KDuma\\LaravelConfigVault\\ConfigVault::register($app);'
+        .' return $app;');
+    file_put_contents($base.'/artisan', '<?php $app = require __DIR__."/bootstrap/app.php";'
+        .' exit($app->handleCommand(new Symfony\\Component\\Console\\Input\\ArgvInput));');
+
+    $process = new Process([PHP_BINARY, $base.'/artisan', 'config:show', 'vaulttest'], $base, [
+        'APP_ENV' => 'vaulttest',
+        'VAULT_DECRYPTION_KEY' => $this->pair->secretKey(),
+        'VAULT_DECRYPTION_KEY_VAULTTEST' => false,
+        'VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST' => false,
+        'VAULT_SKIP_ENCRYPTED' => false,
+        'VAULT_FORCE' => false,
+        'VAULT_VARIANT' => false,
+    ]);
+    $process->run();
+
+    expect($process->getExitCode())->toBe(0, $process->getOutput().$process->getErrorOutput())
+        ->and($process->getOutput())->toContain('s3cret')->toContain('hello');
 });
 
 it('fails loudly without an environment, with an unknown one or with a missing variant', function (array $env, array $args, string $message): void {

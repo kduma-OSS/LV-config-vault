@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Support\Vault;
+namespace KDuma\LaravelConfigVault;
 
 /**
  * Writes files through a temporary file in the same directory, so readers never see a partial file.

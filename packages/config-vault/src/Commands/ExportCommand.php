@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-namespace App\Console\Commands\Vault;
+namespace KDuma\LaravelConfigVault\Commands;
 
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
-use Support\Vault\AtomicFile;
-use Support\Vault\VaultBootstrapper;
+use KDuma\LaravelConfigVault\AtomicFile;
+use KDuma\LaravelConfigVault\VaultBootstrapper;
 use Symfony\Component\Console\Output\OutputInterface;
 
 class ExportCommand extends VaultCommand

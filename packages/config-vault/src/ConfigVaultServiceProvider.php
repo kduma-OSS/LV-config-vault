@@ -1,0 +1,36 @@
+<?php
+
+declare(strict_types=1);
+
+namespace KDuma\LaravelConfigVault;
+
+use Illuminate\Support\ServiceProvider;
+use KDuma\LaravelConfigVault\Commands\CheckCommand;
+use KDuma\LaravelConfigVault\Commands\ExportCommand;
+use KDuma\LaravelConfigVault\Commands\KeysCommand;
+use KDuma\LaravelConfigVault\Commands\ListCommand;
+use KDuma\LaravelConfigVault\Commands\RemoveCommand;
+use KDuma\LaravelConfigVault\Commands\SetCommand;
+
+class ConfigVaultServiceProvider extends ServiceProvider
+{
+    #[\Override]
+    public function register(): void
+    {
+        ConfigVault::bind($this->app);
+    }
+
+    public function boot(): void
+    {
+        if ($this->app->runningInConsole()) {
+            $this->commands([
+                KeysCommand::class,
+                SetCommand::class,
+                RemoveCommand::class,
+                ListCommand::class,
+                ExportCommand::class,
+                CheckCommand::class,
+            ]);
+        }
+    }
+}

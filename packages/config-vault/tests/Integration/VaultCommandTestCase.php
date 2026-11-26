@@ -2,25 +2,12 @@
 
 declare(strict_types=1);
 
-use App\Console\Commands\Vault\SetCommand;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Env;
-use Support\Vault\KeyPair;
-use Support\Vault\KeyResolver;
-use Support\Vault\Vault;
-
-/** vault:set with a controllable stdin: null behaves like a terminal (prompt), a stream like a pipe. */
-class VaultTestSetCommand extends SetCommand
-{
-    /** @var resource|null */
-    public static $stream = null;
-
-    #[Override]
-    protected function stdin()
-    {
-        return self::$stream;
-    }
-}
+use KDuma\LaravelConfigVault\KeyPair;
+use KDuma\LaravelConfigVault\KeyResolver;
+use KDuma\LaravelConfigVault\Tests\Integration\VaultTestSetCommand;
+use KDuma\LaravelConfigVault\Vault;
 
 function vaultTestDir(): string
 {

@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-use Support\Vault\KeyPair;
-use Support\Vault\KeyResolver;
-use Support\Vault\Vault;
-use Support\Vault\VaultException;
+use KDuma\LaravelConfigVault\KeyPair;
+use KDuma\LaravelConfigVault\KeyResolver;
+use KDuma\LaravelConfigVault\Vault;
+use KDuma\LaravelConfigVault\VaultException;
 
 beforeEach(function (): void {
     $this->dir = sys_get_temp_dir().'/vault-test-'.bin2hex(random_bytes(4));

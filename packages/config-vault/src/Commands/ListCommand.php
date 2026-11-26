@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace App\Console\Commands\Vault;
+namespace KDuma\LaravelConfigVault\Commands;
 
 use Illuminate\Support\Env;
-use Support\Vault\VaultEntry;
+use KDuma\LaravelConfigVault\VaultEntry;
 
 class ListCommand extends VaultCommand
 {

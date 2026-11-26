@@ -3,8 +3,8 @@
 declare(strict_types=1);
 
 use Dotenv\Parser\Parser;
-use Support\Vault\VaultException;
-use Support\Vault\VaultFileEditor;
+use KDuma\LaravelConfigVault\VaultException;
+use KDuma\LaravelConfigVault\VaultFileEditor;
 
 beforeEach(function (): void {
     $this->dir = sys_get_temp_dir().'/vault-editor-'.bin2hex(random_bytes(4));

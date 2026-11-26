@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Support\Vault;
+namespace KDuma\LaravelConfigVault;
 
 use Illuminate\Support\Env;
 use Symfony\Component\Process\Exception\ProcessTimedOutException;

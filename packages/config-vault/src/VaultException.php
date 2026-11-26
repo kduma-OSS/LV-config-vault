@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Support\Vault;
+namespace KDuma\LaravelConfigVault;
 
 /**
  * Messages may contain key names and file paths, never values or key material.

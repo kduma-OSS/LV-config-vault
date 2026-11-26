@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace App\Console\Commands\Vault;
+namespace KDuma\LaravelConfigVault\Commands;
 
-use Support\Vault\VaultException;
+use KDuma\LaravelConfigVault\VaultException;
 
 use function Laravel\Prompts\password;
 use function Laravel\Prompts\text;

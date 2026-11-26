@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-use Support\Vault\KeyPair;
-use Support\Vault\Vault;
-use Support\Vault\VaultException;
+use KDuma\LaravelConfigVault\KeyPair;
+use KDuma\LaravelConfigVault\Vault;
+use KDuma\LaravelConfigVault\VaultException;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
 

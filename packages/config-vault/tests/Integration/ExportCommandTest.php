@@ -6,7 +6,7 @@ use Dotenv\Loader\Loader;
 use Dotenv\Parser\Parser;
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
-use Support\Vault\KeyPair;
+use KDuma\LaravelConfigVault\KeyPair;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
 

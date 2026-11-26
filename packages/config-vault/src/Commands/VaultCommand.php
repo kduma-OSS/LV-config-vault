@@ -2,13 +2,13 @@
 
 declare(strict_types=1);
 
-namespace App\Console\Commands\Vault;
+namespace KDuma\LaravelConfigVault\Commands;
 
 use Illuminate\Console\Command;
-use Support\Vault\KeyResolver;
-use Support\Vault\Vault;
-use Support\Vault\VaultException;
-use Support\Vault\VaultFileEditor;
+use KDuma\LaravelConfigVault\KeyResolver;
+use KDuma\LaravelConfigVault\Vault;
+use KDuma\LaravelConfigVault\VaultException;
+use KDuma\LaravelConfigVault\VaultFileEditor;
 
 abstract class VaultCommand extends Command
 {

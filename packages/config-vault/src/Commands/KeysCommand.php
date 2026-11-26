@@ -2,14 +2,14 @@
 
 declare(strict_types=1);
 
-namespace App\Console\Commands\Vault;
+namespace KDuma\LaravelConfigVault\Commands;
 
-use Support\Vault\AtomicFile;
-use Support\Vault\KeyPair;
-use Support\Vault\KeyResolver;
-use Support\Vault\Vault;
-use Support\Vault\VaultEntry;
-use Support\Vault\VaultException;
+use KDuma\LaravelConfigVault\AtomicFile;
+use KDuma\LaravelConfigVault\KeyPair;
+use KDuma\LaravelConfigVault\KeyResolver;
+use KDuma\LaravelConfigVault\Vault;
+use KDuma\LaravelConfigVault\VaultEntry;
+use KDuma\LaravelConfigVault\VaultException;
 use Symfony\Component\Process\ExecutableFinder;
 use Symfony\Component\Process\Process;
 
