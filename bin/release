@@ -70,15 +70,37 @@ changed_files() { # pkg tag: files changed since tag, tests excluded
     git diff --name-only "$2..HEAD" -- "packages/$1" | { grep -Ev "^packages/$1/tests/|\.test\.mjs$" || true; }
 }
 
-constraint_ok() { # constraint (^M[.m[.p]]) version: does the caret constraint allow the version
-    [[ $1 =~ ^\^[0-9]+(\.[0-9]+){0,2}$ ]] || die "unsupported constraint '$1' (only ^X[.Y[.Z]] is handled)"
-    local cM cm cp vM vm vp
-    IFS=. read -r cM cm cp <<<"${1#^}"
-    IFS=. read -r vM vm vp <<<"$2"
-    [[ $vM == "$cM" ]] || return 1
-    if [[ $cM == 0 && -n $cm ]]; then [[ $vm == "$cm" ]] || return 1; fi
-    cm=${cm:-0}; cp=${cp:-0}
-    ((vm > cm || (vm == cm && vp >= cp)))
+vnum() { # X.Y.Z -> comparable integer
+    local M m p
+    IFS=. read -r M m p <<<"$1"
+    echo $((((M * 1000000) + m) * 1000000 + p))
+}
+
+constraint_ok() { # constraint version: does a Composer ^ or ~ constraint allow the version
+    local c=$1 op=${1:0:1} cM cm cp lower upper
+    [[ $c =~ ^[~^][0-9]+(\.[0-9]+){0,2}$ ]] || die "unsupported constraint '$c' (only ^X[.Y[.Z]], ~X.Y and ~X.Y.Z are handled)"
+    IFS=. read -r cM cm cp <<<"${c:1}"
+    lower="$cM.${cm:-0}.${cp:-0}"
+    if [[ $op == '^' ]]; then
+        if ((cM > 0)); then upper="$((cM + 1)).0.0"
+        elif [[ -z $cm ]]; then upper="1.0.0"
+        elif ((cm > 0)); then upper="0.$((cm + 1)).0"
+        elif [[ -z $cp ]]; then upper="0.1.0"
+        else upper="0.0.$((cp + 1))"
+        fi
+    else
+        [[ -n $cm ]] || die "unsupported constraint '$c' (only ^X[.Y[.Z]], ~X.Y and ~X.Y.Z are handled)"
+        if [[ -n $cp ]]; then upper="$cM.$((cm + 1)).0"; else upper="$((cM + 1)).0.0"; fi
+    fi
+    local v
+    v=$(vnum "$2")
+    (($(vnum "$lower") <= v && v < $(vnum "$upper")))
+}
+
+lower_bound() { # version -> constraint with that lower bound and the upper bound of its caret
+    local M m _
+    IFS=. read -r M m _ <<<"$1"
+    if ((M > 0 || m > 0)); then echo "^$1"; else echo "~$1"; fi
 }
 
 caret() { # version -> ^MAJOR (>=1) or ^0.MINOR
@@ -124,21 +146,23 @@ for pkg in "${PACKAGES[@]}"; do
     fi
 done
 
-# The dependent must accept the new core version, otherwise it is released too with a raised constraint.
+# The dependent is built against the new core: its lower bound becomes the new core version. It is released too when
+# the old constraint does not allow that version.
 new_constraint=''
 if needs_release "$CORE"; then
     current_constraint=$(jq -r --arg n "kduma/$CORE" '.require[$n] // empty' "packages/$DEPENDENT/composer.json")
     [[ -n $current_constraint ]] || die "packages/$DEPENDENT/composer.json does not require kduma/$CORE"
-    if ! constraint_ok "$current_constraint" "${next[$CORE]}"; then
-        new_constraint=$(caret "${next[$CORE]}")
-        if ! needs_release "$DEPENDENT"; then
-            v=${prev[$DEPENDENT]}; [[ $v == none ]] && v=0.0.0
-            next[$DEPENDENT]=$(bump_version "$v" "$bump")
-            action[$DEPENDENT]="release (requires $new_constraint)"
-        else
-            action[$DEPENDENT]+=" (requires $new_constraint)"
-        fi
+    if ! needs_release "$DEPENDENT" && ! constraint_ok "$current_constraint" "${next[$CORE]}"; then
+        v=${prev[$DEPENDENT]}; [[ $v == none ]] && v=0.0.0
+        next[$DEPENDENT]=$(bump_version "$v" "$bump")
+        action[$DEPENDENT]="release"
     fi
+    if needs_release "$DEPENDENT"; then
+        new_constraint=$(lower_bound "${next[$CORE]}")
+        action[$DEPENDENT]+=" (requires $new_constraint)"
+    fi
+elif needs_release "$DEPENDENT" && [[ ${changed[$CORE]} != no ]]; then
+    die "$DEPENDENT depends on unreleased changes of $CORE; release $CORE too (--package all)"
 fi
 
 summary=$'| Package | Previous | Next | Changed | Action |\n| --- | --- | --- | --- | --- |'

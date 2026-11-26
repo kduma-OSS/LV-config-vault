@@ -67,8 +67,10 @@ What happens:
 3. Version files are updated: `version` in the npm `package.json` and `package-lock.json`, and the `versions` map and the `require-dev`
    constraints of the path repositories in the root `composer.json` (then `composer.lock` is refreshed). Composer packages have no `version`
    in their `composer.json`; the version comes from the tag.
-4. If `config-vault` gets a version that the `kduma/config-vault` constraint of `laravel-config-vault` does not allow (`^0.0` allows `<0.1.0`),
-   the constraint is raised to `^0.1` (`^1` for 1.x) and `laravel-config-vault` is released too, with the same bump.
+4. When `config-vault` and `laravel-config-vault` are released together, the `kduma/config-vault` constraint of `laravel-config-vault` gets the new
+   core version as its lower bound: `~0.0.2` for 0.0.x (Composer reads `^0.0.2` as that patch only), `^0.1.0` for 0.x, `^1.0.0` for 1.x and up.
+   If a new `config-vault` version is outside the current constraint, `laravel-config-vault` is released too, with the same bump. Releasing
+   `laravel-config-vault` while `config-vault` has unreleased changes (and is not released in the same run) aborts, also in a dry run: use `package` = `all`.
 5. One commit `Release <package> vX.Y.Z, ...` by `github-actions[bot]` goes to `main` (only when a version file changed),
    then annotated tags (message: the reason and `git log --oneline` of the package since its previous tag), all in one atomic push.
 6. For every tag, in the order above, `gh workflow run release.yml --ref <tag>` is started. Tags pushed with `GITHUB_TOKEN` do not trigger
