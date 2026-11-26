@@ -157,12 +157,15 @@ if needs_release "$CORE"; then
         next[$DEPENDENT]=$(bump_version "$v" "$bump")
         action[$DEPENDENT]="release"
     fi
-    if needs_release "$DEPENDENT"; then
-        new_constraint=$(lower_bound "${next[$CORE]}")
-        action[$DEPENDENT]+=" (requires $new_constraint)"
-    fi
 elif needs_release "$DEPENDENT" && [[ ${changed[$CORE]} != no ]]; then
     die "$DEPENDENT depends on unreleased changes of $CORE; release $CORE too (--package all)"
+fi
+# Whenever the dependent is released its floor is the core version it is built against: the new one when the core is
+# released in the same run, otherwise the last tagged one (the guard above ensures it has no unreleased changes).
+if needs_release "$DEPENDENT"; then
+    core_version=${next[$CORE]:-${prev[$CORE]}}
+    new_constraint=$(lower_bound "$core_version")
+    action[$DEPENDENT]+=" (requires $new_constraint)"
 fi
 
 summary=$'| Package | Previous | Next | Changed | Action |\n| --- | --- | --- | --- | --- |'

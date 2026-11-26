@@ -67,8 +67,9 @@ What happens:
 3. Version files are updated: `version` in the npm `package.json` and `package-lock.json`, and the `versions` map and the `require-dev`
    constraints of the path repositories in the root `composer.json` (then `composer.lock` is refreshed). Composer packages have no `version`
    in their `composer.json`; the version comes from the tag.
-4. When `config-vault` and `laravel-config-vault` are released together, the `kduma/config-vault` constraint of `laravel-config-vault` gets the new
-   core version as its lower bound: `~0.0.2` for 0.0.x (Composer reads `^0.0.2` as that patch only), `^0.1.0` for 0.x, `^1.0.0` for 1.x and up.
+4. Whenever `laravel-config-vault` is released, its `kduma/config-vault` constraint gets as lower bound the core version it is built against: the new
+   `config-vault` version when released in the same run, otherwise the last `config-vault` tag. The form is `~0.0.2` for 0.0.x (Composer reads
+   `^0.0.2` as that patch only), `^0.1.0` for 0.x, `^1.0.0` for 1.x and up; the plan shows it as `(requires ...)`.
    If a new `config-vault` version is outside the current constraint, `laravel-config-vault` is released too, with the same bump. Releasing
    `laravel-config-vault` while `config-vault` has unreleased changes (and is not released in the same run) aborts, also in a dry run: use `package` = `all`.
 5. One commit `Release <package> vX.Y.Z, ...` by `github-actions[bot]` goes to `main` (only when a version file changed),

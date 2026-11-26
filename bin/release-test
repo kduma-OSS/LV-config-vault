@@ -100,7 +100,7 @@ out=$(rel --package all --bump patch --dry-run)
 check "test-only change skipped" grep -q 'Nothing to release' <<<"$out"
 touch_src laravel-config-vault
 out=$(rel --package all --bump patch --dry-run)
-check "only laravel released" bash -c '[[ $(grep -c "| release |" <<<"$1") == 1 ]] && grep -q "| laravel-config-vault | 0.1.0 | 0.1.1 | yes | release |" <<<"$1"' _ "$out"
+check "only laravel released" bash -c '[[ $(grep -c "| release" <<<"$1") == 1 ]] && grep -q "| laravel-config-vault | 0.1.0 | 0.1.1 | yes | release (requires ^0.1.0) |" <<<"$1"' _ "$out"
 out=$(rel --package config-vault --bump patch --dry-run)
 check "not selected packages are skipped" grep -q 'Nothing to release' <<<"$out"
 check "tag message lists commits" bash -c 'rel() { bin/release --reason Why "$@"; }; rel --package laravel-config-vault --bump patch --yes >/dev/null; git tag -l --format="%(contents)" laravel-config-vault-v0.1.1 | grep -q "change laravel-config-vault"'
@@ -149,6 +149,29 @@ touch_src config-vault
 rel --package config-vault --bump patch --yes >/dev/null
 eq "core-only patch: dependent not released" "$(git tag -l 'laravel-config-vault-v*' | tr '\n' ' ')" "laravel-config-vault-v0.0.1 "
 eq "core-only patch: constraint unchanged" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '~0.0.1'
+
+echo "# dependent released alone: floor is the last tagged core version"
+mkrepo; tag_all 0.0.1; setreq '^0.0'; git commit -qam c; git tag -f -a laravel-config-vault-v0.0.1 -m r >/dev/null
+touch_src config-vault
+out=$(rel --package config-vault --bump patch --dry-run)
+check "core-only patch: laravel skipped" grep -q '| laravel-config-vault | 0.0.1 | - | no | skip (not selected) |' <<<"$out"
+rel --package config-vault --bump patch --yes >/dev/null
+eq "sequence: core tagged 0.0.2" "$(git tag -l 'config-vault-v*' | sort | tr '\n' ' ')" "config-vault-v0.0.1 config-vault-v0.0.2 "
+eq "sequence: constraint still ^0.0" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '^0.0'
+touch_src laravel-config-vault
+out=$(rel --package laravel-config-vault --bump patch --dry-run)
+check "sequence: plan shows the floor" grep -q '| laravel-config-vault | 0.0.1 | 0.0.2 | yes | release (requires ~0.0.2) |' <<<"$out"
+rel --package laravel-config-vault --bump patch --yes >/dev/null
+core_tag=$(git tag -l 'config-vault-v*' | sed 's/.*-v//' | sort -V | tail -1)
+eq "sequence: floor is the core's last tag (0.0.2)" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" "~$core_tag"
+eq "sequence: core last tag is 0.0.2" "$core_tag" 0.0.2
+mkrepo; tag_all 0.1.0; touch_src laravel-config-vault
+setreq '^0.1'; git commit -qam c
+out=$(rel --package laravel-config-vault --bump patch --dry-run)
+check "unchanged core: plan shows its tag as floor" grep -q 'release (requires ^0.1.0) |' <<<"$out"
+rel --package laravel-config-vault --bump patch --yes >/dev/null
+eq "unchanged core: floor ^0.1.0" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '^0.1.0'
+eq "unchanged core: core not tagged" "$(git tag -l 'config-vault-v*' | tr '\n' ' ')" "config-vault-v0.1.0 "
 
 echo "# guard: dependent must not be released against unreleased core changes"
 mkrepo; tag_all 0.1.0; touch_src config-vault; touch_src laravel-config-vault
