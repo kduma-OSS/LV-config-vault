@@ -61,7 +61,7 @@ final class VaultException extends \RuntimeException
     public static function missingPublicKey(string $env): self
     {
         return new self(sprintf(
-            'Vault: public key for environment "%s" not found (vault/%s.public.key). Generate it with vault:keys.',
+            'Vault: public key for environment "%s" not found (vault/%s.public.key). Generate the key pair of the environment first.',
             $env,
             $env,
         ));

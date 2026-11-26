@@ -94,7 +94,7 @@ final readonly class KeyPair
         }
 
         if ($m[1] !== $current) {
-            throw $fail(sprintf('encrypted with a different key (kid %s, current %s) — re-encrypt with vault:set or rotate', $m[1], $current));
+            throw $fail(sprintf('encrypted with a different key (kid %s, current %s) — re-encrypt it or rotate the key', $m[1], $current));
         }
 
         $plain = sodium_crypto_box_seal_open(

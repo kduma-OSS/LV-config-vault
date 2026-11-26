@@ -248,3 +248,51 @@ it('reports a public chain of the base environment once, without a variant', fun
         'Vault: VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle (VITE_*/MIX_* are inlined at build time) [production]; do not reference secrets from public names.',
     ]);
 });
+
+it('lists environments and variants from valid files only', function (): void {
+    $pair = KeyPair::generate();
+    file_put_contents($this->dir.'/default.env', "A=1\n");
+    file_put_contents($this->dir.'/production.env', "A=1\n");
+    file_put_contents($this->dir.'/production.web.env', "A=1\n");
+    file_put_contents($this->dir.'/production.app.env', "A=1\n");
+    file_put_contents($this->dir.'/staging.web.env', "A=1\n"); // only a variant file
+    file_put_contents($this->dir.'/qa.public.key', $pair->publicKey()); // only a public key
+    file_put_contents($this->dir.'/default.public.key', $pair->publicKey());
+    file_put_contents($this->dir.'/default.web.env', "A=1\n");
+    file_put_contents($this->dir.'/bad name.env', "A=1\n");
+    file_put_contents($this->dir.'/a.b.c.env', "A=1\n");
+    file_put_contents($this->dir.'/bad name.public.key', $pair->publicKey());
+    file_put_contents($this->dir.'/.env', "A=1\n");
+    $vault = new Vault($this->dir);
+
+    expect($vault->environments())->toBe(['production', 'qa', 'staging'])
+        ->and($vault->variants('production'))->toBe(['app', 'web'])
+        ->and($vault->variants('staging'))->toBe(['web'])
+        ->and($vault->variants('qa'))->toBe([])
+        ->and($vault->variants('unknown'))->toBe([])
+        ->and(fn () => $vault->variants('bad name'))->toThrow(VaultException::class)
+        ->and(fn () => $vault->variants('a/b'))->toThrow(VaultException::class);
+
+    $problems = implode("\n", $vault->check());
+
+    expect($problems)->toContain('bad name.env is not a valid layer file name')
+        ->toContain('a.b.c.env is not a valid layer file name')
+        ->toContain('default.web.env is not a valid layer file name');
+});
+
+it('has no environments in an empty or missing directory', function (): void {
+    expect((new Vault($this->dir))->environments())->toBe([])
+        ->and((new Vault($this->dir.'/missing'))->environments())->toBe([]);
+});
+
+it('keeps command names out of its messages', function (): void {
+    $problems = implode("\n", (function (): array {
+        file_put_contents($this->dir.'/production.env', "A=1\n");
+
+        return (new Vault($this->dir))->check();
+    })->call($this));
+
+    expect($problems)->toContain('generating the keys of the environment creates it')
+        ->and($problems)->not->toMatch('/vault:(keys|set|check)/')
+        ->and(Vault::publicNameMessage('VITE_X'))->not->toContain('vault:');
+});
