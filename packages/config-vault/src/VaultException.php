@@ -64,9 +64,14 @@ final class VaultException extends \RuntimeException
     public static function dotenvSyntax(string $path, InvalidFileException $e): self
     {
         $reason = preg_replace('/\s*\[.*\]/s', '', $e->getMessage()) ?? '';
-        $reason = trim(preg_replace('/\s+at\s*\z/', '', $reason) ?? '');
+        $reason = trim(preg_replace('/\s+at\s*\.?\s*\z/', '', $reason) ?? '');
 
         return self::invalidFile($path, $reason === '' ? 'Failed to parse dotenv file.' : rtrim($reason, '.').'.');
+    }
+
+    public static function cannotListen(int $port, string $reason): self
+    {
+        return new self(sprintf('Vault: cannot listen on 127.0.0.1:%d (%s).', $port, $reason));
     }
 
     public static function missingPublicKey(string $env): self

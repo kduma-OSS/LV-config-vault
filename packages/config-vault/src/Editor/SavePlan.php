@@ -140,10 +140,16 @@ final readonly class SavePlan
         $sections = $document->sections();
         $defined = array_map(static fn ($entry): string => $entry->name, $document->entries());
         $edits = [];
+        // entries before the first section header, in file order: new keys without a section go after the last of them
+        $top = array_values(array_map(
+            static fn ($entry): string => $entry->name,
+            array_filter($document->entries(), static fn ($entry): bool => $entry->section === null),
+        ));
 
         foreach ($group as $change) {
             if ($change->op === Change::REMOVE) {
                 $edits[] = new RemoveKey($change->name);
+                $top = array_values(array_diff($top, [$change->name]));
                 $defined = array_values(array_diff($defined, [$change->name]));
 
                 continue;
@@ -160,6 +166,12 @@ final readonly class SavePlan
                         $sections[] = $change->section;
                     }
                     $position = Position::inSection($change->section);
+                } elseif ($top !== []) {
+                    $position = Position::after($top[array_key_last($top)]);
+                    $top[] = $change->name;
+                } elseif ($sections !== []) {
+                    $position = Position::start(); // before the first section header, so the key stays outside the sections
+                    $top[] = $change->name;
                 } else {
                     $position = Position::end();
                 }
@@ -203,9 +215,9 @@ final readonly class SavePlan
 
             return $this->check(new Vault($tmp));
         } finally {
-            foreach (glob($tmp.'/{,.}*', GLOB_BRACE) ?: [] as $file) {
-                if (is_file($file)) {
-                    unlink($file);
+            foreach (scandir($tmp) ?: [] as $name) {
+                if ($name !== '.' && $name !== '..' && is_file($tmp.'/'.$name)) {
+                    unlink($tmp.'/'.$name);
                 }
             }
             rmdir($tmp);

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 // Test fixture: serves the editor HTTP layer in a separate process.
 // Usage: php serve.php <vault dir> <idle seconds> [app=stub|real] [read-timeout=<s>] [max-header=<bytes>] [max-body=<bytes>]
-// The stub application has GET / and /api/matrix (csrf), POST /api/echo (body length) and POST /api/quit.
+// The stub application has GET / and /api/matrix (csrf), GET /api/slow (blocks 0.6 s), POST /api/echo (body length) and POST /api/quit.
 
 use KDuma\ConfigVault\Editor\Editor;
 use KDuma\ConfigVault\Editor\EditorOptions;
@@ -44,6 +44,11 @@ exit(Editor::serve($options, static fn (Server $server): Closure => static funct
     return match ([$request->method, $request->path]) {
         ['GET', '/'] => new Response(200, ['Content-Type' => 'text/html; charset=utf-8'], '<!doctype html>stub'),
         ['GET', '/api/matrix'] => Response::json(200, ['csrf' => $csrf]),
+        ['GET', '/api/slow'] => (static function (): Response {
+            usleep(600_000); // blocks the single-process loop
+
+            return Response::json(200, []);
+        })(),
         ['POST', '/api/echo'] => Response::json(200, ['length' => strlen($request->body)]),
         ['POST', '/api/quit'] => (static function () use ($server): Response {
             $server->stopAfterResponse();

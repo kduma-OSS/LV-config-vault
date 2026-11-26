@@ -114,3 +114,4 @@ dialog h2 { margin: 0; padding: 10px 14px; font-size: 15px; border-bottom: 1px s
 .toast.error { background: var(--danger); color: #fff; }
 .overlay { position: fixed; inset: 0; z-index: 30; background: rgba(20,23,29,.8); display: flex; align-items: center; justify-content: center; }
 .overlay p { background: var(--panel); padding: 18px 24px; border-radius: 8px; font-size: 15px; max-width: 480px; margin: 0; }
+.ping-text { margin: 0; padding: 6px 10px; color: var(--danger); font-weight: 600; }

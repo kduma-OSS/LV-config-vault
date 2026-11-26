@@ -6,6 +6,7 @@ namespace KDuma\ConfigVault\Editor\Http;
 
 use KDuma\ConfigVault\Editor\EditorOptions;
 use KDuma\ConfigVault\Editor\Security\Guard;
+use KDuma\ConfigVault\VaultException;
 
 /**
  * Single-process HTTP/1.1 server on 127.0.0.1: non-blocking sockets and a stream_select loop, one request per connection
@@ -42,7 +43,7 @@ final class Server
         $listener = @stream_socket_server('tcp://127.0.0.1:'.$this->options->port, $errorCode, $errorMessage);
 
         if ($listener === false) {
-            throw new \RuntimeException(sprintf('Cannot listen on 127.0.0.1:%d (%s).', $this->options->port, $errorMessage));
+            throw VaultException::cannotListen($this->options->port, $errorMessage);
         }
 
         stream_set_blocking($listener, false);
@@ -156,14 +157,19 @@ final class Server
 
         $now = self::now();
 
-        foreach ($this->connections as $id => $connection) {
+        foreach (array_keys($this->connections) as $id) {
+            if (! isset($this->connections[$id])) {
+                continue; // closed meanwhile
+            }
+
+            $connection = $this->connections[$id];
+
             if ($now < $connection['deadline']) {
                 continue;
             }
 
             if ($connection['out'] === '' && ! $connection['lingering']) {
                 $this->respond($id, Response::empty(408));
-                $this->connections[$id]['deadline'] = $now + $this->options->readTimeoutSeconds;
             } else {
                 $this->close($id);
             }
@@ -193,6 +199,10 @@ final class Server
 
     private function receive(int $id, Guard $guard, float &$lastActivity): void
     {
+        if (! isset($this->connections[$id])) {
+            return;
+        }
+
         $connection = $this->connections[$id];
         $bytes = @fread($connection['stream'], 65536);
 
@@ -239,6 +249,10 @@ final class Server
 
     private function respond(int $id, Response $response): void
     {
+        if (! isset($this->connections[$id])) {
+            return;
+        }
+
         $this->connections[$id]['out'] = $response->secure()->toWire();
         $this->connections[$id]['deadline'] = self::now() + $this->options->readTimeoutSeconds;
         $this->send($id);
@@ -246,6 +260,10 @@ final class Server
 
     private function send(int $id): void
     {
+        if (! isset($this->connections[$id])) {
+            return;
+        }
+
         $connection = $this->connections[$id];
         $written = @fwrite($connection['stream'], $connection['out']);
 

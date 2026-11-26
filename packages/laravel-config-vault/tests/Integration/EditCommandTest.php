@@ -31,10 +31,25 @@ it('validates its options', function (array $option, string $message): void {
 })->with([
     'idle zero' => [['--idle', '0'], '--idle'],
     'idle text' => [['--idle', 'soon'], '--idle'],
+    'idle huge' => [['--idle', '9223372036854775807'], '--idle must be a whole number of minutes between 1 and 1440'],
+    'idle over a day' => [['--idle', '1441'], '--idle'],
     'port too high' => [['--port', '70000'], '--port'],
     'port negative' => [['--port', '-1'], '--port'],
     'port text' => [['--port', 'http'], '--port'],
 ]);
+
+it('reports a port that is already in use readably', function (): void {
+    vaultTestKeys('dev');
+    $blocker = stream_socket_server('tcp://127.0.0.1:0');
+    $port = (int) substr((string) strrchr((string) stream_socket_get_name($blocker, false), ':'), 1);
+
+    $this->artisan('vault:edit', ['--port' => $port])
+        ->expectsOutputToContain(sprintf('Vault: cannot listen on 127.0.0.1:%d', $port))
+        ->doesntExpectOutputToContain('unexpected error')
+        ->assertFailed();
+
+    fclose($blocker);
+});
 
 it('serves the editor of a Testbench application over a real socket', function (): void {
     $base = sys_get_temp_dir().'/vault-edit-'.bin2hex(random_bytes(4));

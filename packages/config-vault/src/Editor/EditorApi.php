@@ -49,6 +49,7 @@ final readonly class EditorApi
 
         return match (true) {
             $get && $path === '/api/matrix' => $this->matrix($csrf),
+            $get && $path === '/api/ping' => Response::empty(204), // keep-alive: the Guard already counted the authenticated request as activity
             $post && $path === '/api/preview' => $this->preview($request),
             $post && $path === '/api/save' => $this->save($request),
             $post && $path === '/api/quit' => $this->quit(),

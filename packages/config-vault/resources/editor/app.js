@@ -17,6 +17,8 @@
     editing: null, // {col, name, kind: 'plain'|'secret'}
     filter: '',
     dead: false,
+    busy: false,
+    saveBlocked: false,
   };
   let seq = 0;
   let focusTarget = null;
@@ -381,11 +383,12 @@
   }
 
   function plainEditor(col, row, cell, label) {
+    const origin = cell.state === 'inherited' && cell.inheritedFrom && row.cells[cell.inheritedFrom] && row.cells[cell.inheritedFrom].state === 'plain' ? row.cells[cell.inheritedFrom] : null;
     const initial = cell.state === 'plain' ? (cell.value ?? '') : cell.state === 'inherited' && cell.inheritedFrom && row.cells[cell.inheritedFrom] && row.cells[cell.inheritedFrom].state === 'plain' ? (row.cells[cell.inheritedFrom].value ?? '') : '';
     const input = el('input', { type: 'text', 'aria-label': 'Value of ' + label, autocomplete: 'off', spellcheck: 'false' });
     input.value = initial;
     const exprBox = el('input', { type: 'checkbox', 'aria-label': 'Treat the value of ' + label + ' as an expression' });
-    exprBox.checked = cell.state === 'plain' && !!cell.expression;
+    exprBox.checked = cell.state === 'plain' ? !!cell.expression : !!(origin && origin.expression);
     const exprLabel = el('label', { title: 'Expression: ${VAR} references are resolved at load time' }, [exprBox, 'expression']);
     const syncExpr = () => { exprLabel.hidden = !input.value.includes('${'); };
     syncExpr();
@@ -433,7 +436,7 @@
     const n = state.queue.length;
     $('count').textContent = String(n);
     $('queue-count').textContent = String(n);
-    $('preview-btn').disabled = n === 0 || state.dead;
+    $('preview-btn').disabled = n === 0 || state.dead || state.busy;
     $('discard-btn').disabled = n === 0 || state.dead;
     if (!n) {
       list.replaceChildren(el('li', { class: 'queue-empty', text: 'No pending changes.' }));
@@ -456,7 +459,8 @@
     $('modal-body').replaceChildren(...nodes);
     $('modal-save').hidden = !save;
     $('modal-reload').hidden = !reload;
-    $('modal-save').disabled = false;
+    $('modal-save').disabled = state.busy;
+    state.saveBlocked = false;
     if (!$('modal').open) $('modal').showModal();
   }
 
@@ -475,6 +479,23 @@
       block.append(el('div', { class: cls, text: line === '' ? ' ' : line }));
     }
     return block;
+  }
+
+  // one request at a time: a second click would reuse the old etags and end in a bogus conflict
+  async function exclusive(fn) {
+    if (state.busy) return;
+    state.busy = true;
+    $('preview-btn').disabled = true;
+    $('modal-save').disabled = true;
+    try {
+      await fn();
+    } finally {
+      state.busy = false;
+      if (!state.dead) {
+        $('preview-btn').disabled = state.queue.length === 0;
+        $('modal-save').disabled = state.saveBlocked;
+      }
+    }
   }
 
   async function preview() {
@@ -496,7 +517,8 @@
       nodes.push(el('h3', { class: 'hint', text: 'Existing problems (not caused by these changes)' }), msgList(existing, 'hint'));
     }
     setModal('Preview of ' + state.queue.length + ' change' + (state.queue.length === 1 ? '' : 's'), nodes, { save: true });
-    $('modal-save').disabled = fresh.length > 0;
+    state.saveBlocked = fresh.length > 0;
+    $('modal-save').disabled = true; // enabled again by exclusive()
   }
 
   function conflict(json) {
@@ -548,6 +570,21 @@
     lock('Editor stopped, you can close this tab.');
   }
 
+  // ---------- keep-alive ----------
+  // the server stops after a while without requests: keep it alive while changes are queued
+  const PING_MS = 60000;
+
+  async function ping() {
+    if (state.dead || !state.queue.length || document.visibilityState !== 'visible') return;
+    const warning = $('ping-warning');
+    try {
+      const { ok } = await api('/api/ping');
+      warning.hidden = ok;
+    } catch (error) {
+      if (!(error instanceof AuthError)) warning.hidden = false;
+    }
+  }
+
   // ---------- wiring ----------
   function addVariable(event) {
     event.preventDefault();
@@ -575,13 +612,15 @@
     $('filter').addEventListener('input', (e) => { state.filter = e.target.value; renderGrid(); });
     $('add-form').addEventListener('submit', addVariable);
     $('add-section').addEventListener('change', () => { $('add-section-name').hidden = $('add-section').value !== '__new'; });
-    $('preview-btn').addEventListener('click', () => guarded(preview));
+    $('preview-btn').addEventListener('click', () => guarded(() => exclusive(preview)));
     $('discard-btn').addEventListener('click', discardAll);
     $('quit-btn').addEventListener('click', () => guarded(quit));
-    $('modal-save').addEventListener('click', () => guarded(save));
+    $('modal-save').addEventListener('click', () => guarded(() => exclusive(save)));
     $('modal-reload').addEventListener('click', () => guarded(reload));
     $('modal-close').addEventListener('click', () => $('modal').close());
     $('modal').addEventListener('close', () => { lastPreview = null; });
+    document.addEventListener('visibilitychange', () => { ping(); });
+    setInterval(() => { ping(); }, PING_MS);
     guarded(load);
   }
 

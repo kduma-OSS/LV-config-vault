@@ -226,6 +226,33 @@ it('answers 408 to a request that does not finish in time', function (): void {
     expect($status)->toBe(408)->and(microtime(true) - $started)->toBeLessThan(4.0);
 });
 
+it('survives a client that resets the connection while the loop is busy past its read deadline', function (): void {
+    if (! function_exists('socket_import_stream')) {
+        $this->markTestSkipped('needs the sockets extension');
+    }
+
+    [$this->process, $port, $token] = startEditorServer($this->dir, 60, ['read-timeout=1']);
+    [$cookie] = editorSession($port, $token);
+
+    $stream = stream_socket_client('tcp://127.0.0.1:'.$port, $errno, $error, 2);
+    fwrite($stream, 'GET /?token='); // never finished, its deadline is 1 s away
+    socket_set_option(socket_import_stream($stream), SOL_SOCKET, SO_LINGER, ['l_onoff' => 1, 'l_linger' => 0]);
+
+    usleep(700_000);
+    $busy = stream_socket_client('tcp://127.0.0.1:'.$port, $errno, $error, 2);
+    fwrite($busy, "GET /api/slow HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nCookie: $cookie\r\n\r\n"); // the loop is busy until 1.3 s
+    usleep(150_000);
+    fclose($stream); // RST while the server cannot look at it; its deadline passes meanwhile
+
+    stream_set_timeout($busy, 5);
+    expect(parseHttpResponse((string) stream_get_contents($busy))[0])->toBe(200);
+    fclose($busy);
+    sleep(2);
+
+    expect($this->process->isRunning())->toBeTrue('the server died: '.$this->process->getErrorOutput())
+        ->and(httpRequest($port, 'GET', '/', ['Cookie' => $cookie])[0])->toBe(200);
+});
+
 it('does not let a slow connection block other clients, and drops it at the deadline', function (): void {
     [$this->process, $port, $token] = startEditorServer($this->dir, 60, ['read-timeout=2']);
 
@@ -293,6 +320,27 @@ it('counts only authenticated requests as activity', function (): void {
     expect($this->process->isRunning())->toBeTrue()
         ->and(waitForExit($this->process, 6))->toBeTrue()
         ->and($this->process->getExitCode())->toBe(0);
+});
+
+it('treats the authenticated keep-alive ping as activity', function (): void {
+    file_put_contents($this->dir.'/default.env', "A=1\n");
+    [$this->process, $port, $token] = startEditorServer($this->dir, 3, ['app=real']);
+    [$status, $headers] = httpRequest($port, 'GET', '/?token='.$token);
+    $cookie = explode(';', $headers['set-cookie'])[0];
+
+    expect(httpRequest($port, 'GET', '/api/ping')[0])->toBe(401);
+
+    for ($i = 0; $i < 6; $i++) {
+        usleep(700_000);
+        [$status, , $body] = httpRequest($port, 'GET', '/api/ping', ['Cookie' => $cookie]);
+        expect($status)->toBe(204)->and($body)->toBe('');
+    }
+
+    // 4.2 s passed with a 3 s idle limit
+    expect($this->process->isRunning())->toBeTrue()
+        ->and(waitForExit($this->process, 6))->toBeTrue()
+        ->and($this->process->getOutput())->toContain('idle timeout');
+    @unlink($this->dir.'/default.env');
 });
 
 it('stops after answering POST /api/quit', function (): void {

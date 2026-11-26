@@ -97,6 +97,53 @@ it('places new keys after a key, in a section or in a new section', function ():
         );
 });
 
+it('places a new key without section outside the sections', function (): void {
+    // no section at all: the end of the file
+    ($this->write)('plain.env', "A=1\n");
+    [$status] = ($this->post)('/api/save', [
+        'etags' => ['plain.env' => ($this->etag)('plain.env')],
+        'changes' => [['op' => 'set', 'column' => 'plain', 'name' => 'B', 'value' => '2']],
+    ]);
+    expect($status)->toBe(200)->and(file_get_contents($this->dir.'/plain.env'))->toBe("A=1\nB=2\n");
+
+    // entries above the first section: after the last of them
+    ($this->write)('plain.env', "A=1\n# == Cache ==\nC=3\n");
+    [$status] = ($this->post)('/api/save', [
+        'etags' => ['plain.env' => ($this->etag)('plain.env')],
+        'changes' => [['op' => 'set', 'column' => 'plain', 'name' => 'B', 'value' => '2']],
+    ]);
+    expect($status)->toBe(200)->and(file_get_contents($this->dir.'/plain.env'))->toBe("A=1\nB=2\n# == Cache ==\nC=3\n");
+
+    // only sections: before the first one
+    ($this->write)('plain.env', "# == Cache ==\nC=3\n");
+    [$status] = ($this->post)('/api/save', [
+        'etags' => ['plain.env' => ($this->etag)('plain.env')],
+        'changes' => [['op' => 'set', 'column' => 'plain', 'name' => 'B', 'value' => '2']],
+    ]);
+    $content = (string) file_get_contents($this->dir.'/plain.env');
+    expect($status)->toBe(200)->and($content)->toBe("B=2\n\n# == Cache ==\nC=3\n");
+    [, $data] = apiCall($this->api, 'GET', '/api/matrix');
+    $row = collect_row($data, 'B');
+    expect($row['section'] ?? null)->toBeNull();
+});
+
+function collect_row(array $data, string $name): array
+{
+    foreach ($data['matrix']['rows'] as $row) {
+        if ($row['name'] === $name) {
+            return $row;
+        }
+    }
+
+    return [];
+}
+
+it('answers the keep-alive ping with an empty 204 and only to GET', function (): void {
+    [$status, , $response] = apiCall($this->api, 'GET', '/api/ping');
+    expect($status)->toBe(204)->and($response->body)->toBe('');
+    expect(apiCall($this->api, 'POST', '/api/ping')[0])->toBe(404);
+});
+
 it('previews a diff without writing and reports problems', function (): void {
     $before = file_get_contents($this->dir.'/production.env');
     [$status, $data] = ($this->post)('/api/preview', [
@@ -158,7 +205,7 @@ it('saves several files at once', function (): void {
     expect($status)->toBe(200)
         ->and($data['saved'])->toBe(['production.env', 'default.env'])
         ->and(file_get_contents($this->dir.'/production.env'))->toBe("APP=prod\nA=1\nC=3\n")
-        ->and(file_get_contents($this->dir.'/default.env'))->toEndWith("B=2\n");
+        ->and(file_get_contents($this->dir.'/default.env'))->toStartWith("B=2\n\n# == Core ==\n");
 });
 
 it('never puts the plaintext of a secret in any response', function (): void {

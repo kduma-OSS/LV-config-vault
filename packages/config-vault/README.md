@@ -266,9 +266,11 @@ All JSON is UTF-8. `GET /`, `/app.js`, `/app.css` are the UI; anything else unkn
 | `GET /api/matrix` | `{csrf, vault, matrix, problems}`; the matrix columns carry the etag of their file |
 | `POST /api/preview` | body `{etags, changes}` -> `{files: [{file, diff}], problems}` |
 | `POST /api/save` | same body -> `{saved, matrix}`; 409 `{error: "conflict", files}`; 422 `{error: "invalid", messages}` |
+| `GET /api/ping` | keep-alive: empty `204`; counts as activity. The UI calls it every 60 s while changes are queued (and the tab is visible) and warns when the server stops answering |
 | `POST /api/quit` | `{}` and the server stops |
 
 A change is `{op: "set", column, name, value, mode: "literal"|"expression"|"secret", section?, after?}` or `{op: "remove", column, name}`; `column` is `default`, `{env}` or `{env}.{variant}`.
+A new key without `section`/`after` is placed outside every section: after the last entry above the first section header, or (when the file has only sections) before the first header.
 
 ## Security notes
 

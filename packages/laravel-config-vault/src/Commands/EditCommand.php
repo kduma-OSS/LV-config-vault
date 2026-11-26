@@ -25,8 +25,8 @@ class EditCommand extends VaultCommand
         $idle = filter_var($this->option('idle'), FILTER_VALIDATE_INT);
         $port = filter_var($this->option('port'), FILTER_VALIDATE_INT);
 
-        if ($idle === false || $idle < 1) {
-            $this->components->error('--idle must be a whole number of minutes, at least 1.');
+        if ($idle === false || $idle < 1 || $idle > 1440) {
+            $this->components->error('--idle must be a whole number of minutes between 1 and 1440.');
 
             return self::FAILURE;
         }
@@ -104,6 +104,7 @@ class EditCommand extends VaultCommand
 
         try {
             $this->opener = new Process($command);
+            $this->opener->disableOutput(); // nobody reads the pipes: a chatty opener would block after ~64 KB
             $this->opener->start();
         } catch (\Throwable) {
             $this->components->warn('Could not open the browser; open the URL above manually.');
