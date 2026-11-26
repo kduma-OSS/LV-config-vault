@@ -29,3 +29,14 @@ it('fails when the key or file does not exist', function (): void {
     file_put_contents(vaultTestDir().'/staging.env', "B=2\n");
     $this->artisan('vault:remove', ['env' => 'staging', 'key' => 'A'])->assertFailed();
 });
+
+it('refuses to remove a key inside a multi-line quoted value and leaves the file alone', function (): void {
+    $original = "A=\"line1\nB=x\nline3\"\n";
+    file_put_contents(vaultTestDir().'/staging.env', $original);
+
+    $this->artisan('vault:remove', ['env' => 'staging', 'key' => 'B'])
+        ->expectsOutputToContain('would change other entries')
+        ->assertFailed();
+
+    expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe($original);
+});

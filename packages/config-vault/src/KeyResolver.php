@@ -9,8 +9,15 @@ use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
 
 /**
- * Finds the private key of an environment: VAULT_DECRYPTION_KEY, then
- * VAULT_DECRYPTION_KEY_COMMAND, then vault/{env}.decrypt.key. Memoized per env.
+ * Finds the private key of environment E (NAME = E upper-cased, "-" as "_"), first match wins:
+ *
+ *  1. VAULT_DECRYPTION_KEY_{NAME}          explicit, must match {E}.public.key
+ *  2. VAULT_DECRYPTION_KEY_COMMAND_{NAME}  explicit command printing the key, must match
+ *  3. VAULT_DECRYPTION_KEY                 generic (a server has one env); used only if it matches
+ *                                          {E}.public.key (or there is no such file), otherwise ignored
+ *  4. vault/{E}.decrypt.key                must match
+ *
+ * Memoized per env.
  */
 final class KeyResolver
 {
@@ -35,55 +42,85 @@ final class KeyResolver
             };
     }
 
+    /** Suffix of the per-environment variables, e.g. "web-1" becomes "WEB_1". */
+    public static function variableSuffix(string $env): string
+    {
+        return strtoupper(str_replace('-', '_', $env));
+    }
+
     public function resolve(string $env): ?KeyPair
     {
         if (array_key_exists($env, $this->resolved)) {
             return $this->resolved[$env];
         }
 
-        [$secret, $source] = $this->findSecret($env);
-
-        if ($secret === null) {
-            return $this->resolved[$env] = null;
-        }
-
-        $pair = KeyPair::fromSecretKey($secret);
-        $this->assertMatchesPublicKey($env, $pair, (string) $source);
-
-        return $this->resolved[$env] = $pair;
+        return $this->resolved[$env] = $this->find($env);
     }
 
-    /**
-     * @return array{0: string|null, 1: string|null}
-     */
-    private function findSecret(string $env): array
+    private function find(string $env): ?KeyPair
     {
-        $key = trim(($this->envReader)('VAULT_DECRYPTION_KEY') ?? '');
-
-        if ($key !== '') {
-            return [$key, 'VAULT_DECRYPTION_KEY'];
+        if (! Vault::isValidName($env)) {
+            throw VaultException::invalidName('environment', $env);
         }
 
-        $command = trim(($this->envReader)('VAULT_DECRYPTION_KEY_COMMAND') ?? '');
+        $suffix = self::variableSuffix($env);
 
-        if ($command !== '') {
-            return [$this->runCommand($env, $command), 'VAULT_DECRYPTION_KEY_COMMAND'];
+        $name = 'VAULT_DECRYPTION_KEY_'.$suffix;
+        $secret = $this->read($name);
+
+        if ($secret !== null) {
+            return $this->verified($env, $secret, $name);
         }
 
-        $file = $this->vaultDirectory.'/'.$env.'.decrypt.key';
+        $name = 'VAULT_DECRYPTION_KEY_COMMAND_'.$suffix;
+        $command = $this->read($name);
 
-        if (preg_match('/^[A-Za-z0-9_-]+$/', $env) === 1 && is_file($file)) {
-            $content = trim((string) file_get_contents($file));
+        if ($command !== null) {
+            return $this->verified($env, $this->runCommand($env, $command, $name), $name);
+        }
 
-            if ($content !== '') {
-                return [$content, basename($file)];
+        $generic = $this->read('VAULT_DECRYPTION_KEY');
+
+        if ($generic !== null) {
+            $pair = KeyPair::fromSecretKey($generic);
+
+            if ($this->matchesPublicKey($env, $pair)) {
+                return $pair;
             }
         }
 
-        return [null, null];
+        $file = $this->vaultDirectory.'/'.$env.'.decrypt.key';
+        $content = is_file($file) ? trim((string) file_get_contents($file)) : '';
+
+        return $content !== '' ? $this->verified($env, $content, basename($file)) : null;
     }
 
-    private function runCommand(string $env, string $command): string
+    private function read(string $name): ?string
+    {
+        $value = trim(($this->envReader)($name) ?? '');
+
+        return $value !== '' ? $value : null;
+    }
+
+    private function verified(string $env, #[\SensitiveParameter] string $secret, string $source): KeyPair
+    {
+        $pair = KeyPair::fromSecretKey($secret);
+
+        if (! $this->matchesPublicKey($env, $pair)) {
+            throw VaultException::keyMismatch($env, $source);
+        }
+
+        return $pair;
+    }
+
+    private function matchesPublicKey(string $env, KeyPair $pair): bool
+    {
+        $path = $this->vaultDirectory.'/'.$env.'.public.key';
+
+        return ! is_file($path) || hash_equals(trim((string) file_get_contents($path)), $pair->publicKey());
+    }
+
+    private function runCommand(string $env, string $command, string $source): string
     {
         $process = Process::fromShellCommandline($command, dirname($this->vaultDirectory));
         $process->setTimeout(self::COMMAND_TIMEOUT);
@@ -96,32 +133,19 @@ final class KeyResolver
                 }
             });
         } catch (ProcessTimedOutException) {
-            throw VaultException::keyCommandFailed($env, null, 'timed out after '.self::COMMAND_TIMEOUT.'s');
+            throw VaultException::keyCommandFailed($env, $source, null, 'timed out after '.self::COMMAND_TIMEOUT.'s');
         }
 
         if (! $process->isSuccessful()) {
-            throw VaultException::keyCommandFailed($env, $process->getExitCode());
+            throw VaultException::keyCommandFailed($env, $source, $process->getExitCode());
         }
 
         $output = trim($process->getOutput());
 
         if ($output === '') {
-            throw VaultException::keyCommandFailed($env, 0, 'empty output');
+            throw VaultException::keyCommandFailed($env, $source, 0, 'empty output');
         }
 
         return $output;
-    }
-
-    private function assertMatchesPublicKey(string $env, KeyPair $pair, string $source): void
-    {
-        $path = $this->vaultDirectory.'/'.$env.'.public.key';
-
-        if (preg_match('/^[A-Za-z0-9_-]+$/', $env) !== 1 || ! is_file($path)) {
-            return;
-        }
-
-        if (! hash_equals(trim((string) file_get_contents($path)), $pair->publicKey())) {
-            throw VaultException::keyMismatch($env, $source);
-        }
     }
 }

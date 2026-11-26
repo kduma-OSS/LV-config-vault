@@ -24,11 +24,13 @@ beforeEach(function (): void {
     $this->repo = vaultRepo();
     $this->write = fn (string $file, string $content) => file_put_contents($this->dir.'/'.$file, $content);
     $this->seal = fn (string $v): string => KeyPair::seal($v, $this->pair->publicKey());
-    $this->boot = function (array $env = [], bool $skip = false, bool $tolerate = false) {
+    $this->boot = function (array $env = []) {
         $keys = new KeyResolver($this->dir, fn (string $k): ?string => $env[$k] ?? null);
 
-        return new VaultBootstrapper($this->dir, $this->repo, $keys, $skip, $tolerate);
+        return new VaultBootstrapper($this->dir, $this->repo, $keys);
     };
+    // no key resolver: plain entries only
+    $this->bootPlain = fn () => new VaultBootstrapper($this->dir, $this->repo);
 });
 
 afterEach(function (): void {
@@ -87,17 +89,18 @@ it('throws listing names when the key is missing', function (): void {
     expect($this->repo->has('B'))->toBeFalse();
 });
 
-it('loads only plain entries with skip-encrypted', function (): void {
+it('loads only plain entries and skips encrypted ones silently without a key resolver', function (): void {
     ($this->write)('production.env', 'A='.($this->seal)('x')."\nB=plain\n");
 
-    expect(($this->boot)([], true)->load('production', null))->toBe(['B']);
+    expect(($this->bootPlain)()->load('production', null))->toBe(['B'])
+        ->and($this->repo->has('A'))->toBeFalse();
 });
 
-it('skips encrypted entries silently when tolerating a missing key', function (): void {
-    ($this->write)('production.env', 'A='.($this->seal)('x')."\nB=plain\n");
+it('rejects encrypted values in default.env', function (): void {
+    ($this->write)('default.env', 'A='.($this->seal)('x')."\n");
 
-    expect(($this->boot)([], false, true)->load('production', null))->toBe(['B']);
-});
+    ($this->bootPlain)()->load('production', null);
+})->throws(VaultException::class, 'plain values only');
 
 it('needs no key for a plain-only layer', function (): void {
     ($this->write)('production.env', "B=plain\n");

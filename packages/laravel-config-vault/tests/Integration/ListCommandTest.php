@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Support\Vault\KeyPair;
+use Support\Vault\Vault;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
 
@@ -55,4 +56,18 @@ it('lists the variant layer', function (): void {
             ['DB_PASSWORD', '******', 'encrypted', 'staging.env'],
         ])
         ->assertSuccessful();
+});
+
+it('reports unexpected I/O errors without their message', function (): void {
+    $dir = vaultTestDir();
+    app()->bind(Vault::class, static fn () => throw new ErrorException('boom TOPSECRET'));
+
+    try {
+        $this->artisan('vault:list', ['env' => 'staging'])
+            ->expectsOutputToContain('ErrorException')
+            ->doesntExpectOutputToContain('TOPSECRET')
+            ->assertFailed();
+    } finally {
+        app()->instance(Vault::class, new Vault($dir));
+    }
 });

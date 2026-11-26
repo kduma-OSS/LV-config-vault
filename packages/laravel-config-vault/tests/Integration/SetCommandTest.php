@@ -80,3 +80,48 @@ it('never writes to default.env', function (): void {
     $this->artisan('vault:set', ['env' => 'default', 'key' => 'X', 'value' => 'x', '--plain' => true])->assertFailed();
     expect(is_file(vaultTestDir().'/default.env'))->toBeFalse();
 });
+
+it('rejects an empty value unless --allow-empty', function (): void {
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'EMPTY', 'value' => '', '--plain' => true])
+        ->expectsOutputToContain('Empty value rejected')
+        ->assertFailed();
+    expect(is_file(vaultTestDir().'/staging.env'))->toBeFalse();
+
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'EMPTY', 'value' => '', '--plain' => true, '--allow-empty' => true])->assertSuccessful();
+
+    expect((new Vault(vaultTestDir()))->entries('staging', null)['EMPTY']->rawValue)->toBe('');
+});
+
+it('rejects an empty prompt answer', function (): void {
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'EMPTY', '--plain' => true])
+        ->expectsQuestion('Value for EMPTY', '')
+        ->assertFailed();
+});
+
+it('reads the value from a piped stdin and strips one trailing newline', function (): void {
+    $pair = vaultTestKeys('staging', withSecretFile: false);
+    vaultTestStdin("multi\nline secret\n\n");
+
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'PIPED'])->assertSuccessful();
+
+    expect($pair->open((new Vault(vaultTestDir()))->entries('staging', null)['PIPED']->rawValue))->toBe("multi\nline secret\n");
+});
+
+it('rejects an empty piped stdin', function (): void {
+    vaultTestKeys('staging', withSecretFile: false);
+    vaultTestStdin('');
+
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'PIPED'])
+        ->expectsOutputToContain('Empty value rejected')
+        ->assertFailed();
+
+    expect(is_file(vaultTestDir().'/staging.env'))->toBeFalse();
+});
+
+it('accepts an empty piped stdin with --allow-empty', function (): void {
+    vaultTestStdin('');
+
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'PIPED', '--plain' => true, '--allow-empty' => true])->assertSuccessful();
+
+    expect((new Vault(vaultTestDir()))->entries('staging', null)['PIPED']->rawValue)->toBe('');
+});

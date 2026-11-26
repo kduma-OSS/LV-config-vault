@@ -25,27 +25,94 @@ it('returns null when nothing is configured', function (): void {
     expect((new KeyResolver($this->dir, ($this->reader)([])))->resolve('local'))->toBeNull();
 });
 
-it('prefers the env var over command and file', function (): void {
-    $other = KeyPair::generate();
-    file_put_contents($this->dir.'/local.decrypt.key', $other->secretKey());
+it('prefers the explicit per-env key over everything else', function (): void {
+    file_put_contents($this->dir.'/local.decrypt.key', KeyPair::generate()->secretKey());
     $resolver = new KeyResolver($this->dir, ($this->reader)([
-        'VAULT_DECRYPTION_KEY' => $this->pair->secretKey(),
-        'VAULT_DECRYPTION_KEY_COMMAND' => 'exit 3',
+        'VAULT_DECRYPTION_KEY_LOCAL' => $this->pair->secretKey(),
+        'VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => 'exit 3',
+        'VAULT_DECRYPTION_KEY' => KeyPair::generate()->secretKey(),
     ]));
 
     expect($resolver->resolve('local')?->publicKey())->toBe($this->pair->publicKey());
 });
 
+it('prefers the per-env command over the generic key and the file', function (): void {
+    file_put_contents($this->dir.'/local.decrypt.key', KeyPair::generate()->secretKey());
+    $resolver = new KeyResolver($this->dir, ($this->reader)([
+        'VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => 'printf %s '.escapeshellarg($this->pair->secretKey()),
+        'VAULT_DECRYPTION_KEY' => KeyPair::generate()->secretKey(),
+    ]));
+
+    expect($resolver->resolve('local')?->publicKey())->toBe($this->pair->publicKey());
+});
+
+it('maps dashes in the env name to underscores in the variable names', function (): void {
+    $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_WEB_1' => $this->pair->secretKey()]));
+
+    expect($resolver->resolve('web-1')?->publicKey())->toBe($this->pair->publicKey());
+});
+
+it('uses the generic key before the file when it matches the public key', function (): void {
+    file_put_contents($this->dir.'/local.public.key', $this->pair->publicKey()."\n");
+    file_put_contents($this->dir.'/local.decrypt.key', KeyPair::generate()->secretKey());
+    $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY' => $this->pair->secretKey()]));
+
+    expect($resolver->resolve('local')?->publicKey())->toBe($this->pair->publicKey());
+});
+
+it('ignores a generic key of another environment and falls through to the file', function (): void {
+    $local = KeyPair::generate();
+    file_put_contents($this->dir.'/local.public.key', $local->publicKey()."\n");
+    file_put_contents($this->dir.'/local.decrypt.key', $local->secretKey()."\n");
+    $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY' => $this->pair->secretKey()]));
+
+    expect($resolver->resolve('local')?->publicKey())->toBe($local->publicKey());
+});
+
+it('returns null when the generic key does not match and nothing else exists', function (): void {
+    file_put_contents($this->dir.'/local.public.key', KeyPair::generate()->publicKey()."\n");
+    $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY' => $this->pair->secretKey()]));
+
+    expect($resolver->resolve('local'))->toBeNull();
+});
+
+it('throws on a mismatching explicit per-env key or command and on a mismatching file', function (string $how): void {
+    file_put_contents($this->dir.'/local.public.key', KeyPair::generate()->publicKey()."\n");
+    $env = match ($how) {
+        'key' => ['VAULT_DECRYPTION_KEY_LOCAL' => $this->pair->secretKey()],
+        'command' => ['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => 'printf %s '.escapeshellarg($this->pair->secretKey())],
+        default => [],
+    };
+
+    if ($how === 'file') {
+        file_put_contents($this->dir.'/local.decrypt.key', $this->pair->secretKey());
+    }
+
+    (new KeyResolver($this->dir, ($this->reader)($env)))->resolve('local');
+})->throws(VaultException::class, 'does not match')->with(['key', 'command', 'file']);
+
+it('names the accepted variables when the key is missing', function (): void {
+    expect(VaultException::missingKey('web-1', ['A'])->getMessage())
+        ->toContain('VAULT_DECRYPTION_KEY_WEB_1')
+        ->toContain('VAULT_DECRYPTION_KEY_COMMAND_WEB_1')
+        ->toContain('or VAULT_DECRYPTION_KEY,')
+        ->toContain('vault/web-1.decrypt.key');
+});
+
+it('rejects invalid environment names', function (): void {
+    (new KeyResolver($this->dir, ($this->reader)([])))->resolve('../x');
+})->throws(VaultException::class, 'invalid environment name');
+
 it('runs the command in the repo root and trims output', function (): void {
     file_put_contents($this->root.'/key.txt', $this->pair->secretKey()."\n");
-    $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND' => 'cat key.txt']));
+    $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => 'cat key.txt']));
 
     expect($resolver->resolve('local')?->publicKey())->toBe($this->pair->publicKey());
 });
 
 it('fails with the exit code but not the output when the command fails', function (): void {
     $resolver = new KeyResolver($this->dir, ($this->reader)([
-        'VAULT_DECRYPTION_KEY_COMMAND' => 'echo TOPSECRET; exit 3',
+        'VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => 'echo TOPSECRET; exit 3',
     ]));
 
     try {
@@ -57,7 +124,7 @@ it('fails with the exit code but not the output when the command fails', functio
 });
 
 it('fails on empty command output', function (): void {
-    (new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND' => 'true'])))->resolve('local');
+    (new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => 'true'])))->resolve('local');
 })->throws(VaultException::class, 'empty output');
 
 it('reads the key file', function (): void {
@@ -70,20 +137,13 @@ it('reads the key file', function (): void {
 it('memoizes the command per env', function (): void {
     $counter = $this->root.'/count';
     $cmd = sprintf('echo x >> %s; printf %%s %s', escapeshellarg($counter), escapeshellarg($this->pair->secretKey()));
-    $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND' => $cmd]));
+    $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => $cmd]));
     $resolver->resolve('local');
     $resolver->resolve('local');
 
     expect(file($counter))->toHaveCount(1);
     unlink($counter);
 });
-
-it('throws when the key does not match the public key file', function (): void {
-    file_put_contents($this->dir.'/production.public.key', KeyPair::generate()->publicKey()."\n");
-    $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY' => $this->pair->secretKey()]));
-
-    $resolver->resolve('production');
-})->throws(VaultException::class, 'does not match');
 
 it('accepts a key that matches the public key file', function (): void {
     file_put_contents($this->dir.'/production.public.key', $this->pair->publicKey()."\n");

@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace App\Console\Commands\Vault;
 
-use Dotenv\Exception\InvalidFileException;
-use Dotenv\Parser\Parser;
+use Support\Vault\AtomicFile;
 use Support\Vault\KeyPair;
+use Support\Vault\KeyResolver;
 use Support\Vault\Vault;
 use Support\Vault\VaultException;
 use Symfony\Component\Process\ExecutableFinder;
@@ -15,7 +15,7 @@ use Symfony\Component\Process\Process;
 class KeysCommand extends VaultCommand
 {
     #[\Override]
-    protected $signature = 'vault:keys {env : Environment name} {--rotate : Re-encrypt every layer of the env with a new key pair} {--force : Overwrite an existing key pair without rotating (existing ciphertexts become unreadable)} {--wrap-age=* : age recipient(s); the private key is stored only as {env}.decrypt.key.age}';
+    protected $signature = 'vault:keys {env : Environment name} {--rotate : Re-encrypt every layer of the env with a new key pair} {--force : Overwrite an existing key pair without rotating (existing ciphertexts become unreadable)} {--wrap-age=* : age recipient(s); the private key is stored only as {env}.decrypt.key.age (and printed once)} {--show : Print the private key (always printed with --wrap-age)}';
 
     #[\Override]
     protected $description = 'Generate (or rotate) the key pair of a config vault environment';
@@ -78,62 +78,70 @@ class KeysCommand extends VaultCommand
         }
 
         $pair = KeyPair::generate();
-        $updates = $rotate ? $this->reencrypt($vault, $env, $pair) : [];
-        $wrapped = $age !== null ? $this->wrapWithAge($age, $recipients, $pair) : null;
-
-        foreach ($updates as $path => $values) {
-            foreach ($values as $name => $value) {
-                $this->editor()->set($path, $name, $value);
-            }
-        }
-
-        $this->writeFile($publicPath, $pair->publicKey()."\n", 0644);
-
         $decryptPath = $vault->directory().'/'.$env.'.decrypt.key';
+        $agePath = $decryptPath.'.age';
 
-        if ($wrapped !== null) {
-            $this->writeFile($vault->directory().'/'.$env.'.decrypt.key.age', $wrapped, 0644);
+        // Everything is computed and staged first; the files are renamed into place only when all of it worked.
+        $layers = $rotate ? $this->reencrypt($vault, $env, $pair) : [];
+        $wrapped = $age !== null ? $this->wrapWithAge($age, $recipients, $pair) : null;
+        $files = [
+            $wrapped !== null ? [$agePath, $wrapped, 0644] : [$decryptPath, $pair->secretKey()."\n", 0600],
+            ...array_map(static fn (string $path, string $content): array => [$path, $content, null], array_keys($layers), $layers),
+            [$publicPath, $pair->publicKey()."\n", 0644],
+        ];
 
-            if ($rotate && is_file($decryptPath)) {
-                unlink($decryptPath);
-                $this->components->warn(basename($decryptPath).' belonged to the old key pair and was removed.');
-            }
-        } else {
-            $this->writeFile($decryptPath, $pair->secretKey()."\n", 0600);
+        $this->writeAll($files);
+
+        if ($wrapped !== null && $exists && is_file($decryptPath)) {
+            unlink($decryptPath);
+            $this->components->warn(basename($decryptPath).' belonged to the old key pair and was removed.');
         }
 
         $this->components->info(sprintf('%s key pair for "%s" written to %s.', $rotate ? 'New' : 'Generated', $env, $vault->directory()));
-        $this->printInstructions($env, $pair, $wrapped !== null, $rotate, count($updates));
+        $this->printInstructions($env, $pair, $wrapped !== null, (bool) $this->option('show'), $rotate, count($layers));
 
         return self::SUCCESS;
     }
 
     /**
+     * Stages all files as temporary files, then renames them in the given order
+     * (private key, layers, public key). A failure while staging leaves everything untouched.
+     *
+     * @param  list<array{0: string, 1: string, 2: int|null}>  $files  path, content, mode
+     */
+    private function writeAll(array $files): void
+    {
+        $staged = [];
+
+        try {
+            foreach ($files as [$path, $content, $mode]) {
+                $staged[$path] = AtomicFile::stage($path, $content, $mode);
+            }
+
+            foreach ($staged as $path => $tmp) {
+                AtomicFile::commit($tmp, $path);
+                unset($staged[$path]);
+            }
+        } finally {
+            array_map(AtomicFile::discard(...), $staged);
+        }
+    }
+
+    /**
      * Decrypts every encrypted value of the env layers and seals it with the new key. Nothing is written here.
      *
-     * @return array<string, array<string, string>> path => name => new ciphertext
+     * @return array<string, string> layer path => new file content
      */
     private function reencrypt(Vault $vault, string $env, KeyPair $new): array
     {
-        $default = $vault->directory().'/default.env';
-
-        if (is_file($default) && array_filter($this->parse($default), static fn (string $raw): bool => Vault::isEncrypted($raw)) !== []) {
-            throw VaultException::invalidFile('default.env', 'it belongs to all environments and must contain plain values only; move encrypted values to {env}.env');
+        if (is_file($vault->defaultPath())) {
+            $vault->readLayer($vault->defaultPath()); // rejects encrypted values
         }
-
-        $files = array_values(array_unique([
-            $vault->layerPath($env, null),
-            ...(glob($vault->directory().'/'.$env.'.*.env') ?: []),
-        ]));
 
         $encrypted = [];
 
-        foreach ($files as $path) {
-            if (! is_file($path)) {
-                continue;
-            }
-
-            $names = array_filter($this->parse($path), static fn (string $raw): bool => Vault::isEncrypted($raw));
+        foreach ($vault->environmentLayerPaths($env) as $path) {
+            $names = array_filter($vault->readLayer($path), static fn ($entry): bool => $entry->encrypted);
 
             if ($names !== []) {
                 $encrypted[$path] = $names;
@@ -152,41 +160,20 @@ class KeysCommand extends VaultCommand
             throw VaultException::missingKey($env, array_map(strval(...), $names));
         }
 
-        $updates = [];
+        $editor = $this->editor();
+        $contents = [];
 
-        foreach ($encrypted as $path => $values) {
-            foreach ($values as $name => $raw) {
-                try {
-                    $plain = $old->open($raw);
-                } catch (VaultException) {
-                    throw VaultException::cannotDecrypt((string) $name, $env);
-                }
+        foreach ($encrypted as $path => $entries) {
+            $values = [];
 
-                $updates[$path][(string) $name] = KeyPair::seal($plain, $new->publicKey());
+            foreach ($entries as $name => $entry) {
+                $values[(string) $name] = KeyPair::seal($old->openEntry($entry, $env), $new->publicKey());
             }
+
+            $contents[$path] = $editor->render($path, $values);
         }
 
-        return $updates;
-    }
-
-    /**
-     * @return array<string, string> name => raw value
-     */
-    private function parse(string $path): array
-    {
-        try {
-            $entries = (new Parser)->parse((string) file_get_contents($path));
-        } catch (InvalidFileException $e) {
-            throw VaultException::invalidFile(basename($path), $e->getMessage());
-        }
-
-        $values = [];
-
-        foreach ($entries as $entry) {
-            $values[$entry->getName()] = $entry->getValue()->map(static fn ($value): string => $value->getChars())->getOrElse('');
-        }
-
-        return $values;
+        return $contents;
     }
 
     /**
@@ -212,31 +199,22 @@ class KeysCommand extends VaultCommand
         return $process->getOutput();
     }
 
-    private function writeFile(string $path, string $content, int $mode): void
-    {
-        $dir = dirname($path);
-
-        if (! is_dir($dir) && ! mkdir($dir, 0775, true) && ! is_dir($dir)) {
-            throw VaultException::invalidFile(basename($path), 'cannot create directory');
-        }
-
-        if (! touch($path) || ! chmod($path, $mode) || file_put_contents($path, $content) === false) {
-            throw VaultException::invalidFile(basename($path), 'cannot write file');
-        }
-    }
-
-    private function printInstructions(string $env, KeyPair $pair, bool $wrapped, bool $rotated, int $files): void
+    private function printInstructions(string $env, KeyPair $pair, bool $wrapped, bool $show, bool $rotated, int $files): void
     {
         $this->newLine();
-        $this->line('Private key (shown ONCE, not stored in plain text'.($wrapped ? '' : ' except '.$env.'.decrypt.key').'):');
-        $this->line('  '.$pair->secretKey());
-        $this->newLine();
+
+        if ($wrapped || $show) {
+            $this->line('Private key (printed only now'.($wrapped ? ', the repository keeps it only encrypted in '.$env.'.decrypt.key.age' : ', also stored in vault/'.$env.'.decrypt.key').'):');
+            $this->line('  '.$pair->secretKey());
+            $this->newLine();
+        }
 
         if ($wrapped) {
             $this->components->warn(sprintf('The private key is stored only encrypted in %s.decrypt.key.age. Put the key above into Forge/Cloud as VAULT_DECRYPTION_KEY now, then discard it.', $env));
-            $this->line(sprintf('Local use: VAULT_DECRYPTION_KEY_COMMAND="age -d -i <identity> vault/%s.decrypt.key.age"', $env));
+            $this->line(sprintf('Local use: VAULT_DECRYPTION_KEY_COMMAND_%s="age -d -i <identity> vault/%s.decrypt.key.age"', KeyResolver::variableSuffix($env), $env));
         } else {
-            $this->line(sprintf('Servers: set VAULT_DECRYPTION_KEY to the key above (Forge Environment / Cloud Secret). vault/%s.decrypt.key is gitignored, never commit it.', $env));
+            $this->line(sprintf('Private key: vault/%s.decrypt.key (mode 0600, gitignored, never commit it). It is not printed; use --show or `cat vault/%s.decrypt.key`.', $env, $env));
+            $this->line('Servers: set VAULT_DECRYPTION_KEY to its content (Forge Environment / Cloud Secret).');
         }
 
         if ($rotated) {

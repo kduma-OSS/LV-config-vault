@@ -15,15 +15,14 @@ use Symfony\Component\Console\Output\ConsoleOutput;
 
 /**
  * Loads vault entries into the environment repository. Real env and .env always win.
+ * Without a KeyResolver only plain entries are loaded (encrypted ones are skipped silently).
  */
 final readonly class VaultBootstrapper
 {
     public function __construct(
         private string $directory,
         private RepositoryInterface $repository,
-        private KeyResolver $keys,
-        private bool $skipEncrypted = false,
-        private bool $tolerateMissingKey = false,
+        private ?KeyResolver $keys = null,
     ) {}
 
     public static function boot(Application $app): void
@@ -32,35 +31,34 @@ final readonly class VaultBootstrapper
             return;
         }
 
-        $directory = $app->basePath('vault');
+        $vault = Vault::forApplication($app);
 
-        if (! is_dir($directory)) {
+        if (! is_dir($vault->directory())) {
             return;
         }
 
         $console = $app->runningInConsole();
-        $env = null;
+        $input = $console ? new ArgvInput : null;
+        $env = $input?->hasParameterOption('--env') ? $input->getParameterOption('--env') : null;
 
-        if ($console && ($input = new ArgvInput)->hasParameterOption('--env')) {
-            $env = $input->getParameterOption('--env');
-        }
+        // No guessing: Laravel would fall back to "production" here, the vault needs an explicit environment.
+        $env = is_string($env) && $env !== '' ? $env : self::string('APP_ENV');
 
-        $env = is_string($env) && $env !== '' ? $env : (self::string('APP_ENV') ?? 'production');
-
-        if ($env === 'testing' && ! self::truthy('VAULT_FORCE')) {
+        if ($env === null || ($env === 'testing' && ! self::truthy('VAULT_FORCE'))) {
             return;
         }
 
-        $command = $_SERVER['argv'][1] ?? null;
+        // vault:* commands manage the vault and must work without a key (and must not ask for it at boot).
+        $command = $input?->getFirstArgument();
+        $plainOnly = self::truthy('VAULT_SKIP_ENCRYPTED') || (is_string($command) && str_starts_with($command, 'vault:'));
+        $keys = $plainOnly ? null : new KeyResolver($vault->directory());
+
+        if ($keys !== null) {
+            $app->instance(KeyResolver::class, $keys);
+        }
 
         try {
-            (new self(
-                $directory,
-                Env::getRepository(),
-                new KeyResolver($directory),
-                self::truthy('VAULT_SKIP_ENCRYPTED'),
-                $console && is_string($command) && str_starts_with($command, 'vault:'),
-            ))->load($env, self::string('VAULT_VARIANT'));
+            (new self($vault->directory(), Env::getRepository(), $keys))->load($env, self::string('VAULT_VARIANT'));
         } catch (VaultException $e) {
             self::writeErrorAndDie($e);
         }
@@ -93,15 +91,14 @@ final readonly class VaultBootstrapper
         );
 
         $encrypted = array_filter($entries, static fn (VaultEntry $entry): bool => $entry->encrypted);
+        $key = null;
 
-        if ($encrypted !== []) {
-            $key = $this->skipEncrypted ? null : $this->keys->resolve($env);
+        if ($encrypted !== [] && $this->keys !== null) {
+            $key = $this->keys->resolve($env);
 
-            if ($key === null && ! $this->skipEncrypted && ! $this->tolerateMissingKey) {
+            if ($key === null) {
                 throw VaultException::missingKey($env, array_keys($encrypted));
             }
-        } else {
-            $key = null;
         }
 
         $toLoad = [];
@@ -109,21 +106,9 @@ final readonly class VaultBootstrapper
         foreach ($entries as $name => $entry) {
             if (! $entry->encrypted) {
                 $toLoad[] = $entry->entry;
-
-                continue;
+            } elseif ($key !== null) {
+                $toLoad[] = new Entry((string) $name, Value::blank()->append($key->openEntry($entry, $env), false));
             }
-
-            if ($key === null) {
-                continue;
-            }
-
-            try {
-                $plain = $key->open($entry->rawValue);
-            } catch (VaultException) {
-                throw VaultException::cannotDecrypt((string) $name, $env);
-            }
-
-            $toLoad[] = new Entry((string) $name, Value::blank()->append($plain, false));
         }
 
         (new Loader)->load($this->repository, $toLoad);

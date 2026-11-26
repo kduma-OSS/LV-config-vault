@@ -7,6 +7,7 @@ use Dotenv\Parser\Parser;
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
 use Support\Vault\KeyPair;
+use Support\Vault\Vault;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
 
@@ -48,10 +49,56 @@ it('asks before overwriting the output file', function (): void {
     expect(file_get_contents($this->out))->toBe('old');
 });
 
-it('refuses to write inside public/', function (): void {
-    $this->artisan('vault:export', ['env' => 'staging', '--output' => public_path('leak.env')])->assertFailed();
+it('refuses to write inside public/ or storage/app/public', function (string $path): void {
+    $this->artisan('vault:export', ['env' => 'staging', '--output' => $path])
+        ->expectsOutputToContain('Refusing to write')
+        ->assertFailed();
 
-    expect(is_file(public_path('leak.env')))->toBeFalse();
+    expect(is_file($path))->toBeFalse();
+})->with([
+    'public' => fn () => public_path('leak.env'),
+    'storage public' => fn () => storage_path('app/public/leak.env'),
+    'nested storage public' => fn () => storage_path('app/public/sub/leak.env'),
+]);
+
+it('overwrites an existing output file and tightens its mode to 0600', function (): void {
+    file_put_contents($this->out, 'old');
+    chmod($this->out, 0644);
+
+    $this->artisan('vault:export', ['env' => 'staging', '--output' => $this->out])
+        ->expectsConfirmation($this->out.' exists. Overwrite?', 'yes')
+        ->assertSuccessful();
+
+    clearstatcache();
+    expect(fileperms($this->out) & 0777)->toBe(0600)->and(file_get_contents($this->out))->toContain('APP_NAME=Staging');
+});
+
+it('round trips a value that mixes literal and active ${X} references', function (): void {
+    // the literal \${X} and the active ${X} sit in one value
+    file_put_contents(vaultTestDir().'/staging.env', "X=real\nMIX=\"lit \\\${X} act \${X} \\\\ \\\"q\\\"\"\n");
+    $entries = (new Vault(vaultTestDir()))->entries('staging', null);
+    expect($entries['MIX']->rawValue)->toBe('lit ${X} act ${X} \\ "q"');
+
+    $this->artisan('vault:export', ['env' => 'staging', '--output' => $this->out])->assertSuccessful();
+
+    $repository = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
+    (new Loader)->load($repository, (new Parser)->parse(file_get_contents($this->out)));
+    $original = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
+    (new Loader)->load($original, (new Parser)->parse(file_get_contents(vaultTestDir().'/staging.env')));
+
+    expect($repository->get('MIX'))->toBe('lit ${X} act real \\ "q"')
+        ->and($repository->get('MIX'))->toBe($original->get('MIX'));
+});
+
+it('keeps multibyte text before an active reference intact', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "X=real\nMB=\"zażółć \${X} \\\${X}\"\n");
+
+    $this->artisan('vault:export', ['env' => 'staging', '--output' => $this->out])->assertSuccessful();
+
+    $repository = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
+    (new Loader)->load($repository, (new Parser)->parse(file_get_contents($this->out)));
+
+    expect($repository->get('MB'))->toBe('zażółć real ${X}');
 });
 
 it('fails clearly without a key when values are encrypted', function (): void {

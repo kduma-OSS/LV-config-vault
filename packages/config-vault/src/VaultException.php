@@ -16,10 +16,12 @@ final class VaultException extends \RuntimeException
     {
         return new self(sprintf(
             'Vault: no decryption key for environment "%s", but these entries are encrypted: %s. '
-            .'Set VAULT_DECRYPTION_KEY, VAULT_DECRYPTION_KEY_COMMAND or create vault/%s.decrypt.key '
-            .'(or set VAULT_SKIP_ENCRYPTED=1 to load plain entries only).',
+            .'Set VAULT_DECRYPTION_KEY_%s, VAULT_DECRYPTION_KEY_COMMAND_%s or VAULT_DECRYPTION_KEY, '
+            .'or create vault/%s.decrypt.key (or set VAULT_SKIP_ENCRYPTED=1 to load plain entries only).',
             $env,
             implode(', ', $keys),
+            KeyResolver::variableSuffix($env),
+            KeyResolver::variableSuffix($env),
             $env,
         ));
     }
@@ -62,10 +64,11 @@ final class VaultException extends \RuntimeException
         return new self(sprintf('Vault: invalid %s name "%s".', $kind, $name));
     }
 
-    public static function keyCommandFailed(string $env, ?int $exitCode = null, ?string $reason = null): self
+    public static function keyCommandFailed(string $env, string $source, ?int $exitCode = null, ?string $reason = null): self
     {
         return new self(sprintf(
-            'Vault: VAULT_DECRYPTION_KEY_COMMAND for environment "%s" failed%s%s.',
+            'Vault: %s for environment "%s" failed%s%s.',
+            $source,
             $env,
             $exitCode !== null ? sprintf(' (exit code %d)', $exitCode) : '',
             $reason !== null ? ': '.$reason : '',

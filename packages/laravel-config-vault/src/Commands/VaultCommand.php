@@ -24,22 +24,22 @@ abstract class VaultCommand extends Command
             $this->components->error($e->getMessage());
 
             return self::FAILURE;
-        }
-    }
+        } catch (\Throwable $e) {
+            // I/O failures (ErrorException etc.): class and location only, the message could carry anything
+            $this->components->error(sprintf('Vault: unexpected error (%s at %s:%d), nothing else is known.', $e::class, basename($e->getFile()), $e->getLine()));
 
-    protected function vaultDirectory(): string
-    {
-        return rtrim((string) config('vault.path'), '/');
+            return self::FAILURE;
+        }
     }
 
     protected function vault(): Vault
     {
-        return new Vault($this->vaultDirectory());
+        return $this->laravel->make(Vault::class);
     }
 
     protected function resolver(): KeyResolver
     {
-        return new KeyResolver($this->vaultDirectory());
+        return $this->laravel->make(KeyResolver::class);
     }
 
     protected function editor(): VaultFileEditor
@@ -92,14 +92,6 @@ abstract class VaultCommand extends Command
             return $entry->rawValue;
         }
 
-        if ($key === null) {
-            throw VaultException::missingKey($env, [$entry->name]);
-        }
-
-        try {
-            return $key->open($entry->rawValue);
-        } catch (VaultException) {
-            throw VaultException::cannotDecrypt($entry->name, $env);
-        }
+        return $key !== null ? $key->openEntry($entry, $env) : throw VaultException::missingKey($env, [$entry->name]);
     }
 }

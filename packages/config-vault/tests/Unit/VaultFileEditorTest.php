@@ -104,3 +104,51 @@ it('creates missing files and keeps permissions', function (): void {
 it('rejects invalid key names', function (): void {
     (new VaultFileEditor)->set($this->file, 'BAD KEY', '1');
 })->throws(VaultException::class);
+
+it('refuses to remove a key that would break a multi-line quoted value', function (): void {
+    $original = "A=\"line1\nB=x\nline3\"\nC=1\n";
+    file_put_contents($this->file, $original);
+    $editor = new VaultFileEditor;
+
+    expect(fn () => $editor->remove($this->file, 'B'))->toThrow(VaultException::class, 'would change other entries')
+        ->and(file_get_contents($this->file))->toBe($original);
+});
+
+it('refuses to set a key that sits inside a multi-line quoted value', function (): void {
+    $original = "A=\"line1\nB=x\nline3\"\n";
+    file_put_contents($this->file, $original);
+
+    expect(fn () => (new VaultFileEditor)->set($this->file, 'B', 'y'))->toThrow(VaultException::class)
+        ->and(file_get_contents($this->file))->toBe($original);
+});
+
+it('quotes interpolations only where they are real references', function (): void {
+    $editor = new VaultFileEditor;
+
+    expect($editor->format('a${X}b', [1]))->toBe('"a${X}b"')
+        ->and($editor->format('${X}', []))->toBe('"\\${X}"')
+        ->and($editor->format('ż${X}', [1]))->toBe('"ż${X}"');
+});
+
+it('writes through a temporary file and keeps no stray files', function (): void {
+    (new VaultFileEditor)->set($this->file, 'A', '1');
+
+    expect(glob($this->dir.'/.vault-*'))->toBe([])
+        ->and(is_file($this->dir.'/.lock'))->toBeTrue();
+});
+
+it('waits for the exclusive lock held by another process', function (): void {
+    $code = '$h = fopen('.var_export($this->dir.'/.lock', true).', "c"); flock($h, LOCK_EX); echo "ready\n"; usleep(800000);';
+    $child = proc_open([PHP_BINARY, '-r', $code], [1 => ['pipe', 'w']], $pipes);
+    fgets($pipes[1]);
+
+    $started = microtime(true);
+    (new VaultFileEditor)->set($this->file, 'A', '1');
+    $elapsed = microtime(true) - $started;
+
+    fclose($pipes[1]);
+    proc_close($child);
+
+    expect($elapsed)->toBeGreaterThan(0.4)
+        ->and(file_get_contents($this->file))->toBe("A=1\n");
+});

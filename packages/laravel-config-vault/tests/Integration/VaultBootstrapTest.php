@@ -6,10 +6,17 @@ use App\Application;
 use Illuminate\Foundation\Bootstrap\LoadEnvironmentVariables;
 use Illuminate\Support\Env;
 use Support\Vault\KeyPair;
+use Support\Vault\KeyResolver;
+use Symfony\Component\Process\Process;
 
-const VAULT_TEST_VARS = ['APP_ENV', 'VAULT_FORCE', 'VAULT_TEST_PLAIN', 'VAULT_TEST_SECRET', 'VAULT_DECRYPTION_KEY', 'VAULT_VARIANT'];
+const VAULT_TEST_VARS = [
+    'APP_ENV', 'VAULT_FORCE', 'VAULT_TEST_PLAIN', 'VAULT_TEST_SECRET', 'VAULT_VARIANT', 'VAULT_SKIP_ENCRYPTED',
+    'VAULT_DECRYPTION_KEY', 'VAULT_DECRYPTION_KEY_VAULTTEST', 'VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST',
+];
 
 beforeEach(function (): void {
+    $this->argv = $_SERVER['argv'] ?? null;
+    $_SERVER['argv'] = ['artisan', 'about'];
     $this->base = sys_get_temp_dir().'/vault-app-'.bin2hex(random_bytes(4));
     mkdir($this->base.'/vault', 0777, true);
     mkdir($this->base.'/bootstrap/cache', 0777, true);
@@ -30,7 +37,7 @@ beforeEach(function (): void {
         putenv($name.'='.$value);
     };
 
-    $pair = KeyPair::generate();
+    $this->pair = $pair = KeyPair::generate();
     file_put_contents($this->base.'/vault/vaulttest.env', 'VAULT_TEST_PLAIN=hello'."\n".'VAULT_TEST_SECRET='.KeyPair::seal('s3cret', $pair->publicKey())."\n");
 
     foreach (VAULT_TEST_VARS as $name) {
@@ -39,12 +46,26 @@ beforeEach(function (): void {
     ($this->setEnv)('APP_ENV', 'vaulttest');
     ($this->setEnv)('VAULT_DECRYPTION_KEY', $pair->secretKey());
 
-    $this->bootstrap = function (): void {
-        (new Application($this->base))->bootstrapWith([LoadEnvironmentVariables::class]);
+    $this->bootstrap = function (): Application {
+        $app = new Application($this->base);
+        $app->bootstrapWith([LoadEnvironmentVariables::class]);
+
+        return $app;
     };
+
+    // a key command that counts its runs
+    $this->counter = $this->base.'/runs';
+    $this->countingCommand = sprintf('echo x >> %s; printf %%s %s', escapeshellarg($this->counter), escapeshellarg($pair->secretKey()));
+    $this->runs = fn (): int => is_file($this->counter) ? count(file($this->counter)) : 0;
 });
 
 afterEach(function (): void {
+    if ($this->argv === null) {
+        unset($_SERVER['argv']);
+    } else {
+        $_SERVER['argv'] = $this->argv;
+    }
+
     foreach (VAULT_TEST_VARS as $name) {
         Env::getRepository()->clear($name);
         [$env, $server, $getenv] = $this->saved[$name];
@@ -96,4 +117,127 @@ it('does nothing without a vault directory', function (): void {
     ($this->bootstrap)();
 
     expect(Env::get('VAULT_TEST_PLAIN'))->toBeNull();
+});
+
+it('uses --env when APP_ENV is not set', function (): void {
+    ($this->setEnv)('APP_ENV', null);
+    $_SERVER['argv'] = ['artisan', '--env=vaulttest', 'about'];
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello')
+        ->and(Env::get('VAULT_TEST_SECRET'))->toBe('s3cret');
+});
+
+it('lets --env win over APP_ENV', function (): void {
+    ($this->setEnv)('APP_ENV', 'other');
+    $_SERVER['argv'] = ['artisan', 'about', '--env=vaulttest'];
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello');
+});
+
+it('does not guess production without APP_ENV or --env', function (): void {
+    ($this->setEnv)('APP_ENV', null);
+    copy($this->base.'/vault/vaulttest.env', $this->base.'/vault/production.env');
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBeNull();
+});
+
+it('boots vault:* commands with plain entries only and never resolves a key', function (array $argv): void {
+    ($this->setEnv)('VAULT_DECRYPTION_KEY', null);
+    ($this->setEnv)('VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST', $this->countingCommand);
+    $_SERVER['argv'] = $argv;
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello')
+        ->and(Env::get('VAULT_TEST_SECRET'))->toBeNull()
+        ->and(($this->runs)())->toBe(0);
+})->with([
+    'plain order' => [['artisan', 'vault:list', 'vaulttest']],
+    '--env before the command' => [['artisan', '--env=vaulttest', 'vault:list', 'vaulttest', '--reveal']],
+    '--env after the command' => [['artisan', 'vault:set', 'vaulttest', 'X', '--env=vaulttest']],
+]);
+
+it('does not load encrypted values for vault:* commands even when the key is available', function (): void {
+    $_SERVER['argv'] = ['artisan', 'vault:export', 'vaulttest'];
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_SECRET'))->toBeNull();
+});
+
+it('resolves the key once per process and shares the resolver through the container', function (): void {
+    ($this->setEnv)('VAULT_DECRYPTION_KEY', null);
+    ($this->setEnv)('VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST', $this->countingCommand);
+
+    $app = ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_SECRET'))->toBe('s3cret')
+        ->and(($this->runs)())->toBe(1);
+
+    $app->make(KeyResolver::class)->resolve('vaulttest');
+    $app->make(KeyResolver::class)->resolve('vaulttest');
+
+    expect(($this->runs)())->toBe(1);
+});
+
+it('prefers the per-environment key over a generic key of another environment', function (): void {
+    ($this->setEnv)('VAULT_DECRYPTION_KEY', KeyPair::generate()->secretKey());
+    ($this->setEnv)('VAULT_DECRYPTION_KEY_VAULTTEST', $this->pair->secretKey());
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_SECRET'))->toBe('s3cret');
+});
+
+it('loads only plain entries with VAULT_SKIP_ENCRYPTED', function (): void {
+    ($this->setEnv)('VAULT_DECRYPTION_KEY', null);
+    ($this->setEnv)('VAULT_SKIP_ENCRYPTED', '1');
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello')
+        ->and(Env::get('VAULT_TEST_SECRET'))->toBeNull();
+});
+
+/** Runs the application bootstrap in a separate PHP process, as the vault dies with exit() on errors. */
+function vaultBootstrapInSubprocess(string $base, array $env): Process
+{
+    $script = $base.'/boot.php';
+    file_put_contents($script, '<?php require '.var_export(base_path('vendor/autoload.php'), true).';'
+        .' $app = new App\Application($argv[1]);'
+        .' $app->bootstrapWith([Illuminate\Foundation\Bootstrap\LoadEnvironmentVariables::class]);'
+        .' echo "booted";');
+
+    $process = new Process([PHP_BINARY, $script, $base], null, $env + [
+        'VAULT_DECRYPTION_KEY' => false,
+        'VAULT_DECRYPTION_KEY_VAULTTEST' => false,
+        'VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST' => false,
+        'VAULT_SKIP_ENCRYPTED' => false,
+        'VAULT_FORCE' => false,
+    ]);
+    $process->run();
+
+    return $process;
+}
+
+it('prints the error and exits with 1 when the vault cannot be loaded', function (): void {
+    $process = vaultBootstrapInSubprocess($this->base, ['APP_ENV' => 'vaulttest']);
+
+    expect($process->getExitCode())->toBe(1)
+        ->and($process->getOutput())->not->toContain('booted')
+        ->and($process->getErrorOutput())->toContain('The config vault cannot be loaded!')
+        ->and($process->getErrorOutput())->toContain('VAULT_DECRYPTION_KEY_VAULTTEST')
+        ->and($process->getErrorOutput())->not->toContain('s3cret');
+});
+
+it('boots in a subprocess when the key is available', function (): void {
+    $process = vaultBootstrapInSubprocess($this->base, ['APP_ENV' => 'vaulttest', 'VAULT_DECRYPTION_KEY_VAULTTEST' => $this->pair->secretKey()]);
+
+    expect($process->getExitCode())->toBe(0)->and($process->getOutput())->toBe('booted');
 });

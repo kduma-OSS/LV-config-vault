@@ -23,7 +23,7 @@ final readonly class KeyPair
         );
     }
 
-    public static function fromSecretKey(string $base64Secret): self
+    public static function fromSecretKey(#[\SensitiveParameter] string $base64Secret): self
     {
         $secret = self::decodeKey($base64Secret, SODIUM_CRYPTO_BOX_SECRETKEYBYTES);
 
@@ -40,14 +40,14 @@ final readonly class KeyPair
         return base64_encode($this->rawSecret);
     }
 
-    public static function seal(string $plaintext, string $base64PublicKey): string
+    public static function seal(#[\SensitiveParameter] string $plaintext, string $base64PublicKey): string
     {
         $public = self::decodeKey($base64PublicKey, SODIUM_CRYPTO_BOX_PUBLICKEYBYTES);
 
         return self::PREFIX.base64_encode(sodium_crypto_box_seal($plaintext, $public));
     }
 
-    public function open(string $encrypted): string
+    public function open(#[\SensitiveParameter] string $encrypted): string
     {
         if (! str_starts_with($encrypted, self::PREFIX)) {
             throw VaultException::invalidEncryptedValue('missing or unsupported "vault:v1:" prefix');
@@ -71,7 +71,17 @@ final readonly class KeyPair
         return $plain;
     }
 
-    private static function decodeKey(string $base64, int $length): string
+    /** Decrypts a vault entry; the error names the entry, never the value. */
+    public function openEntry(VaultEntry $entry, string $env): string
+    {
+        try {
+            return $this->open($entry->rawValue);
+        } catch (VaultException) {
+            throw VaultException::cannotDecrypt($entry->name, $env);
+        }
+    }
+
+    private static function decodeKey(#[\SensitiveParameter] string $base64, int $length): string
     {
         $raw = base64_decode(trim($base64), true);
 

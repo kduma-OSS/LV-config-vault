@@ -12,7 +12,7 @@ class SetCommand extends VaultCommand
     use ReadsVariant;
 
     #[\Override]
-    protected $signature = 'vault:set {env : Environment name} {key : Variable name (A-Z, 0-9, _)} {value? : Value (prefer stdin or the prompt, an argument lands in shell history)} {--variant= : Server variant layer} {--plain : Store the value unencrypted}';
+    protected $signature = 'vault:set {env : Environment name} {key : Variable name (A-Z, 0-9, _)} {value? : Value (prefer stdin or the prompt, an argument lands in shell history)} {--variant= : Server variant layer} {--plain : Store the value unencrypted} {--allow-empty : Accept an empty value}';
 
     #[\Override]
     protected $description = 'Set a value in the config vault (encrypted with the public key unless --plain)';
@@ -35,6 +35,12 @@ class SetCommand extends VaultCommand
 
         $value = $this->readValue($name, $plain);
 
+        if ($value === '' && ! $this->option('allow-empty')) {
+            $this->components->error('Empty value rejected (nothing was read from the argument, stdin or the prompt). Pass --allow-empty to store an empty value.');
+
+            return self::FAILURE;
+        }
+
         $stored = $plain ? $value : $vault->encrypt($env, $value);
         $this->editor()->set($path, $name, $stored);
 
@@ -56,8 +62,10 @@ class SetCommand extends VaultCommand
             return $argument;
         }
 
-        if ($this->stdinIsPiped()) {
-            $input = (string) stream_get_contents(STDIN);
+        $stdin = $this->stdin();
+
+        if ($stdin !== null) {
+            $input = (string) stream_get_contents($stdin);
 
             return preg_replace('/\r?\n\z/', '', $input, 1) ?? $input;
         }
@@ -67,9 +75,14 @@ class SetCommand extends VaultCommand
         return $plain ? text($label) : password($label);
     }
 
-    private function stdinIsPiped(): bool
+    /**
+     * The stream to read the value from, or null when stdin is a terminal (then the prompt is used).
+     *
+     * @return resource|null
+     */
+    protected function stdin()
     {
-        return ! $this->laravel->runningUnitTests() && defined('STDIN') && ! stream_isatty(STDIN);
+        return defined('STDIN') && ! stream_isatty(STDIN) ? STDIN : null;
     }
 
     private function reportOverlap(string $env, string $name, string $target): void
@@ -78,11 +91,11 @@ class SetCommand extends VaultCommand
         $editor = $this->editor();
         $base = $vault->layerPath($env, null);
         $variants = array_filter(
-            glob($this->vaultDirectory().'/'.$env.'.*.env') ?: [],
+            glob($vault->directory().'/'.$env.'.*.env') ?: [],
             static fn (string $file): bool => $file !== $base,
         );
 
-        $lower = [$this->vaultDirectory().'/default.env'];
+        $lower = [$vault->defaultPath()];
         $higher = [];
 
         if ($target === $base) {

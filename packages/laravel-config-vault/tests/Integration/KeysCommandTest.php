@@ -170,3 +170,111 @@ it('refuses rotation without --wrap-age when an age-wrapped key exists', functio
 
     expect(file_get_contents(vaultTestDir().'/staging.public.key'))->toBe($before);
 });
+
+/** Puts a fake "age" first in PATH; returns the bin directory. */
+function vaultFakeAge(string $dir, string $script): string
+{
+    $bin = $dir.'-bin';
+    mkdir($bin);
+    file_put_contents($bin.'/age', "#!/bin/sh\n".$script."\n");
+    chmod($bin.'/age', 0755);
+    putenv('PATH='.$bin.':'.getenv('PATH'));
+
+    return $bin;
+}
+
+function vaultRemoveFakeAge(string $bin): void
+{
+    putenv('PATH='.implode(':', array_filter(explode(':', (string) getenv('PATH')), static fn (string $p): bool => $p !== $bin)));
+    array_map(unlink(...), glob($bin.'/*') ?: []);
+    rmdir($bin);
+}
+
+it('does not print the private key unless asked', function (): void {
+    $this->artisan('vault:keys', ['env' => 'staging'])
+        ->doesntExpectOutputToContain('Private key (printed')
+        ->expectsOutputToContain('vault/staging.decrypt.key')
+        ->assertSuccessful();
+
+    expect(is_file(vaultTestDir().'/staging.decrypt.key'))->toBeTrue();
+});
+
+it('prints the private key with --show', function (): void {
+    $this->artisan('vault:keys', ['env' => 'staging', '--show' => true])
+        ->expectsOutputToContain('printed only now')
+        ->assertSuccessful();
+});
+
+it('prints the private key with --wrap-age because servers need it', function (): void {
+    $bin = vaultFakeAge(vaultTestDir(), 'cat > /dev/null; echo ARMORED');
+
+    try {
+        $this->artisan('vault:keys', ['env' => 'staging', '--wrap-age' => ['age1abc']])
+            ->expectsOutputToContain('printed only now')
+            ->expectsOutputToContain('VAULT_DECRYPTION_KEY_COMMAND_STAGING')
+            ->assertSuccessful();
+    } finally {
+        vaultRemoveFakeAge($bin);
+    }
+});
+
+it('removes a stale plain decrypt key with --force --wrap-age', function (): void {
+    vaultTestKeys('staging');
+    $bin = vaultFakeAge(vaultTestDir(), 'cat > /dev/null; echo ARMORED');
+
+    try {
+        $this->artisan('vault:keys', ['env' => 'staging', '--force' => true, '--wrap-age' => ['age1abc']])
+            ->expectsConfirmation('Overwriting the key pair makes every existing encrypted value of this environment unreadable. Continue?', 'yes')
+            ->assertSuccessful();
+    } finally {
+        vaultRemoveFakeAge($bin);
+    }
+
+    expect(is_file(vaultTestDir().'/staging.decrypt.key'))->toBeFalse()
+        ->and(file_get_contents(vaultTestDir().'/staging.decrypt.key.age'))->toBe("ARMORED\n");
+});
+
+it('leaves everything untouched when age fails during rotation', function (): void {
+    $old = vaultTestKeys('staging');
+    $dir = vaultTestDir();
+    file_put_contents($dir.'/staging.env', 'A='.KeyPair::seal('one', $old->publicKey())."\n");
+    $snapshot = fn (): array => array_map(file_get_contents(...), glob($dir.'/*'));
+    $before = $snapshot();
+    $bin = vaultFakeAge($dir, 'cat > /dev/null; echo "no luck" >&2; exit 1');
+
+    try {
+        $this->artisan('vault:keys', ['env' => 'staging', '--rotate' => true, '--wrap-age' => ['age1abc']])->assertFailed();
+    } finally {
+        vaultRemoveFakeAge($bin);
+    }
+
+    expect($snapshot())->toBe($before)->and(glob($dir.'/.vault-*'))->toBe([]);
+});
+
+it('stops cleanly and leaves layers and the public key alone when the first rename fails', function (): void {
+    $old = vaultTestKeys('staging');
+    $dir = vaultTestDir();
+    file_put_contents($dir.'/staging.env', 'A='.KeyPair::seal('one', $old->publicKey())."\n");
+    mkdir($dir.'/staging.decrypt.key.age'); // the private key cannot be renamed into place
+    $before = [file_get_contents($dir.'/staging.env'), file_get_contents($dir.'/staging.public.key'), file_get_contents($dir.'/staging.decrypt.key')];
+    $bin = vaultFakeAge($dir, 'cat > /dev/null; echo ARMORED');
+
+    try {
+        $this->artisan('vault:keys', ['env' => 'staging', '--rotate' => true, '--wrap-age' => ['age1abc']])
+            ->expectsOutputToContain('cannot write file')
+            ->assertFailed();
+    } finally {
+        vaultRemoveFakeAge($bin);
+    }
+
+    expect([file_get_contents($dir.'/staging.env'), file_get_contents($dir.'/staging.public.key'), file_get_contents($dir.'/staging.decrypt.key')])->toBe($before)
+        ->and(glob($dir.'/.vault-*'))->toBe([]);
+    rmdir($dir.'/staging.decrypt.key.age');
+});
+
+it('rejects encrypted values in default.env when reading layers', function (): void {
+    $pair = vaultTestKeys('staging');
+    file_put_contents(vaultTestDir().'/default.env', 'A='.KeyPair::seal('x', $pair->publicKey())."\n");
+
+    $this->artisan('vault:list', ['env' => 'staging'])->expectsOutputToContain('plain values only')->assertFailed();
+});
