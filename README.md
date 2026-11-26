@@ -88,6 +88,8 @@ What happens:
 Registry versions are immutable, so a published version cannot be redone: release the next one. `main` must accept pushes from `github-actions[bot]`
 (no required PR for it), otherwise the push of the release commit fails and nothing is tagged. Two release runs never overlap (`concurrency`).
 
+A real run (also locally with `--yes`) refuses to start with uncommitted tracked changes or when `HEAD` differs from `origin/main`, since the release commit would otherwise carry them; dry runs are always allowed.
+
 ### Registry credential
 
 `release.yml` publishes with GitHub Actions OIDC, no secret is stored:

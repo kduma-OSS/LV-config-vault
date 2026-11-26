@@ -4,7 +4,10 @@ Standalone command line tool for the [config vault](../../README.md): the same c
 [`kduma/laravel-config-vault`](../laravel-config-vault/README.md), for any project that has a `vault/` directory, with or without Laravel.
 It is a [Laravel Zero](https://laravel-zero.com) application shipped as one PHAR (`config-vault`).
 
-Requirements: PHP 8.5+ with `ext-sodium`.
+Requirements: PHP 8.5+ with `ext-sodium`, `ext-dom`, `ext-fileinfo`, `ext-filter`, `ext-iconv`, `ext-json`, `ext-pcre`, `ext-phar` and `ext-tokenizer`
+(all of them are in a default PHP build; the Composer package declares exactly the ones the PHAR checks at startup, so `composer require` fails up front on a PHP without them).
+The environment is read like artisan does: `{project}/.env` or `.env.{APP_ENV}` / `--env=NAME`, real environment variables win; a `.env` next to the PHAR is ignored,
+and the cache files of a Laravel application (`APP_CONFIG_CACHE`, `APP_SERVICES_CACHE`, ...) are never read.
 
 ## Installation
 
@@ -101,7 +104,10 @@ PHP=php bin/build-cli-package 0.0.0-dev      # from the repository root; needs c
 CONFIG_VAULT_PHAR=$PWD/build/composer-package/bin/config-vault vendor/bin/pest tests/Feature/PharTest.php   # in packages/config-vault-cli
 ```
 
-`bin/build-cli-package [--box PATH] [--out DIR] VERSION` installs the production dependencies in a temporary copy (your `vendor/` is untouched),
+`bin/build-cli-package [--box PATH] [--out DIR] [--worktree] VERSION` takes the sources from git: the committed state (`HEAD`) of `packages/config-vault`,
+`packages/laravel-config-vault` and this package, so uncommitted changes are not built (a warning says so; `--worktree` also takes your uncommitted and untracked,
+non-ignored files, for trying a build). It refuses to replace an `--out` directory that is not a package it staged earlier. The staged `composer.json` requires what the PHAR
+itself enforces (read from the `.box/.requirements.php` that Box embeds). It installs the production dependencies in a temporary copy (your `vendor/` is untouched),
 compiles `box.json` twice in two directories and fails unless both PHARs are byte-identical (no compression, no compactors, fixed timestamp
 and alias, fixed umask), then writes the Composer package `kduma/config-vault-cli` (`composer.json`, `bin/config-vault`, `README.md`,
 `LICENSE.md`) to `DIR` (default `build/composer-package`, gitignored).

@@ -29,3 +29,26 @@ it('joins a separate --vault-dir value so the command name is found', function (
     expect(VaultLocation::normalizeArgv(['cv', '--vault-dir', 'v', 'keys', 'dev', '--', '--vault-dir', 'x']))
         ->toBe(['cv', '--vault-dir=v', 'keys', 'dev', '--', '--vault-dir', 'x']);
 });
+
+it('keeps a backslash as a character of the name on POSIX', function () {
+    if (PHP_OS_FAMILY === 'Windows') {
+        $this->markTestSkipped('POSIX only');
+    }
+
+    expect(VaultLocation::fromArgv(['cv', '--vault-dir=my\\vault'], '/work/app')->vaultDirectory)->toBe('/work/app/my\\vault');
+});
+
+it('resolves `..` after a symlink like the kernel does', function () {
+    if (PHP_OS_FAMILY === 'Windows') {
+        $this->markTestSkipped('POSIX only');
+    }
+
+    $project = project();
+    mkdir($project->path('real/deep'), 0700, true);
+    symlink($project->path('real/deep'), $project->path('link'));
+
+    $location = VaultLocation::fromArgv(['cv', '--vault-dir=link/../vault'], $project->path());
+
+    // link -> real/deep, so link/.. is real/, not the project
+    expect($location->vaultDirectory)->toBe($project->path('real/vault'))->and($location->projectDirectory)->toBe($project->path('real'));
+});

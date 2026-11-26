@@ -2,15 +2,22 @@
 
 declare(strict_types=1);
 
+use App\Application;
 use App\Kernel;
 use App\Support\VaultLocation;
 use Illuminate\Console\Application as Artisan;
 use KDuma\ConfigVault\Vault;
 use KDuma\LaravelConfigVault\ConfigVault;
-use LaravelZero\Framework\Application;
 use Symfony\Component\Console\Input\InputOption;
 
-$location = VaultLocation::fromArgv($_SERVER['argv'] ?? [], (string) getcwd());
+$cwd = getcwd();
+
+if ($cwd === false) {
+    fwrite(STDERR, "config-vault: cannot determine the working directory (was it deleted?)\n");
+    exit(1);
+}
+
+$location = VaultLocation::fromArgv($_SERVER['argv'] ?? [], $cwd);
 
 $app = Application::configure(basePath: dirname(__DIR__))->create();
 

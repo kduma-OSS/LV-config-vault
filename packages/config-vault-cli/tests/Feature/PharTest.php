@@ -86,3 +86,58 @@ it('reports a malformed .env readably (phar)', function () {
 it('prints a version (phar)', function () {
     expect((new CliProject(phar()))->run(['--version'])->output)->toMatch('/^config-vault \S+/');
 });
+
+it('ignores a .env next to the phar (phar)', function () {
+    $beside = sys_get_temp_dir().'/config-vault-beside-'.bin2hex(random_bytes(6));
+    mkdir($beside, 0700);
+    copy(phar(), $beside.'/config-vault');
+    chmod($beside.'/config-vault', 0755);
+    file_put_contents($beside.'/.env', "VAULT_DECRYPTION_KEY_DEV=bogus\nVAULT_DECRYPTION_KEY_COMMAND_DEV=touch {$beside}/ran\nAPP_NAME=Hijacked\n");
+
+    try {
+        $project = seededProject($beside.'/config-vault');
+        $key = trim($project->read('vault/dev.decrypt.key'));
+        $project->write('.env', "VAULT_DECRYPTION_KEY_DEV={$key}\n");
+        unlink($project->path('vault/dev.decrypt.key'));
+
+        // neither overrides the .env of the project, nor the real environment, nor runs the command of the stray .env
+        $fromProject = $project->run(['show', 'dev', '--reveal']);
+        $fromEnvironment = $project->run(['show', 'dev', '--reveal'], ['VAULT_DECRYPTION_KEY_DEV' => $key], cwd: $project->path());
+
+        expect($fromProject->output)->toContain('s3cret-value')
+            ->and($fromEnvironment->output)->toContain('s3cret-value')
+            ->and($beside.'/ran')->not->toBeFile();
+    } finally {
+        array_map('unlink', glob($beside.'/{.env,config-vault,ran}', GLOB_BRACE) ?: []);
+        rmdir($beside);
+    }
+});
+
+it('ships no tests of its dependencies and declares what it enforces (phar)', function () {
+    // Phar wants a .phar extension
+    $copy = sys_get_temp_dir().'/config-vault-'.bin2hex(random_bytes(6)).'.phar';
+    copy(phar(), $copy);
+    $phar = new Phar($copy);
+    $tests = [];
+
+    foreach (new RecursiveIteratorIterator($phar) as $file) {
+        if (preg_match('~/[Tt]ests/~', (string) $file) === 1) {
+            $tests[] = (string) $file;
+        }
+    }
+
+    $enforced = array_values(array_unique(array_map(
+        static fn (array $r): string => 'ext-'.$r['condition'],
+        array_filter(require 'phar://'.$copy.'/.box/.requirements.php', static fn (array $r): bool => $r['type'] === 'extension'),
+    )));
+    unset($phar);
+    unlink($copy);
+    $manifest = dirname(phar(), 2).'/composer.json';
+
+    expect($tests)->toBe([])->and($enforced)->toContain('ext-dom', 'ext-sodium', 'ext-fileinfo');
+
+    if (is_file($manifest)) {
+        $declared = array_keys((array) (json_decode((string) file_get_contents($manifest), true)['require'] ?? []));
+        expect(array_diff($enforced, $declared))->toBe([]);
+    }
+});

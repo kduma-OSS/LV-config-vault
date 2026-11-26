@@ -8,7 +8,8 @@
             "in": ["app", "bootstrap", "config", "vendor"],
             "notPath": [
                 "jolicode/jolinotif/bin",
-                "laravel-zero/framework/bin"
+                "laravel-zero/framework/bin",
+                "#/[Tt]ests/#"
             ]
         }
     ],

@@ -100,6 +100,7 @@ jobs:
           project=$(mktemp -d)
           cd "$project"
           composer init --no-interaction --name=ci/smoke --stability=dev
+          composer config prefer-stable true
           composer config repositories.cli --json "{\"type\": \"path\", \"url\": \"$GITHUB_WORKSPACE/build/composer-package\", \"options\": {\"symlink\": false}}"
           composer require --no-interaction --no-progress "kduma/config-vault-cli:@dev"
           vendor/bin/config-vault --version
@@ -114,6 +115,7 @@ jobs:
           project=$(mktemp -d)
           cd "$project"
           composer init --no-interaction --name=ci/smoke-laravel --stability=dev
+          composer config prefer-stable true
           composer require --no-interaction --no-progress "laravel/framework:^12"
           composer config repositories.cli --json "{\"type\": \"path\", \"url\": \"$GITHUB_WORKSPACE/build/composer-package\", \"options\": {\"symlink\": false}}"
           composer require --no-interaction --no-progress "kduma/config-vault-cli:@dev"

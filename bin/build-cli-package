@@ -2,7 +2,7 @@
 # Build the config-vault CLI into a deterministic PHAR and stage it as the Composer package kduma/config-vault-cli
 # (composer.json + bin/config-vault + README + LICENSE). The package is the PHAR only, see packages/config-vault-cli/README.md.
 #
-#   bin/build-cli-package [--box PATH] [--out DIR] VERSION
+#   bin/build-cli-package [--box PATH] [--out DIR] [--worktree] VERSION
 #
 # PHP=php85 selects the php binary (default: php). Composer is run with the same binary.
 set -euo pipefail
@@ -14,18 +14,20 @@ BOX_SHA256=aedabb38bad96a90868603f118956c3faa662b545c06be66df1b145aba703c0a
 BOX_URL="https://github.com/box-project/box/releases/download/${BOX_VERSION}/box.phar"
 
 usage() {
-    echo "usage: bin/build-cli-package [--box PATH] [--out DIR] VERSION" >&2
+    echo "usage: bin/build-cli-package [--box PATH] [--out DIR] [--worktree] VERSION" >&2
     exit 2
 }
 
 box=""
 out="build/composer-package"
 version=""
+worktree=0
 
 while (($#)); do
     case $1 in
         --box) box=${2:?--box needs a path}; shift 2 ;;
         --out) out=${2:?--out needs a directory}; shift 2 ;;
+        --worktree) worktree=1; shift ;;
         -h | --help) usage ;;
         -*) echo "unknown option: $1" >&2; usage ;;
         *)
@@ -46,8 +48,21 @@ sha256() {
     sha256sum "$1" | cut -d' ' -f1
 }
 
+# Only a previously staged package may be replaced, never an arbitrary directory.
+remove_previous_output() {
+    [[ -e $out || -L $out ]] || return 0
+    if [[ -d $out && ! -L $out && -f $out/bin/config-vault ]] && grep -q '"name": "kduma/config-vault-cli"' "$out/composer.json" 2>/dev/null; then
+        rm -rf "$out"
+    else
+        echo "$out exists and is not a package staged by this script (composer.json kduma/config-vault-cli and bin/config-vault): not removing it" >&2
+        exit 1
+    fi
+}
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+
+remove_previous_output # fail before the build, not after it
 
 # --- Box, pinned and verified ------------------------------------------------------------------------------------
 if [[ -z $box ]]; then
@@ -72,11 +87,18 @@ fi
 # The tree mirrors packages/ so the path repositories ../config-vault and ../laravel-config-vault resolve.
 stage="$work/stage"
 mkdir -p "$stage/packages"
-tar -C "$repo/packages" \
-    --exclude='./config-vault-cli/vendor' --exclude='./config-vault-cli/builds' --exclude='./config-vault-cli/VERSION' \
-    --exclude='./config-vault-cli/tests' --exclude='./config-vault-cli/.phpunit.cache' \
-    --exclude='./config-vault/vendor' --exclude='./laravel-config-vault/vendor' \
-    -cf - ./config-vault ./laravel-config-vault ./config-vault-cli | tar -C "$stage/packages" -xf -
+# From git, not from the working tree: untracked or ignored files must not end up in the PHAR. By default the committed
+# state (HEAD); --worktree takes the tracked and untracked-but-not-ignored files as they are (for trying a build before committing).
+packages=(packages/config-vault packages/laravel-config-vault packages/config-vault-cli)
+if ((worktree)); then
+    git -C "$repo" ls-files -z --cached --others --exclude-standard -- "${packages[@]}" | tar -C "$repo" --null --ignore-failed-read -T - -cf - | tar -C "$stage" -xf -
+else
+    git -C "$repo" archive --format=tar HEAD "${packages[@]}" | tar -C "$stage" -xf -
+    if [[ -n $(git -C "$repo" status --porcelain -- "${packages[@]}") ]]; then
+        echo "warning: uncommitted changes under packages/ are NOT part of this build (it is built from HEAD, see --worktree)" >&2
+    fi
+fi
+rm -rf "$stage/packages/config-vault-cli/tests"
 app="$stage/packages/config-vault-cli"
 
 (
@@ -122,34 +144,47 @@ if [[ $reported != *" $version" ]]; then
 fi
 
 # --- The Composer package ------------------------------------------------------------------------------------------
-rm -rf "$out"
+remove_previous_output
 mkdir -p "$out/bin"
 cp "$phar" "$out/bin/config-vault"
 chmod 0755 "$out/bin/config-vault"
 cp "$repo/packages/config-vault-cli/README.md" "$out/README.md"
 cp "$repo/LICENSE.md" "$out/LICENSE.md"
-cat >"$out/composer.json" <<'JSON'
-{
-    "name": "kduma/config-vault-cli",
-    "description": "Standalone config-vault CLI as a PHAR: manage the vault of any project without installing Laravel",
-    "keywords": ["kduma", "config", "vault", "secrets", "env", "cli", "phar"],
-    "homepage": "https://github.com/kduma-OSS/LV-config-vault",
-    "license": "MIT",
-    "type": "library",
-    "authors": [
-        {
-            "name": "Krystian Duma",
-            "email": "git@krystian.duma.sh",
-            "role": "Developer"
-        }
-    ],
-    "require": {
-        "php": "^8.5",
-        "ext-sodium": "*"
-    },
-    "bin": ["bin/config-vault"]
-}
-JSON
+# The requirements are the ones the PHAR enforces itself: Box's requirement checker (.box/.requirements.php inside the PHAR)
+# is generated from the composer.lock of the CLI (PHP, extensions of every dependency, ext-dom for the console components).
+# Declaring the same in the package makes `composer require` fail up front instead of every run failing afterwards.
+# ext-phar is not in that list (Box assumes it), but a PHAR cannot start without it.
+# shellcheck disable=SC2016
+"$php_bin" -r '
+    [$phar, $target] = array_slice($argv, 1);
+    $requirements = require "phar://".$phar."/.box/.requirements.php";
+    $require = ["php" => "^8.5", "ext-phar" => "*"];
+    $conflict = [];
+    foreach ($requirements as $requirement) {
+        match ($requirement["type"]) {
+            "php" => $require["php"] = $requirement["condition"],
+            "extension" => $require["ext-".$requirement["condition"]] = "*",
+            "extension-conflict" => $conflict["ext-".$requirement["condition"]] = "*",
+        };
+    }
+    ksort($require);
+    ksort($conflict);
+    $package = [
+        "name" => "kduma/config-vault-cli",
+        "description" => "Standalone config-vault CLI as a PHAR: manage the vault of any project without installing Laravel",
+        "keywords" => ["kduma", "config", "vault", "secrets", "env", "cli", "phar"],
+        "homepage" => "https://github.com/kduma-OSS/LV-config-vault",
+        "license" => "MIT",
+        "type" => "library",
+        "authors" => [["name" => "Krystian Duma", "email" => "git@krystian.duma.sh", "role" => "Developer"]],
+        "require" => $require,
+    ];
+    if ($conflict !== []) {
+        $package["conflict"] = $conflict;
+    }
+    $package["bin"] = ["bin/config-vault"];
+    file_put_contents($target, json_encode($package, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)."\n");
+' "$phar" "$out/composer.json"
 
 echo "config-vault-cli $version: $out"
 echo "  bin/config-vault sha256 $first"
