@@ -1,7 +1,8 @@
 // Vite plugin: makes the plain VITE_* / MIX_* entries of the config vault available as import.meta.env.*.
 // Vite reads its env at build time from .env* files and the process env, never from the PHP vault, so this
 // asks `php artisan vault:export` for the matching entries and inlines them with `define`.
-// Real env and .env files win over the vault, exactly like at runtime (their prefixes are added to Vite's envPrefix so such values stay exposed). Without a vault it does nothing (and never runs PHP).
+// Real env and .env files win over the vault, exactly like at runtime (their value is the one inlined). The plugin never touches
+// Vite's envPrefix, so no other .env/process variable becomes client-visible. Without a vault it does nothing (and never runs PHP).
 import { execFileSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -59,21 +60,14 @@ export default function configVault(options = {}) {
                 throw new Error(`[config-vault] ${php} ${args.join(' ')} failed${output ? `:\n${output}` : ` (${error.message})`}`, { cause: error });
             }
 
-            // names Vite already has (.env files, process env) keep their value
-            const own = { ...loadEnv(mode, root, prefixes), ...process.env };
+            // every exported name is inlined: the value of .env*/process env if Vite has the name, else the vault value
             const define = {};
 
             for (const [name, value] of Object.entries(values)) {
-                if (!(name in own)) {
-                    define[`import.meta.env.${name}`] = JSON.stringify(value);
-                }
+                define[`import.meta.env.${name}`] = JSON.stringify(name in all ? all[name] : value);
             }
 
-            // Vite exposes only envPrefix-prefixed names of .env/process env (default VITE_). A MIX_* name that env
-            // overrides is not defined above, so its prefix has to be exposed too (merged with the user's prefixes).
-            const envPrefix = [...new Set([...[userConfig.envPrefix ?? 'VITE_'].flat(), ...prefixes])];
-
-            return { define, envPrefix };
+            return { define };
         },
     };
 }

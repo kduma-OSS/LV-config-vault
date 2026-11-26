@@ -27,10 +27,10 @@ export default defineConfig({
 
 - Such values end up in the public bundle, so they must be **plain** entries (`php artisan vault:set production VITE_APP_TITLE "..." --plain`).
 - The plugin runs `php artisan vault:export <env> [--variant=] --only=VITE_ --only=MIX_ --format=json` and inlines the result as `import.meta.env.*`.
-  Names already defined in `.env*` files or the process environment are skipped, so real env and `.env` win like at runtime.
+  Names already defined in `.env*` files or the process environment take their value from there, so real env and `.env` win like at runtime.
   `${VAR}` references in the values are resolved like at runtime too: against the real environment and `.env` first, then the vault.
-- Vite exposes only `envPrefix`-prefixed variables (default `VITE_`) of `.env*` and the process env. So that e.g. `MIX_FOO` from `.env`, which wins over the vault,
-  is not lost, the plugin sets `envPrefix` to your existing `envPrefix` (string or array, default `VITE_`) plus the `prefixes` option.
+- The plugin never changes Vite's `envPrefix`, so it does not expose any other `.env`/process variable. Every name exported from the vault is inlined
+  through `define`; if the same name exists in `.env*` or the process env, that value is inlined instead of the vault one (e.g. `MIX_FOO` from `.env` wins).
 - The build needs PHP and the environment name (`APP_ENV`, from the process env or `.env`; `VAULT_VARIANT` for a variant). A non-zero exit of PHP fails the build with its output.
 - Without a `vault/` directory (e.g. CI) it does nothing and does not run PHP. With a vault but no `APP_ENV` it warns and does nothing.
 

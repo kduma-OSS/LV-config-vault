@@ -51,6 +51,7 @@ test('defines the exported values and passes env, variant and prefixes to artisa
 
     assert.deepEqual(result.define, {
         'import.meta.env.VITE_TITLE': '"Hello \\"w\\""',
+        'import.meta.env.VITE_OWN': '"real"',
         'import.meta.env.MIX_X': '"1"',
     });
     assert.equal(
@@ -66,7 +67,8 @@ test('reads APP_ENV from .env files and lets .env values win over the vault', ()
 
     const result = run();
 
-    assert.deepEqual(Object.keys(result.define).sort(), ['import.meta.env.VITE_OWN', 'import.meta.env.VITE_TITLE']);
+    assert.equal(result.define['import.meta.env.MIX_X'], '"from-dotenv"');
+    assert.equal(result.define['import.meta.env.VITE_OWN'], '"vault"');
     assert.match(readArgs(), /vault:export local /);
 });
 
@@ -95,16 +97,34 @@ test('inlines the values into a real vite build', async () => {
     assert.match(output[0].code, /Hello (\\"w\\"|"w")/);
 });
 
-test('adds the prefixes to envPrefix, keeping the ones of the user', () => {
+test('never returns an envPrefix', () => {
     mkdirSync(join(dir, 'vault'));
     writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
 
-    const call = (userConfig, options = {}) => configVault({ php: fakePhp(), cwd: dir, env: 'local', ...options }).config(userConfig, { mode: 'production' });
+    const call = (userConfig) => configVault({ php: fakePhp(), cwd: dir, env: 'local' }).config(userConfig, { mode: 'production' });
 
-    assert.deepEqual(call({}).envPrefix, ['VITE_', 'MIX_']);
-    assert.deepEqual(call({ envPrefix: 'APP_' }).envPrefix, ['APP_', 'VITE_', 'MIX_']);
-    assert.deepEqual(call({ envPrefix: ['APP_', 'MIX_'] }).envPrefix, ['APP_', 'MIX_', 'VITE_']);
-    assert.deepEqual(call({}, { prefixes: ['PUB_'] }).envPrefix, ['VITE_', 'PUB_']);
+    assert.equal('envPrefix' in call({}), false);
+    assert.equal('envPrefix' in call({ envPrefix: 'APP_' }), false);
+});
+
+test('does not leak other .env variables sharing a prefix into a real vite build', async () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'APP_TITLE=Hello\n');
+    writeFileSync(join(dir, '.env'), 'APP_PRIVATE_TOKEN=secret-token-xyz\n');
+    writeFileSync(join(dir, 'main.js'), 'console.log(JSON.stringify(import.meta.env), import.meta.env.APP_TITLE);\n');
+    process.env.FAKE_JSON = '{"APP_TITLE":"Hello"}';
+
+    const result = await build({
+        root: dir,
+        logLevel: 'silent',
+        configFile: false,
+        plugins: [configVault({ php: fakePhp(), env: 'local', prefixes: ['APP_'] })],
+        build: { write: false, lib: { entry: join(dir, 'main.js'), formats: ['es'] } },
+    });
+    const { code } = (Array.isArray(result) ? result[0] : result).output[0];
+
+    assert.match(code, /Hello/);
+    assert.doesNotMatch(code, /secret-token-xyz/);
 });
 
 test('exposes a MIX_* value defined in .env in a real vite build', async () => {
