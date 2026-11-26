@@ -1,0 +1,7 @@
+parameters:
+    phpVersion: 80500 # composer.json requires ^8.5; pinned so the result does not depend on the PHP running the analysis
+    treatPhpDocTypesAsCertain: false
+    level: 5
+    paths:
+        - packages/config-vault/src
+        - packages/laravel-config-vault/src

@@ -1,0 +1,50 @@
+{
+    "name": "kduma/config-vault-monorepo",
+    "description": "Development monorepo of kduma/config-vault, kduma/laravel-config-vault and @kduma/vite-plugin-config-vault (not published)",
+    "license": "MIT",
+    "type": "project",
+    "repositories": [
+        {
+            "type": "path",
+            "url": "packages/*",
+            "options": {
+                "symlink": true,
+                "versions": {
+                    "kduma/config-vault": "0.1.0",
+                    "kduma/laravel-config-vault": "0.1.0"
+                }
+            }
+        }
+    ],
+    "require": {
+        "php": "^8.5"
+    },
+    "require-dev": {
+        "kduma/config-vault": "^0.1",
+        "kduma/laravel-config-vault": "^0.1",
+        "laravel/framework": "^12.0",
+        "laravel/pint": "^1.32",
+        "orchestra/testbench": "^10.0",
+        "pestphp/pest": "^3.8",
+        "phpstan/phpstan": "^2.1"
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "KDuma\\ConfigVault\\Tests\\": "packages/config-vault/tests/",
+            "KDuma\\LaravelConfigVault\\Tests\\": "packages/laravel-config-vault/tests/"
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
+    },
+    "scripts": {
+        "test": "pest",
+        "analyse": "phpstan analyse",
+        "lint": "pint --test"
+    }
+}

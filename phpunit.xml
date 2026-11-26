@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="./vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php"
+         colors="true"
+         cacheDirectory=".phpunit.cache"
+>
+    <testsuites>
+        <testsuite name="config-vault">
+            <directory suffix="Test.php">./packages/config-vault/tests</directory>
+        </testsuite>
+        <testsuite name="laravel-config-vault">
+            <directory suffix="Test.php">./packages/laravel-config-vault/tests</directory>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory suffix=".php">./packages/config-vault/src</directory>
+            <directory suffix=".php">./packages/laravel-config-vault/src</directory>
+        </include>
+    </source>
+</phpunit>
