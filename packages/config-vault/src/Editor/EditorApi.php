@@ -21,6 +21,8 @@ final class EditorApi
 
     private bool $revealKeyIssued = false;
 
+    private readonly ?CellRevealer $revealer;
+
     /**
      * @param  ?KeyResolver  $keys  enables reveal (POST /api/reveal) when given
      * @param  ?\Closure(): void  $onReveal  called when a reveal needed the private key (resets the key TTL)
@@ -34,6 +36,7 @@ final class EditorApi
         private readonly int $idleSeconds = 900,
     ) {
         $this->assets = $assets ?? new Assets;
+        $this->revealer = $keys !== null ? new CellRevealer($vault, $keys, $onReveal) : null;
     }
 
     public function handle(Request $request, string $csrf): Response
@@ -130,41 +133,12 @@ final class EditorApi
 
         $column = $data['column'] ?? null;
         $name = $data['name'] ?? null;
-        $columns = ChangeSet::columns($this->vault);
 
-        if (array_diff(array_keys($data), ['column', 'name']) !== [] || ! is_string($column) || ! isset($columns[$column]) || ! is_string($name) || ! Vault::isValidVariableName($name)) {
+        if (array_diff(array_keys($data), ['column', 'name']) !== [] || ! is_string($column) || ! is_string($name) || $this->revealer === null) {
             throw new VaultException('Vault: reveal needs a "column" and a "name" of a variable.');
         }
-        [$env, $variant] = $columns[$column];
 
-        if ($env === null) {
-            throw new VaultException('Vault: default.env holds no encrypted values.');
-        }
-
-        $path = $this->vault->layerPath($env, $variant);
-
-        if (is_link($path)) {
-            throw new VaultException(sprintf('Vault: the file of column "%s" is a symbolic link; the editor does not read through it.', $column));
-        }
-
-        $entry = is_file($path) ? ($this->vault->readLayer($path)[$name] ?? null) : null;
-
-        if ($entry === null) {
-            throw new VaultException(sprintf('Vault: %s is not defined in the file of column "%s"; if it is inherited, reveal it in the column that defines it.', $name, $column));
-        }
-
-        if (! $entry->encrypted) {
-            throw new VaultException(sprintf('Vault: %s is not encrypted in column "%s".', $name, $column));
-        }
-
-        $key = $this->keys?->resolve($env)
-            ?? throw VaultException::missingKey($env, [$name], $this->keys?->ignoredGenericKey($env) ?? false);
-
-        if ($this->onReveal !== null) {
-            ($this->onReveal)();
-        }
-
-        $value = $key->open($env, $name, $entry->rawValue);
+        $value = $this->revealer->reveal($column, $name);
         $data = ['column' => $column, 'name' => $name, 'value' => $value];
 
         if (! mb_check_encoding($value, 'UTF-8')) {

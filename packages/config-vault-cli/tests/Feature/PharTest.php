@@ -28,7 +28,7 @@ it('lists exactly the vault commands (phar)', function () {
     );
 
     expect($result->exitCode)->toBe(0)
-        ->and($names)->toBe(['check', 'completion', 'edit', 'export', 'help', 'keys', 'list', 'remove', 'set', 'show']);
+        ->and($names)->toBe(['check', 'completion', 'edit', 'export', 'help', 'keys', 'list', 'remove', 'set', 'show', 'tui']);
 });
 
 it('rejects unknown commands and lists commands without arguments (phar)', function () {
@@ -148,4 +148,10 @@ it('serves the editor over a real socket and saves changes (phar)', function () 
 
 it('reveals one secret with --reveal (phar)', function () {
     revealScenario(phar());
+});
+
+it('has a tui command that refuses to run without a terminal (phar)', function () {
+    $result = (new CliProject(phar()))->run(['tui']);
+
+    expect($result->exitCode)->toBe(1)->and($result->text())->toContain('The terminal UI needs an interactive terminal (TTY).');
 });

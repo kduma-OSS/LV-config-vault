@@ -1,0 +1,848 @@
+<?php
+
+declare(strict_types=1);
+
+namespace KDuma\LaravelConfigVault\Commands;
+
+use KDuma\ConfigVault\Editor\CellRevealer;
+use KDuma\ConfigVault\Editor\ChangeSet;
+use KDuma\ConfigVault\Editor\SaveConflict;
+use KDuma\ConfigVault\Editor\SavePlan;
+use KDuma\ConfigVault\Editor\SaveRejected;
+use KDuma\ConfigVault\Layer\LayerDocument;
+use KDuma\ConfigVault\Matrix\CellState;
+use KDuma\ConfigVault\Matrix\Matrix;
+use KDuma\ConfigVault\Matrix\MatrixCell;
+use KDuma\ConfigVault\Matrix\MatrixColumn;
+use KDuma\ConfigVault\Matrix\VaultMatrix;
+use KDuma\ConfigVault\Vault;
+use KDuma\ConfigVault\VaultException;
+use Laravel\Prompts\Prompt;
+use Symfony\Component\Console\Formatter\OutputFormatter;
+use Symfony\Component\Console\Output\OutputInterface;
+use Symfony\Component\Console\Terminal;
+
+use function Laravel\Prompts\confirm;
+use function Laravel\Prompts\error;
+use function Laravel\Prompts\info;
+use function Laravel\Prompts\note;
+use function Laravel\Prompts\password;
+use function Laravel\Prompts\search;
+use function Laravel\Prompts\select;
+use function Laravel\Prompts\table;
+use function Laravel\Prompts\text;
+use function Laravel\Prompts\warning;
+
+/**
+ * A terminal UI on the same model as the web editor: the matrix of names x layers, a queue of changes, preview with diffs, save.
+ * Secrets typed here live only in the in-memory queue until they are saved or discarded; plaintext secrets are never printed,
+ * except one revealed value at a time with --reveal.
+ */
+class TuiCommand extends VaultCommand
+{
+    #[\Override]
+    protected $signature = 'vault:tui {--reveal : Allow revealing single secrets (needs the private key)}';
+
+    #[\Override]
+    protected $description = 'Edit the config vault in a terminal UI';
+
+    private Matrix $matrix;
+
+    /** @var list<array<string, string>> the pending changes, in the shape of the web editor's JSON (secret values included, in memory only) */
+    private array $queue = [];
+
+    /** Column ids shown in the table. */
+    private string $shownEnv = '';
+
+    private bool $shownAll = false;
+
+    private ?string $missingIn = null;
+
+    private ?CellRevealer $revealer = null;
+
+    /** Whether there is a terminal to draw on; tests override it. */
+    protected function interactive(): bool
+    {
+        return $this->input->isInteractive() && stream_isatty(STDIN) && stream_isatty(STDOUT);
+    }
+
+    #[\Override]
+    protected function perform(): int
+    {
+        if (! $this->interactive()) {
+            $this->components->error('The terminal UI needs an interactive terminal (TTY).');
+
+            return self::FAILURE;
+        }
+
+        $vault = $this->vault();
+
+        if (! $vault->exists()) {
+            $this->components->error(sprintf('No vault in %s; create keys first.', $vault->directory()));
+
+            return self::FAILURE;
+        }
+
+        $reveal = (bool) $this->option('reveal');
+
+        if ($reveal) {
+            $this->revealer = new CellRevealer($vault, $this->resolver());
+        }
+
+        Prompt::cancelUsing(static fn () => throw new TuiCancelled);
+
+        try {
+            $this->load();
+            $this->loop();
+        } finally {
+            Prompt::cancelUsing(null);
+            $this->discard();
+            $this->revealer = null;
+
+            if ($reveal) {
+                $this->resolver()->forget();
+            }
+        }
+
+        return self::SUCCESS;
+    }
+
+    private function loop(): void
+    {
+        while (true) {
+            $this->render();
+
+            try {
+                $action = select('Action', $this->menu(), scroll: 10);
+            } catch (TuiCancelled) {
+                $action = 'quit';
+            }
+
+            try {
+                match ($action) {
+                    'edit' => $this->editVariable(),
+                    'add' => $this->addVariable(),
+                    'sections' => $this->sections(),
+                    'columns' => $this->chooseColumns(),
+                    'filter' => $this->chooseFilter(),
+                    'review' => $this->review(),
+                    'discard' => $this->confirmDiscard(),
+                    default => null,
+                };
+            } catch (TuiCancelled) {
+                continue;
+            } catch (VaultException $e) {
+                error($e->getMessage());
+            }
+
+            if ($action === 'quit' && $this->confirmQuit()) {
+                return;
+            }
+        }
+    }
+
+    /** @return array<string, string> */
+    private function menu(): array
+    {
+        $pending = count($this->queue);
+
+        return [
+            'edit' => 'Edit a variable',
+            'add' => 'Add a variable',
+            'sections' => 'Sections',
+            'columns' => 'Columns... (showing '.($this->shownAll ? 'all' : ($this->shownEnv === '' ? 'default' : 'default + '.$this->shownEnv)).')',
+            'filter' => 'Filter: missing in...'.($this->missingIn !== null ? ' (now: '.$this->missingIn.')' : ''),
+            'review' => 'Review & save'.($pending > 0 ? ' ('.$pending.' pending)' : ''),
+            'discard' => 'Discard changes',
+            'quit' => 'Quit',
+        ];
+    }
+
+    private function confirmQuit(): bool
+    {
+        if ($this->queue === []) {
+            return true;
+        }
+
+        try {
+            return confirm(sprintf('Discard %d pending change(s) and quit?', count($this->queue)), default: false);
+        } catch (TuiCancelled) {
+            return true;
+        }
+    }
+
+    // ---------- model ----------
+
+    private function load(): void
+    {
+        $this->matrix = VaultMatrix::build($this->vault());
+        $ids = array_map(static fn (MatrixColumn $c): string => $c->id, $this->matrix->columns());
+        $envs = array_values(array_unique(array_filter(array_map(static fn (MatrixColumn $c): ?string => $c->env, $this->matrix->columns()))));
+
+        if ($this->shownEnv === '' || ! in_array($this->shownEnv, $envs, true)) {
+            $this->shownEnv = $envs[0] ?? '';
+        }
+
+        if ($this->missingIn !== null && ! in_array($this->missingIn, $ids, true)) {
+            $this->missingIn = null;
+        }
+    }
+
+    /** @return list<MatrixColumn> */
+    private function shownColumns(): array
+    {
+        return array_values(array_filter(
+            $this->matrix->columns(),
+            fn (MatrixColumn $c): bool => $this->shownAll || $c->env === null || $c->env === $this->shownEnv,
+        ));
+    }
+
+    private function column(string $id): MatrixColumn
+    {
+        foreach ($this->matrix->columns() as $column) {
+            if ($column->id === $id) {
+                return $column;
+            }
+        }
+
+        throw new VaultException('Vault: unknown column.');
+    }
+
+    /** @return list<MatrixColumn> columns whose file the editor can change */
+    private function editableColumns(): array
+    {
+        return array_values(array_filter($this->matrix->columns(), static fn (MatrixColumn $c): bool => $c->editable));
+    }
+
+    /** @return array<string, ?string> name => section: the rows of the matrix, then names that only exist in the queue */
+    private function names(): array
+    {
+        $names = [];
+
+        foreach ($this->matrix->rows() as $row) {
+            $names[$row->name] = $row->section;
+        }
+
+        foreach ($this->queue as $change) {
+            if ($change['op'] === 'set' && ! array_key_exists($change['name'], $names)) {
+                $names[$change['name']] = $change['section'] ?? null;
+            }
+        }
+
+        return $names;
+    }
+
+    private function cell(string $name, string $column): ?MatrixCell
+    {
+        foreach ($this->matrix->rows() as $row) {
+            if ($row->name === $name) {
+                return $this->matrix->cell($name, $column);
+            }
+        }
+
+        return null;
+    }
+
+    /** @return ?array<string, string> */
+    private function pending(string $column, string $name): ?array
+    {
+        foreach ($this->queue as $change) {
+            if (in_array($change['op'], ['set', 'remove'], true) && $change['column'] === $column && $change['name'] === $name) {
+                return $change;
+            }
+        }
+
+        return null;
+    }
+
+    /** @param  array<string, string>  $change */
+    private function enqueue(array $change): void
+    {
+        foreach ($this->queue as $i => $existing) {
+            $sameVariable = in_array($existing['op'], ['set', 'remove'], true) && in_array($change['op'], ['set', 'remove'], true)
+                && $existing['column'] === $change['column'] && $existing['name'] === $change['name'];
+
+            if ($sameVariable || ($existing['op'] === $change['op'] && $existing['column'] === $change['column'] && $existing['name'] === $change['name'])) {
+                $this->wipe($i);
+                array_splice($this->queue, $i, 1);
+                break;
+            }
+        }
+
+        $this->queue[] = $change;
+    }
+
+    private function wipe(int $index): void
+    {
+        if (isset($this->queue[$index]['value'])) {
+            $this->queue[$index]['value'] = '';
+        }
+    }
+
+    private function discard(): void
+    {
+        foreach (array_keys($this->queue) as $i) {
+            $this->wipe($i);
+        }
+
+        $this->queue = [];
+    }
+
+    private function confirmDiscard(): void
+    {
+        if ($this->queue === []) {
+            note('There are no pending changes.');
+
+            return;
+        }
+
+        if (confirm(sprintf('Discard %d pending change(s)?', count($this->queue)), default: false)) {
+            $this->discard();
+            info('Discarded.');
+        }
+    }
+
+    // ---------- display ----------
+
+    private function render(): void
+    {
+        $columns = $this->shownColumns();
+        $width = max(60, (new Terminal)->getWidth());
+        $nameWidth = min(28, max(8, ...array_map('strlen', array_keys($this->names()) ?: ['NAME'])));
+        $cellWidth = max(8, intdiv($width - $nameWidth - 3 * (count($columns) + 1) - 2, max(1, count($columns))));
+
+        $groups = [];
+
+        foreach ($this->names() as $name => $section) {
+            if ($this->missingIn !== null && ! $this->isMissing($name, $this->missingIn)) {
+                continue;
+            }
+            $groups[$section ?? ''][] = $name;
+        }
+
+        $rows = [];
+
+        foreach ($this->sectionOrder(array_keys($groups)) as $section) {
+            if (count($groups) > 1 || $section !== '') {
+                $rows[] = array_merge([$this->clip('§ '.($section === '' ? '(no section)' : $section), $nameWidth + 2)], array_fill(0, count($columns), ''));
+            }
+
+            foreach ($groups[$section] as $name) {
+                $row = [$this->clip($name, $nameWidth)];
+
+                foreach ($columns as $column) {
+                    $row[] = $this->cellText($name, $column->id, $cellWidth);
+                }
+                $rows[] = $row;
+            }
+        }
+
+        $headers = array_merge(['Name'], array_map(fn (MatrixColumn $c): string => $this->clip($c->id.($c->editable ? '' : ' (read-only)'), $cellWidth), $columns));
+
+        if ($rows === []) {
+            note($this->missingIn !== null ? 'No variable is missing in '.$this->missingIn.'.' : 'The vault has no variables yet.');
+        } else {
+            table($headers, $rows);
+        }
+
+        $pending = count($this->queue);
+        note(($pending > 0 ? $pending.' pending change(s), marked with *. ' : 'No pending changes. ').($this->missingIn !== null ? 'Filter: missing in '.$this->missingIn.'.' : ''));
+    }
+
+    /**
+     * @param  list<int|string>  $keys
+     * @return list<string>
+     */
+    private function sectionOrder(array $keys): array
+    {
+        $ordered = [];
+
+        foreach ($this->matrix->sections() as $section) {
+            if (in_array((string) $section, array_map('strval', $keys), true) && ! in_array((string) $section, $ordered, true)) {
+                $ordered[] = (string) $section;
+            }
+        }
+
+        foreach ($keys as $key) {
+            if (! in_array((string) $key, $ordered, true)) {
+                $ordered[] = (string) $key;
+            }
+        }
+
+        return $ordered;
+    }
+
+    private function isMissing(string $name, string $column): bool
+    {
+        $pending = $this->pending($column, $name);
+
+        if ($pending !== null) {
+            return $pending['op'] === 'remove';
+        }
+
+        $cell = $this->cell($name, $column);
+
+        return $cell === null || $cell->state === CellState::Missing;
+    }
+
+    private function cellText(string $name, string $column, int $width): string
+    {
+        $pending = $this->pending($column, $name);
+
+        if ($pending !== null) {
+            $text = match (true) {
+                $pending['op'] === 'remove' => 'x removed',
+                $pending['mode'] === 'secret' => "\u{1F512} new secret",
+                default => $this->clip($pending['value'], max(1, $width - 2)),
+            };
+
+            return $this->clip($text, max(1, $width - 2)).' *';
+        }
+
+        $cell = $this->cell($name, $column);
+
+        $text = match ($cell?->state) {
+            CellState::Plain => $cell->value ?? '',
+            CellState::Encrypted => "\u{1F512} ".$cell->kid.' '.$cell->fingerprint,
+            CellState::Inherited => "\u{2191} ".$cell->inheritedFrom,
+            default => '',
+        };
+
+        return $this->clip($text, $width);
+    }
+
+    /** Display-only: no control characters, no console formatting tags, at most $width columns. */
+    private function clip(string $text, int $width): string
+    {
+        $text = strtr(preg_replace('/[\x00-\x1F\x7F]+/', ' ', $text) ?? '', ['<' => "\u{2039}", '>' => "\u{203A}"]);
+
+        return mb_strimwidth($text, 0, $width, "\u{2026}");
+    }
+
+    /** Short, readable description of a cell for pickers. */
+    private function describe(string $name, MatrixColumn $column): string
+    {
+        return $column->id.': '.($this->cellText($name, $column->id, 30) ?: 'missing');
+    }
+
+    // ---------- actions ----------
+
+    private function editVariable(): void
+    {
+        $names = array_keys($this->names());
+
+        if ($names === []) {
+            note('The vault has no variables yet; use "Add a variable".');
+
+            return;
+        }
+
+        $name = (string) search('Variable', static fn (string $query): array => array_values(array_filter(
+            array_map('strval', $names),
+            static fn (string $candidate): bool => $query === '' || stripos($candidate, $query) !== false,
+        )), placeholder: 'Type to search by name', scroll: 8);
+
+        $column = $this->pickColumn($name);
+
+        if ($column === null) {
+            return;
+        }
+
+        $this->editCell($name, $column);
+    }
+
+    private function pickColumn(string $name): ?MatrixColumn
+    {
+        $columns = $this->editableColumns();
+
+        if ($columns === []) {
+            error('No layer file can be edited here (see the read-only columns).');
+
+            return null;
+        }
+
+        $options = [];
+
+        foreach ($columns as $column) {
+            $options[$column->id] = $this->describe($name, $column);
+        }
+
+        return $this->column((string) select('Column', $options, scroll: 10));
+    }
+
+    private function editCell(string $name, MatrixColumn $column): void
+    {
+        $cell = $this->cell($name, $column->id);
+        $state = $cell->state ?? CellState::Missing;
+        $options = [];
+
+        if ($this->pending($column->id, $name) !== null) {
+            $options['undo'] = 'Undo the pending change';
+        }
+
+        $options['value'] = $state === CellState::Plain ? 'Change the plain value' : 'Set a plain value';
+
+        if ($column->env !== null && ! Vault::isPublicName($name)) {
+            $options['secret'] = $state === CellState::Encrypted ? 'Replace the secret' : 'Set a secret';
+        }
+
+        if ($state === CellState::Plain || $state === CellState::Encrypted) {
+            $options['remove'] = 'Remove from this layer';
+        }
+
+        $revealIn = $this->revealColumn($column, $cell);
+
+        if ($revealIn !== null) {
+            $options['reveal'] = $revealIn === $column->id ? 'Reveal the secret (shown once)' : 'Reveal the secret in '.$revealIn.' (shown once)';
+        }
+
+        $options['back'] = 'Back';
+
+        $action = select($name.' in '.$column->id, $options);
+
+        match ($action) {
+            'undo' => $this->undo($column->id, $name),
+            'value' => $this->askPlain($name, $column, $cell),
+            'secret' => $this->askSecret($name, $column, $cell),
+            'remove' => $this->enqueue(['op' => 'remove', 'column' => $column->id, 'name' => $name]),
+            'reveal' => $this->reveal((string) $revealIn, $name),
+            default => null,
+        };
+    }
+
+    private function revealColumn(MatrixColumn $column, ?MatrixCell $cell): ?string
+    {
+        if ($this->revealer === null || $cell === null) {
+            return null;
+        }
+
+        return match ($cell->state) {
+            CellState::Encrypted => $column->id,
+            CellState::Inherited => $cell->kid !== null ? $cell->inheritedFrom : null,
+            default => null,
+        };
+    }
+
+    private function undo(string $column, string $name): void
+    {
+        foreach ($this->queue as $i => $change) {
+            if (in_array($change['op'], ['set', 'remove'], true) && $change['column'] === $column && $change['name'] === $name) {
+                $this->wipe($i);
+                array_splice($this->queue, $i, 1);
+
+                return;
+            }
+        }
+    }
+
+    private function askPlain(string $name, MatrixColumn $column, ?MatrixCell $cell): void
+    {
+        $pending = $this->pending($column->id, $name);
+        $current = $pending['value'] ?? ($cell?->state === CellState::Plain ? ($cell->value ?? '') : '');
+
+        $value = text(
+            'Value of '.$name.' in '.$column->id,
+            default: ($pending['mode'] ?? '') === 'secret' ? '' : $current,
+            validate: static fn (string $v): ?string => Vault::isEncrypted($v) ? 'A plain value cannot start with "vault:" (that prefix marks encrypted values).' : null,
+        );
+
+        $mode = 'literal';
+
+        if (str_contains($value, '${')) {
+            $mode = (string) select('Treat the value as', [
+                'literal' => 'Literal text',
+                'expression' => 'Expression (${VAR} is expanded when loaded)',
+            ], default: $cell?->expression === true ? 'expression' : 'literal');
+        }
+
+        $this->queueSet($name, $column, $cell, $value, $mode);
+    }
+
+    private function askSecret(string $name, MatrixColumn $column, ?MatrixCell $cell): void
+    {
+        $value = password('Secret for '.$name.' in '.$column->id, hint: 'Hidden; encrypted with the public key of '.$column->env, required: true);
+
+        $this->queueSet($name, $column, $cell, $value, 'secret');
+    }
+
+    private function queueSet(string $name, MatrixColumn $column, ?MatrixCell $cell, #[\SensitiveParameter] string $value, string $mode, ?string $section = null): void
+    {
+        $change = ['op' => 'set', 'column' => $column->id, 'name' => $name, 'value' => $value, 'mode' => $mode];
+        $section ??= ($cell === null || $cell->state === CellState::Missing || $cell->state === CellState::Inherited) ? ($this->names()[$name] ?? null) : null;
+
+        if ($section !== null) {
+            $change['section'] = $section;
+        }
+
+        $this->enqueue($change);
+    }
+
+    private function reveal(string $columnId, string $name): void
+    {
+        if ($this->revealer === null) {
+            return;
+        }
+
+        $value = $this->revealer->reveal($columnId, $name);
+
+        // The value is printed once and not kept; control characters and console tags are made harmless.
+        note(OutputFormatter::escape(preg_replace('/[\x00-\x08\x0B-\x1F\x7F]/', '?', $value) ?? ''));
+        warning($name.' in '.$columnId.' is shown above, once. It stays in the terminal scrollback until you clear it.');
+        unset($value);
+    }
+
+    private function addVariable(): void
+    {
+        $name = text('Name of the new variable', placeholder: 'e.g. MAIL_HOST', validate: fn (string $v): ?string => match (true) {
+            ! Vault::isValidVariableName($v) => 'Use A-Z, 0-9 and _ (not starting with a digit).',
+            array_key_exists($v, $this->names()) => 'It exists already; use "Edit a variable".',
+            default => null,
+        });
+
+        $sections = array_values(array_filter($this->matrix->sections(), static fn (?string $s): bool => $s !== null));
+
+        foreach ($this->queue as $change) {
+            if (in_array($change['op'], ['set', 'add-section'], true) && isset($change['section']) && ! in_array($change['section'], $sections, true)) {
+                $sections[] = $change['section'];
+            }
+        }
+        $options = ['none' => '(no section)', 'new' => 'New section...'];
+
+        foreach ($sections as $i => $section) {
+            $options['s'.$i] = $this->clip($section, 40);
+        }
+
+        $choice = (string) select('Section', $options, scroll: 10);
+        $section = match (true) {
+            $choice === 'none' => null,
+            $choice === 'new' => $this->askSectionName(),
+            default => $sections[(int) substr($choice, 1)],
+        };
+
+        $column = $this->pickColumn($name);
+
+        if ($column === null) {
+            return;
+        }
+
+        $kinds = ['plain' => 'Plain value'];
+
+        if ($column->env !== null && ! Vault::isPublicName($name)) {
+            $kinds['secret'] = 'Secret (encrypted)';
+        }
+
+        $kind = count($kinds) > 1 ? (string) select('Kind of value', $kinds) : 'plain';
+
+        if ($kind === 'secret') {
+            $value = password('Secret for '.$name.' in '.$column->id, hint: 'Hidden; encrypted with the public key of '.$column->env, required: true);
+            $this->queueSet($name, $column, null, $value, 'secret', $section);
+
+            return;
+        }
+
+        $value = text('Value of '.$name.' in '.$column->id, validate: static fn (string $v): ?string => Vault::isEncrypted($v) ? 'A plain value cannot start with "vault:" (that prefix marks encrypted values).' : null);
+        $mode = str_contains($value, '${') ? (string) select('Treat the value as', ['literal' => 'Literal text', 'expression' => 'Expression (${VAR} is expanded when loaded)']) : 'literal';
+        $this->queueSet($name, $column, null, $value, $mode, $section);
+    }
+
+    private function askSectionName(): string
+    {
+        return trim(text('Section name', validate: static fn (string $v): ?string => match (true) {
+            trim($v) === '' => 'Give the section a name.',
+            strlen($v) > 200 || preg_match('/[\x00-\x1F\x7F]/', $v) === 1 || str_contains($v, '==') => 'Invalid section name (no control characters, no "==", at most 200 bytes).',
+            default => null,
+        }));
+    }
+
+    private function sections(): void
+    {
+        $action = (string) select('Sections', ['add' => 'Add a section to a layer file', 'remove' => 'Remove an empty section from a layer file', 'back' => 'Back']);
+
+        if ($action === 'back') {
+            return;
+        }
+
+        $columns = $this->editableColumns();
+
+        if ($columns === []) {
+            error('No layer file can be edited here (see the read-only columns).');
+
+            return;
+        }
+
+        $options = [];
+
+        foreach ($columns as $column) {
+            $options[$column->id] = $column->id.' ('.$column->file.')';
+        }
+        $column = $this->column((string) select('Layer file', $options, scroll: 10));
+
+        if ($action === 'add') {
+            $this->enqueue(['op' => 'add-section', 'column' => $column->id, 'name' => $this->askSectionName()]);
+
+            return;
+        }
+
+        $vault = $this->vault();
+        $path = $column->env === null ? $vault->defaultPath() : $vault->layerPath($column->env, $column->variant);
+        $existing = is_file($path) && ! is_link($path) ? LayerDocument::read($path)->sections() : [];
+
+        if ($existing === []) {
+            note($column->file.' has no sections.');
+
+            return;
+        }
+
+        $sections = array_values($existing);
+        $choices = [];
+
+        foreach ($sections as $i => $section) {
+            $choices['s'.$i] = $this->clip($section, 40);
+        }
+        $picked = (string) select('Section to remove (it must be empty)', $choices, scroll: 10);
+        $this->enqueue(['op' => 'remove-section', 'column' => $column->id, 'name' => $sections[(int) substr($picked, 1)]]);
+    }
+
+    private function chooseColumns(): void
+    {
+        $envs = array_values(array_unique(array_filter(array_map(static fn (MatrixColumn $c): ?string => $c->env, $this->matrix->columns()))));
+
+        if ($envs === []) {
+            note('There are no environments yet; only default.env is shown.');
+
+            return;
+        }
+
+        $options = ['__all' => 'All columns (wide)'];
+
+        foreach ($envs as $env) {
+            $options['e:'.$env] = 'default + '.$env.' and its variants';
+        }
+
+        $choice = (string) select('Columns', $options, default: $this->shownAll ? '__all' : 'e:'.$this->shownEnv, scroll: 10);
+        $this->shownAll = $choice === '__all';
+
+        if (! $this->shownAll) {
+            $this->shownEnv = substr($choice, 2);
+        }
+    }
+
+    private function chooseFilter(): void
+    {
+        $options = ['' => 'No filter'];
+
+        foreach ($this->matrix->columns() as $column) {
+            $options['c:'.$column->id] = 'Missing in '.$column->id;
+        }
+
+        $choice = (string) select('Show only variables that are', $options, default: $this->missingIn !== null ? 'c:'.$this->missingIn : '', scroll: 10);
+        $this->missingIn = $choice === '' ? null : substr($choice, 2);
+    }
+
+    // ---------- review and save ----------
+
+    /** @return array{0: array<string, ?string>, 1: list<array<string, string>>} */
+    private function payload(): array
+    {
+        $etags = [];
+
+        foreach ($this->queue as $change) {
+            $column = $this->column($change['column']);
+            $etags[$column->file] = $column->exists ? $column->etag : null;
+        }
+
+        return [$etags, $this->queue];
+    }
+
+    private function review(): void
+    {
+        if ($this->queue === []) {
+            note('There are no pending changes.');
+
+            return;
+        }
+
+        [$etags, $changes] = $this->payload();
+        $vault = $this->vault();
+
+        try {
+            $set = ChangeSet::parse($changes, $vault);
+            $plan = new SavePlan($vault);
+            $preview = $plan->preview($etags, $set);
+        } catch (SaveConflict $e) {
+            $this->conflict($e);
+
+            return;
+        } catch (SaveRejected $e) {
+            $this->problems($e->messages);
+
+            return;
+        }
+
+        if ($preview->files === []) {
+            note('The pending changes would not change any file.');
+        }
+
+        foreach ($preview->files as $file) {
+            info($file['file']);
+
+            foreach (explode("\n", rtrim($file['diff'], "\n")) as $line) {
+                $this->output->writeln(preg_replace('/[\x00-\x08\x0B-\x1F\x7F]/', '?', $line) ?? '', OutputInterface::OUTPUT_RAW);
+            }
+        }
+
+        foreach (array_diff($preview->problems, $preview->newProblems) as $problem) {
+            warning('Existing problem: '.$problem);
+        }
+
+        if ($preview->newProblems !== []) {
+            $this->problems($preview->newProblems);
+            error('Saving is blocked until the changes no longer cause these problems.');
+
+            return;
+        }
+
+        if ($preview->files === [] || ! confirm('Save these changes?', default: false)) {
+            return;
+        }
+
+        try {
+            $saved = $this->persist($plan, $etags, $set);
+        } catch (SaveConflict $e) {
+            $this->conflict($e);
+
+            return;
+        } catch (SaveRejected $e) {
+            $this->problems($e->messages);
+
+            return;
+        }
+
+        $this->discard();
+        $this->load();
+        info('Saved: '.implode(', ', $saved));
+    }
+
+    /**
+     * @param  array<string, ?string>  $etags
+     * @return list<string> the files written
+     */
+    protected function persist(SavePlan $plan, array $etags, ChangeSet $set): array
+    {
+        return $plan->save($etags, $set)->saved;
+    }
+
+    /** @param  list<string>  $messages */
+    private function problems(array $messages): void
+    {
+        foreach ($messages as $message) {
+            error($message);
+        }
+    }
+
+    private function conflict(SaveConflict $e): void
+    {
+        error('Files changed on disk since they were read: '.implode(', ', $e->files).'. Nothing was written. The vault is reloaded; your pending changes are kept, review them again.');
+        $this->load();
+    }
+}

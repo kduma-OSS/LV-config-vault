@@ -12,6 +12,7 @@ use KDuma\LaravelConfigVault\Commands\KeysCommand;
 use KDuma\LaravelConfigVault\Commands\ListCommand;
 use KDuma\LaravelConfigVault\Commands\RemoveCommand;
 use KDuma\LaravelConfigVault\Commands\SetCommand;
+use KDuma\LaravelConfigVault\Commands\TuiCommand;
 
 class ConfigVaultServiceProvider extends ServiceProvider
 {
@@ -32,6 +33,7 @@ class ConfigVaultServiceProvider extends ServiceProvider
                 ExportCommand::class,
                 CheckCommand::class,
                 EditCommand::class,
+                TuiCommand::class,
             ]);
         }
     }

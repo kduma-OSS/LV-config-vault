@@ -263,6 +263,8 @@ The commands `vault:edit` (Laravel package) and `edit` (CLI) wrap it. The static
 
 ### Reveal (opt-in)
 
+`KDuma\ConfigVault\Editor\CellRevealer` (`new CellRevealer($vault, $keyResolver, ?$onReveal)`, `reveal(string $column, string $name): string`) is the single place that decrypts one cell; the web editor and the terminal UI (`vault:tui --reveal`) both use it. It accepts only a column of the matrix (never `default`), refuses a symbolic link, decrypts only the column's own encrypted entry (an inherited value must be revealed in the column that defines it) and its messages never contain values.
+
 `new EditorOptions(reveal: true, keyTtlSeconds: 300)` plus a `KeyResolver` passed to `Editor::run()` (`reveal` without one throws `InvalidArgumentException`;
 the commands pass `--reveal` / `--key-ttl=MIN` through). Without `reveal` the route `POST /api/reveal` does not exist (404, exactly like any unknown route).
 
