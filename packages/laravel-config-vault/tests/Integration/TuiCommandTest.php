@@ -372,7 +372,7 @@ it('offers a queued add-section in "Add a variable" for the chosen column only',
         ->expectsQuestion('Action', 'add')
         ->expectsQuestion('Name of the new variable', 'OTHER_TTL')
         ->expectsQuestion('Column', 'default')
-        ->expectsChoice('Section', 'none', ['none' => '(no section)', 'new' => 'New section...', 's0' => 'App', 's1' => 'Mail'])
+        ->expectsChoice('Section', 'none', ['none' => '(no section)', 'new' => 'New section...', 's0' => 'App'])
         ->expectsQuestion('Value of OTHER_TTL in default', '5')
         ->expectsQuestion('Action', 'quit')
         ->expectsConfirmation('Discard 3 pending change(s) and quit?', 'yes')
@@ -416,5 +416,60 @@ it('lists the queued changes with undo and quits without a prompt after the undo
         ->expectsQuestion('Undo which change', 'c0')
         ->expectsOutputToContain('No pending changes.')
         ->expectsQuestion('Action', 'quit')
+        ->assertSuccessful();
+});
+
+it('works with an environment named "0"', function (): void {
+    vaultTestKeys('0');
+    file_put_contents(vaultTestDir().'/default.env', "APP_NAME=Vault\n");
+    file_put_contents(vaultTestDir().'/0.env', "MAIL_HOST=smtp.example.com\n");
+
+    $this->artisan('vault:tui')
+        ->expectsOutputToContain('MAIL_HOST')
+        ->expectsQuestion('Action', 'columns')
+        ->expectsChoice('Columns', 'e:0', ['__all' => 'All columns (wide)', 'e:0' => 'default + 0 and its variants'])
+        ->expectsQuestion('Action', 'edit')
+        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST'])
+        ->expectsChoice('Column', '0', ['0' => '0: smtp.example.com', 'default' => 'default: missing'])
+        ->expectsQuestion('MAIL_HOST in 0', 'back')
+        ->expectsQuestion('Action', 'quit')
+        ->assertSuccessful();
+});
+
+it('offers a saved empty section for its own column only', function (): void {
+    tuiSeed();
+    file_put_contents(vaultTestDir().'/staging.env', "# == Mail ==\nMAIL_HOST=smtp.example.com\n# == Empty ==\n");
+
+    $this->artisan('vault:tui')
+        ->expectsQuestion('Action', 'add')
+        ->expectsQuestion('Name of the new variable', 'JOB_TTL')
+        ->expectsQuestion('Column', 'staging')
+        ->expectsChoice('Section', 'none', ['none' => '(no section)', 'new' => 'New section...', 's0' => 'Mail', 's1' => 'Empty'])
+        ->expectsQuestion('Kind of value', 'plain')
+        ->expectsQuestion('Value of JOB_TTL in staging', '5')
+        ->expectsQuestion('Action', 'add')
+        ->expectsQuestion('Name of the new variable', 'OTHER_TTL')
+        ->expectsQuestion('Column', 'default')
+        ->expectsChoice('Section', 'none', ['none' => '(no section)', 'new' => 'New section...', 's0' => 'App'])
+        ->expectsQuestion('Value of OTHER_TTL in default', '5')
+        ->expectsQuestion('Action', 'quit')
+        ->expectsConfirmation('Discard 2 pending change(s) and quit?', 'yes')
+        ->assertSuccessful();
+});
+
+it('keeps all-digit variable names as strings', function (): void {
+    tuiSeed();
+    file_put_contents(vaultTestDir().'/default.env', "123=x\n");
+
+    $this->artisan('vault:tui')
+        ->expectsOutputToContain('123')
+        ->expectsQuestion('Action', 'edit')
+        ->expectsSearch('Variable', '123', '12', ['123'])
+        ->expectsQuestion('Column', 'default')
+        ->expectsQuestion('123 in default', 'value')
+        ->expectsQuestion('Value of 123 in default', 'y')
+        ->expectsQuestion('Action', 'review')
+        ->expectsQuestion('Action', 'quit')
+        ->expectsConfirmation('Discard 1 pending change(s) and quit?', 'yes')
         ->assertSuccessful();
 });

@@ -178,7 +178,7 @@ class TuiCommand extends VaultCommand
     {
         $this->matrix = VaultMatrix::build($this->vault());
         $ids = array_map(static fn (MatrixColumn $c): string => $c->id, $this->matrix->columns());
-        $envs = array_values(array_unique(array_filter(array_map(static fn (MatrixColumn $c): ?string => $c->env, $this->matrix->columns()))));
+        $envs = array_values(array_unique(array_filter(array_map(static fn (MatrixColumn $c): ?string => $c->env, $this->matrix->columns()), static fn (?string $e): bool => $e !== null)));
 
         if ($this->shownEnv === '' || ! in_array($this->shownEnv, $envs, true)) {
             $this->shownEnv = $envs[0] ?? '';
@@ -218,6 +218,7 @@ class TuiCommand extends VaultCommand
     /** @return array<string, ?string> name => section: the rows of the matrix, then names that only exist in the queue */
     private function names(): array
     {
+        // PHP turns keys like "123" into ints; callers cast them back with nameList() or (string).
         $names = [];
 
         foreach ($this->matrix->rows() as $row) {
@@ -303,18 +304,26 @@ class TuiCommand extends VaultCommand
         }
     }
 
+    /** @return list<string> */
+    private function nameList(): array
+    {
+        return array_map('strval', array_keys($this->names()));
+    }
+
     // ---------- display ----------
 
     private function render(): void
     {
         $columns = $this->shownColumns();
         $width = max(60, (new Terminal)->getWidth());
-        $nameWidth = min(28, max(8, ...array_map('strlen', array_keys($this->names()) ?: ['NAME'])));
+        $nameWidth = min(28, max(8, ...array_map('strlen', $this->nameList() ?: ['NAME'])));
         $cellWidth = max(8, intdiv($width - $nameWidth - 3 * (count($columns) + 1) - 2, max(1, count($columns))));
 
         $groups = [];
 
         foreach ($this->names() as $name => $section) {
+            $name = (string) $name;
+
             if ($this->missingIn !== null && ! $this->isMissing($name, $this->missingIn)) {
                 continue;
             }
@@ -445,7 +454,7 @@ class TuiCommand extends VaultCommand
 
     private function editVariable(): void
     {
-        $names = array_keys($this->names());
+        $names = $this->nameList();
 
         if ($names === []) {
             note('The vault has no variables yet; use "Add a variable".');
@@ -673,12 +682,22 @@ class TuiCommand extends VaultCommand
             return;
         }
 
-        $sections = array_values(array_filter($this->matrix->sections(), static fn (?string $s): bool => $s !== null));
+        $sections = array_map(static fn (array $s): string => (string) $s['name'], $column->sections);
 
         foreach ($this->queue as $change) {
-            $queued = match (true) {
-                $change['op'] === 'set' => $change['section'] ?? null,
-                $change['op'] === 'add-section' && $change['column'] === $column->id => $change['name'],
+            if (($change['column'] ?? null) !== $column->id) {
+                continue;
+            }
+
+            if ($change['op'] === 'remove-section') {
+                $sections = array_values(array_filter($sections, static fn (string $s): bool => $s !== $change['name']));
+
+                continue;
+            }
+
+            $queued = match ($change['op']) {
+                'set' => $change['section'] ?? null,
+                'add-section' => $change['name'],
                 default => null,
             };
 
@@ -779,7 +798,7 @@ class TuiCommand extends VaultCommand
 
     private function chooseColumns(): void
     {
-        $envs = array_values(array_unique(array_filter(array_map(static fn (MatrixColumn $c): ?string => $c->env, $this->matrix->columns()))));
+        $envs = array_values(array_unique(array_filter(array_map(static fn (MatrixColumn $c): ?string => $c->env, $this->matrix->columns()), static fn (?string $e): bool => $e !== null)));
 
         if ($envs === []) {
             note('There are no environments yet; only default.env is shown.');
