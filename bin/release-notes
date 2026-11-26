@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Create the GitHub Release for a tag with the notes taken from the tag annotation (idempotent). Used by release.yml.
+set -euo pipefail
+
+tag=${1:?usage: bin/release-notes <tag>}
+if gh release view "$tag" >/dev/null 2>&1; then
+    echo "GitHub Release $tag already exists"
+    exit 0
+fi
+
+# the checkout may have peeled the annotated tag, so fetch the tag object itself
+git fetch --force --no-tags origin "+refs/tags/$tag:refs/tags/$tag"
+notes=$(mktemp)
+git tag -l --format='%(contents)' "$tag" >"$notes"
+if [[ -z $(tr -d '[:space:]' <"$notes") ]]; then
+    gh release create "$tag" --verify-tag --title "$tag" --generate-notes
+else
+    gh release create "$tag" --verify-tag --title "$tag" --notes-file "$notes"
+fi

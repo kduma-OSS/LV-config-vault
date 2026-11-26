@@ -1,47 +1,80 @@
 name: Release
 
-# One tag per package: config-vault-v1.2.3, laravel-config-vault-v1.2.3, vite-plugin-config-vault-v1.2.3.
+# Publishes one package per run. One tag per package: config-vault-v1.2.3, laravel-config-vault-v1.2.3, vite-plugin-config-vault-v1.2.3.
 # The version is taken from the tag (tag-prefix). Publishing uses GitHub Actions OIDC, no stored secrets:
-# the registry needs a credential with the `publish` role and a `gh` secret that trusts this repository.
+# the registry needs a credential with the `publish` role and a `gh` secret that trusts this repository
+# (ref refs/tags/*, workflow .github/workflows/release.yml).
+#
+# Normally started by "Prepare release" (bin/release): tags pushed with GITHUB_TOKEN do not trigger workflows, so it runs
+# `gh workflow run release.yml --ref <tag>`. A tag pushed by hand also works. Run workflow_dispatch only with a tag as the ref.
 on:
   push:
     tags:
       - 'config-vault-v*'
       - 'laravel-config-vault-v*'
       - 'vite-plugin-config-vault-v*'
+  workflow_dispatch:
 
 permissions:
-  id-token: write
   contents: read
 
 jobs:
   config-vault:
-    if: startsWith(github.ref_name, 'config-vault-v')
+    if: startsWith(github.ref, 'refs/tags/') && startsWith(github.ref_name, 'config-vault-v')
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: write
     steps:
       - uses: actions/checkout@v4
+      - name: Normalise the registry URL
+        id: registry
+        env:
+          REGISTRY_URL: ${{ vars.REGISTRY_URL }}
+        run: echo "url=${REGISTRY_URL%/}" >> "$GITHUB_OUTPUT"
       - uses: kduma-OSS/serverless-registry-action/publish@v1
         with:
           ecosystem: composer
-          registry: ${{ vars.REGISTRY_URL }}
+          registry: ${{ steps.registry.outputs.url }}
           path: packages/config-vault
           tag-prefix: config-vault-v
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: bin/release-notes "$TAG"
 
   laravel-config-vault:
-    if: startsWith(github.ref_name, 'laravel-config-vault-v')
+    if: startsWith(github.ref, 'refs/tags/') && startsWith(github.ref_name, 'laravel-config-vault-v')
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: write
     steps:
       - uses: actions/checkout@v4
+      - name: Normalise the registry URL
+        id: registry
+        env:
+          REGISTRY_URL: ${{ vars.REGISTRY_URL }}
+        run: echo "url=${REGISTRY_URL%/}" >> "$GITHUB_OUTPUT"
       - uses: kduma-OSS/serverless-registry-action/publish@v1
         with:
           ecosystem: composer
-          registry: ${{ vars.REGISTRY_URL }}
+          registry: ${{ steps.registry.outputs.url }}
           path: packages/laravel-config-vault
           tag-prefix: laravel-config-vault-v
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: bin/release-notes "$TAG"
 
   vite-plugin-config-vault:
-    if: startsWith(github.ref_name, 'vite-plugin-config-vault-v')
+    if: startsWith(github.ref, 'refs/tags/') && startsWith(github.ref_name, 'vite-plugin-config-vault-v')
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -49,9 +82,19 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm test
+      - name: Normalise the registry URL
+        id: registry
+        env:
+          REGISTRY_URL: ${{ vars.REGISTRY_URL }}
+        run: echo "url=${REGISTRY_URL%/}" >> "$GITHUB_OUTPUT"
       - uses: kduma-OSS/serverless-registry-action/publish@v1
         with:
           ecosystem: npm
-          registry: ${{ vars.REGISTRY_URL }}
+          registry: ${{ steps.registry.outputs.url }}
           workspace: packages/vite-plugin-config-vault
           tag-prefix: vite-plugin-config-vault-v
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: bin/release-notes "$TAG"

@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016
+# Prepare a release of one or all packages of the monorepo: bump versions, commit, tag, push, trigger publishing.
+# Used by .github/workflows/prepare-release.yml; can be dry-run locally. See README.md ("Releasing").
+#
+#   bin/release --package all --bump minor --reason "First release" [--force] [--dry-run] [--yes]
+set -euo pipefail
+
+PACKAGES=(config-vault laravel-config-vault vite-plugin-config-vault)
+NPM_PACKAGE=vite-plugin-config-vault
+CORE=config-vault
+DEPENDENT=laravel-config-vault
+BRANCH=${RELEASE_BRANCH:-main}
+
+package=all bump='' reason='' force=0 dry_run=0 yes=0
+
+usage() {
+    sed -n '3,6p' "$0" | sed 's/^# \{0,1\}//'
+    echo "  --package all|${PACKAGES[0]}|${PACKAGES[1]}|${PACKAGES[2]}   (default: all)"
+    echo "  --bump patch|minor|major   --reason TEXT   --force   --dry-run   --yes (required for a real run outside CI)"
+}
+die() { echo "release: $*" >&2; exit 1; }
+
+while (($#)); do
+    case $1 in
+        --package) package=${2:?}; shift 2 ;;
+        --bump) bump=${2:?}; shift 2 ;;
+        --reason) reason=${2:?}; shift 2 ;;
+        --force) force=1; shift ;;
+        --dry-run) dry_run=1; shift ;;
+        --yes) yes=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; die "unknown argument: $1" ;;
+    esac
+done
+
+[[ $bump =~ ^(patch|minor|major)$ ]] || die "--bump must be patch, minor or major"
+[[ -n ${reason//[[:space:]]/} ]] || die "--reason is required"
+[[ $package == all || " ${PACKAGES[*]} " == *" $package "* ]] || die "unknown package: $package"
+
+in_ci=0; [[ ${GITHUB_ACTIONS:-} == true ]] && in_ci=1
+if ((!in_ci && !dry_run && !yes)); then
+    die "refusing to change anything outside CI without --yes (use --dry-run to preview)"
+fi
+
+cd "$(git rev-parse --show-toplevel)"
+current_branch=$(git symbolic-ref --short -q HEAD || true)
+((dry_run)) || [[ $current_branch == "$BRANCH" ]] || die "must run on branch $BRANCH (on '${current_branch:-detached HEAD}')"
+git config --get-regexp '^remote\.origin\.url$' >/dev/null || die "remote origin is not configured"
+
+# ---------------------------------------------------------------- helpers
+
+is_npm() { [[ $1 == "$NPM_PACKAGE" ]]; }
+
+last_version() { # highest X.Y.Z of tags <pkg>-vX.Y.Z, empty when none
+    git tag -l "$1-v*" | sed -n "s/^$1-v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p" | sort -V | tail -n1
+}
+
+bump_version() { # version level
+    local M m p
+    IFS=. read -r M m p <<<"$1"
+    case $2 in
+        major) echo "$((M + 1)).0.0" ;;
+        minor) echo "$M.$((m + 1)).0" ;;
+        patch) echo "$M.$m.$((p + 1))" ;;
+    esac
+}
+
+changed_files() { # pkg tag: files changed since tag, tests excluded
+    git diff --name-only "$2..HEAD" -- "packages/$1" | { grep -Ev "^packages/$1/tests/|\.test\.mjs$" || true; }
+}
+
+constraint_ok() { # constraint (^M[.m[.p]]) version: does the caret constraint allow the version
+    [[ $1 =~ ^\^[0-9]+(\.[0-9]+){0,2}$ ]] || die "unsupported constraint '$1' (only ^X[.Y[.Z]] is handled)"
+    local cM cm cp vM vm vp
+    IFS=. read -r cM cm cp <<<"${1#^}"
+    IFS=. read -r vM vm vp <<<"$2"
+    [[ $vM == "$cM" ]] || return 1
+    if [[ $cM == 0 && -n $cm ]]; then [[ $vm == "$cm" ]] || return 1; fi
+    cm=${cm:-0}; cp=${cp:-0}
+    ((vm > cm || (vm == cm && vp >= cp)))
+}
+
+caret() { # version -> ^MAJOR (>=1) or ^0.MINOR
+    local M m _
+    IFS=. read -r M m _ <<<"$1"
+    if ((M > 0)); then echo "^$M"; else echo "^0.$m"; fi
+}
+
+jq_edit() { # file jq-args...: rewrite JSON in composer.json style (4 spaces)
+    local file=$1 tmp; shift
+    tmp=$(mktemp)
+    jq --indent 4 "$@" "$file" >"$tmp" && cat "$tmp" >"$file"
+    rm -f "$tmp"
+}
+
+# ---------------------------------------------------------------- plan
+
+selected=()
+if [[ $package == all ]]; then selected=("${PACKAGES[@]}"); else selected=("$package"); fi
+
+declare -A prev next last_tag changed action
+needs_release() { [[ -n ${next[$1]:-} ]]; }
+
+for pkg in "${PACKAGES[@]}"; do
+    v=$(last_version "$pkg")
+    prev[$pkg]=${v:-none}
+    last_tag[$pkg]=${v:+$pkg-v$v}
+    if [[ -z $v ]]; then
+        changed[$pkg]=new
+    elif [[ -n $(changed_files "$pkg" "${last_tag[$pkg]}") ]]; then
+        changed[$pkg]=yes
+    else
+        changed[$pkg]=no
+    fi
+    if [[ " ${selected[*]} " != *" $pkg "* ]]; then
+        action[$pkg]="skip (not selected)"
+    elif [[ ${changed[$pkg]} == no ]] && ((!force)); then
+        action[$pkg]="skip (no changes)"
+    else
+        next[$pkg]=$(bump_version "${v:-0.0.0}" "$bump")
+        action[$pkg]="release"
+        [[ ${changed[$pkg]} == no ]] && action[$pkg]="release (forced)"
+    fi
+done
+
+# The dependent must accept the new core version, otherwise it is released too with a raised constraint.
+new_constraint=''
+if needs_release "$CORE"; then
+    current_constraint=$(jq -r --arg n "kduma/$CORE" '.require[$n] // empty' "packages/$DEPENDENT/composer.json")
+    [[ -n $current_constraint ]] || die "packages/$DEPENDENT/composer.json does not require kduma/$CORE"
+    if ! constraint_ok "$current_constraint" "${next[$CORE]}"; then
+        new_constraint=$(caret "${next[$CORE]}")
+        if ! needs_release "$DEPENDENT"; then
+            v=${prev[$DEPENDENT]}; [[ $v == none ]] && v=0.0.0
+            next[$DEPENDENT]=$(bump_version "$v" "$bump")
+            action[$DEPENDENT]="release (requires $new_constraint)"
+        else
+            action[$DEPENDENT]+=" (requires $new_constraint)"
+        fi
+    fi
+fi
+
+summary=$'| Package | Previous | Next | Changed | Action |\n| --- | --- | --- | --- | --- |'
+for pkg in "${PACKAGES[@]}"; do
+    summary+=$'\n'"| $pkg | ${prev[$pkg]} | ${next[$pkg]:--} | ${changed[$pkg]} | ${action[$pkg]} |"
+done
+mode=''; ((dry_run)) && mode=' (dry run, nothing changed)'
+report=$'### Release plan'"$mode"$'\n\n'"Bump: $bump, reason: $reason"$'\n\n'"$summary"$'\n'
+echo "$report"
+[[ -z ${GITHUB_STEP_SUMMARY:-} ]] || echo "$report" >>"$GITHUB_STEP_SUMMARY"
+
+order=()
+for pkg in "${PACKAGES[@]}"; do needs_release "$pkg" && order+=("$pkg"); done
+if ((${#order[@]} == 0)); then echo "Nothing to release."; exit 0; fi
+((!dry_run)) || exit 0
+
+# ---------------------------------------------------------------- tag messages (before the release commit touches the packages)
+
+msgdir=$(mktemp -d)
+trap 'rm -rf "$msgdir"' EXIT
+for pkg in "${order[@]}"; do
+    {
+        printf '%s\n\nChanges:\n' "$reason"
+        if [[ -z ${last_tag[$pkg]} ]]; then
+            echo "Initial release"
+        else
+            log=$(git log --oneline "${last_tag[$pkg]}..HEAD" -- "packages/$pkg")
+            echo "${log:-No code changes (forced release)}"
+        fi
+    } >"$msgdir/$pkg"
+done
+
+# ---------------------------------------------------------------- version files
+
+root=composer.json
+for pkg in "${order[@]}"; do
+    v=${next[$pkg]}
+    if is_npm "$pkg"; then
+        # not `npm version`: it reformats package.json and runs an install
+        sed -i -E '0,/^  "version": ".*"/s//  "version": "'"$v"'"/' "packages/$pkg/package.json"
+        if [[ -f package-lock.json ]]; then
+            jq_edit package-lock.json --indent 2 --arg p "packages/$pkg" --arg v "$v" \
+                'if .packages[$p] then .packages[$p].version = $v else . end'
+        fi
+    else
+        jq_edit "$root" --arg n "kduma/$pkg" --arg v "$v" \
+            '(.repositories[]? | select(.options.versions? != null) | .options.versions[$n]) = $v'
+        c=$(jq -r --arg n "kduma/$pkg" '."require-dev"[$n] // empty' "$root")
+        if [[ -n $c ]] && ! constraint_ok "$c" "$v"; then
+            jq_edit "$root" --arg n "kduma/$pkg" --arg c "$(caret "$v")" '."require-dev"[$n] = $c'
+        fi
+    fi
+done
+if [[ -n $new_constraint ]]; then
+    jq_edit "packages/$DEPENDENT/composer.json" --arg n "kduma/$CORE" --arg c "$new_constraint" '.require[$n] = $c'
+fi
+if [[ -f composer.lock && -z ${RELEASE_SKIP_LOCK:-} ]] && ! git diff --quiet -- "$root" && command -v composer >/dev/null; then
+    composer update 'kduma/*' --no-install --no-scripts --no-interaction --ignore-platform-reqs
+fi
+
+# ---------------------------------------------------------------- commit, tag, push
+
+git_id=()
+if ((in_ci)) || [[ -n ${RELEASE_BOT:-} ]]; then
+    git_id=(-c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com)
+fi
+
+refs=()
+if ! git diff --quiet HEAD --; then
+    title=''
+    for pkg in "${order[@]}"; do title+="${title:+, }$pkg v${next[$pkg]}"; done
+    git add -u
+    git "${git_id[@]}" commit -q -m "Release $title" -m "$reason"
+    refs+=("HEAD:refs/heads/$BRANCH")
+fi
+
+tags=()
+for pkg in "${order[@]}"; do
+    tag="$pkg-v${next[$pkg]}"
+    git "${git_id[@]}" tag -a "$tag" -F "$msgdir/$pkg"
+    tags+=("$tag")
+    refs+=("refs/tags/$tag")
+done
+git push --atomic origin "${refs[@]}"
+echo "Pushed: ${tags[*]}"
+
+# GITHUB_TOKEN pushes do not trigger workflows, so publishing is dispatched explicitly (release.yml runs on the tag ref).
+if [[ -z ${RELEASE_NO_DISPATCH:-} ]]; then
+    for tag in "${tags[@]}"; do
+        gh workflow run release.yml --ref "$tag"
+        echo "Triggered release.yml for $tag"
+    done
+fi

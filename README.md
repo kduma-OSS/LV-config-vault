@@ -31,13 +31,14 @@ npm test                     # node --test of the Vite plugin
 
 The root `composer.json` (`kduma/config-vault-monorepo`) is for development only and is never published. It lists the packages as path
 repositories with fixed versions (`0.1.0`) so that `kduma/laravel-config-vault` resolves `kduma/config-vault: ^0.1` locally;
-raise the `versions` map there when a package leaves the `0.1` line. Each package has its own `autoload-dev`; the root `composer.json` maps the test namespaces.
+`bin/release` raises the `versions` map and the constraints there on a release. Each package has its own `autoload-dev`; the root `composer.json` maps the test namespaces.
 The Laravel integration tests run on Orchestra Testbench (`packages/laravel-config-vault/tests/TestCase.php`).
 CI (`.github/workflows/tests.yml`) runs the same commands on every push and pull request.
 
 ## Releasing
 
-Every package is versioned and released separately by pushing a tag with its prefix:
+Every package is versioned and released separately; releases are cut with the **Prepare release** workflow
+(`.github/workflows/prepare-release.yml`, logic in [`bin/release`](bin/release)). Tags have the form `<package>-vX.Y.Z`:
 
 | Tag | Publishes |
 | --- | --- |
@@ -45,21 +46,61 @@ Every package is versioned and released separately by pushing a tag with its pre
 | `laravel-config-vault-v0.1.0` | `kduma/laravel-config-vault` 0.1.0 (Composer) |
 | `vite-plugin-config-vault-v0.1.0` | `@kduma/vite-plugin-config-vault` 0.1.0 (npm) |
 
+### Cutting a release
+
+Actions -> **Prepare release** -> Run workflow (on `main`), inputs:
+
+| Input | Meaning |
+| --- | --- |
+| `package` | `all` (default) or one of the three packages |
+| `bump` | `patch`, `minor` or `major`, applied to the last tag of each released package |
+| `reason` | required; description used as the tag annotation and the GitHub Release notes |
+| `force` | release packages even without changes since their last tag (default: they are skipped) |
+| `dry_run` | print the plan (table in the job summary) and change nothing |
+
+What happens:
+
+1. The tests (`tests.yml`, reused as a called workflow) must pass.
+2. For each selected package (order: `config-vault`, `laravel-config-vault`, `vite-plugin-config-vault`) the last `<package>-vX.Y.Z` tag is found
+   (none means base `0.0.0`) and the files changed under `packages/<package>/` since it are checked; `tests/` and `*.test.mjs` do not count.
+   Unchanged packages are skipped unless `force`. The next version is the bump of the last one.
+3. Version files are updated: `version` in the npm `package.json` and `package-lock.json`, and the `versions` map and the `require-dev`
+   constraints of the path repositories in the root `composer.json` (then `composer.lock` is refreshed). Composer packages have no `version`
+   in their `composer.json`; the version comes from the tag.
+4. If `config-vault` gets a version that the `kduma/config-vault` constraint of `laravel-config-vault` does not allow (`^0.1` allows `<0.2.0`),
+   the constraint is raised to `^0.2` (`^1` for 1.x) and `laravel-config-vault` is released too, with the same bump.
+5. One commit `Release <package> vX.Y.Z, ...` by `github-actions[bot]` goes to `main` (only when a version file changed),
+   then annotated tags (message: the reason and `git log --oneline` of the package since its previous tag), all in one atomic push.
+6. For every tag, in the order above, `gh workflow run release.yml --ref <tag>` is started. Tags pushed with `GITHUB_TOKEN` do not trigger
+   workflows, hence the explicit dispatch.
+7. `release.yml` publishes the package with [`kduma-OSS/serverless-registry-action/publish@v1`](https://opensource.duma.sh/systems/serverless-registry/github-actions)
+   (version from the tag, `path`/`workspace`, `tag-prefix`) and creates the GitHub Release with the tag annotation as the notes.
+   A hand-pushed tag `git push origin <package>-vX.Y.Z` triggers the same workflow. Re-running is safe (`skip-existing`; the Release is created once).
+
+**First release:** `package=all`, `bump=minor` gives `0.1.0` for all three packages (the files already say `0.1.0`, so there is no commit, only tags).
+
+Registry versions are immutable, so a published version cannot be redone: release the next one. `main` must accept pushes from `github-actions[bot]`
+(no required PR for it), otherwise the push of the release commit fails and nothing is tagged. Two release runs never overlap (`concurrency`).
+
+### Registry credential
+
+`release.yml` publishes with GitHub Actions OIDC, no secret is stored:
+
+1. Deploy the registry and set the repository **variable** `REGISTRY_URL` to its `PUBLIC_URL`. A trailing slash (`https://registry.caston.pl/`) is fine:
+   the workflow strips it before passing it to the action, which wants exactly the `PUBLIC_URL`.
+2. In the registry create a credential with the `publish` role and grants on `kduma/*` and `@kduma/*`, and add a `gh` secret scoped to `publish`
+   that trusts this repository (`kduma-OSS/LV-config-vault`) for `ref: refs/tags/*` and the workflow `.github/workflows/release.yml`.
+   That is why publishing is a separate workflow started on the tag ref, and not a job of Prepare release.
+
+### Local dry run
+
 ```bash
-git tag laravel-config-vault-v0.1.0 && git push origin laravel-config-vault-v0.1.0
+bin/release --package all --bump minor --reason "First release" --dry-run
+bin/release --package config-vault --bump minor --reason "..." [--force] --dry-run
 ```
 
-`.github/workflows/release.yml` publishes with [`kduma-OSS/serverless-registry-action/publish@v1`](https://opensource.duma.sh/systems/serverless-registry/github-actions)
-(version from the tag, `path`/`workspace` of the package, `tag-prefix`). It uses GitHub Actions OIDC, so no secret is stored:
-
-1. Deploy the registry and set the repository **variable** `REGISTRY_URL` to its `PUBLIC_URL` (e.g. `https://packages.example.com`).
-2. In the registry create a credential with the `publish` role and grants on `kduma/*` and `@kduma/*`, and add a `gh` secret scoped to `publish`
-   that trusts this repository (`kduma-OSS/LV-config-vault`; restrict it to `ref: refs/tags/*` or to the workflow `.github/workflows/release.yml`).
-3. Push the tag. Re-running a workflow is safe (`skip-existing`).
-
-Composer reads the version from the tag; do not put `version` into a package `composer.json`. For npm the action writes the version
-into `package.json` before packing. Registry versions are immutable.
-A `laravel-config-vault` release that needs a newer core raises its `kduma/config-vault` constraint; release the core first.
+Needs `git` and `jq`. Outside CI anything but `--dry-run` is refused unless `--yes` is given (it then really commits, tags and pushes `origin`,
+and dispatches `release.yml` through `gh`). `bin/release-test` checks the script against throwaway repositories (also run by `tests.yml`).
 
 ## Consuming the packages
 

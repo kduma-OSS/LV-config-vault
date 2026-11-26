@@ -4,9 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 concurrency:
-  group: tests-${{ github.ref }}
+  # github.workflow is the caller's name when called from prepare-release.yml, so the runs do not cancel each other
+  group: tests-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -61,3 +63,13 @@ jobs:
       - run: npm ci
 
       - run: npm test
+
+  release-script:
+    name: bin/release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: shellcheck bin/release bin/release-notes bin/release-test
+
+      - run: bin/release-test
