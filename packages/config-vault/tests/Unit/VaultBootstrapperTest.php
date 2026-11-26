@@ -1,0 +1,139 @@
+<?php
+
+declare(strict_types=1);
+
+use Dotenv\Loader\Loader;
+use Dotenv\Parser\Parser;
+use Dotenv\Repository\Adapter\ArrayAdapter;
+use Dotenv\Repository\RepositoryBuilder;
+use Dotenv\Repository\RepositoryInterface;
+use Support\Vault\KeyPair;
+use Support\Vault\KeyResolver;
+use Support\Vault\VaultBootstrapper;
+use Support\Vault\VaultException;
+
+function vaultRepo(): RepositoryInterface
+{
+    return RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->immutable()->make();
+}
+
+beforeEach(function (): void {
+    $this->dir = sys_get_temp_dir().'/vault-boot-'.bin2hex(random_bytes(4));
+    mkdir($this->dir);
+    $this->pair = KeyPair::generate();
+    $this->repo = vaultRepo();
+    $this->write = fn (string $file, string $content) => file_put_contents($this->dir.'/'.$file, $content);
+    $this->seal = fn (string $v): string => KeyPair::seal($v, $this->pair->publicKey());
+    $this->boot = function (array $env = [], bool $skip = false, bool $tolerate = false) {
+        $keys = new KeyResolver($this->dir, fn (string $k): ?string => $env[$k] ?? null);
+
+        return new VaultBootstrapper($this->dir, $this->repo, $keys, $skip, $tolerate);
+    };
+});
+
+afterEach(function (): void {
+    array_map(unlink(...), glob($this->dir.'/*') ?: []);
+    rmdir($this->dir);
+});
+
+it('fills missing values and decrypts encrypted ones', function (): void {
+    ($this->write)('production.env', 'PLAIN=a'."\n".'SECRET='.($this->seal)('s3cret')."\n");
+
+    $loaded = ($this->boot)(['VAULT_DECRYPTION_KEY' => $this->pair->secretKey()])->load('production', null);
+
+    expect($loaded)->toBe(['PLAIN', 'SECRET'])
+        ->and($this->repo->get('PLAIN'))->toBe('a')
+        ->and($this->repo->get('SECRET'))->toBe('s3cret');
+});
+
+it('does not override a value defined before', function (): void {
+    $this->repo->set('VT_EXT', 'external');
+    ($this->write)('production.env', "VT_EXT=vault\nVT_NEW=1\n");
+
+    expect(($this->boot)()->load('production', null))->toBe(['VT_NEW'])
+        ->and($this->repo->get('VT_EXT'))->toBe('external');
+});
+
+it('does not override a value loaded from .env into the same repository', function (): void {
+    // ImmutableWriter lets a writer overwrite what it loaded itself, so the explicit has() filter matters
+    (new Loader)->load($this->repo, (new Parser)->parse("VT_DOTENV=from-dotenv\n"));
+    ($this->write)('production.env', "VT_DOTENV=from-vault\n");
+
+    ($this->boot)()->load('production', null);
+
+    expect($this->repo->get('VT_DOTENV'))->toBe('from-dotenv');
+});
+
+it('interpolates plain values but keeps decrypted ones literal', function (): void {
+    $this->repo->set('APP_NAME', 'djpromo');
+    ($this->write)('production.env', 'URL=https://${APP_NAME}.pl'."\n".'RAW='.($this->seal)('${APP_NAME}')."\n");
+
+    ($this->boot)(['VAULT_DECRYPTION_KEY' => $this->pair->secretKey()])->load('production', null);
+
+    expect($this->repo->get('URL'))->toBe('https://djpromo.pl')
+        ->and($this->repo->get('RAW'))->toBe('${APP_NAME}');
+});
+
+it('throws listing names when the key is missing', function (): void {
+    ($this->write)('production.env', 'A='.($this->seal)('TOPSECRET')."\nB=x\nC=".($this->seal)('y')."\n");
+
+    try {
+        ($this->boot)()->load('production', null);
+        $this->fail('expected exception');
+    } catch (VaultException $e) {
+        expect($e->getMessage())->toContain('A, C')->not->toContain('TOPSECRET');
+    }
+
+    expect($this->repo->has('B'))->toBeFalse();
+});
+
+it('loads only plain entries with skip-encrypted', function (): void {
+    ($this->write)('production.env', 'A='.($this->seal)('x')."\nB=plain\n");
+
+    expect(($this->boot)([], true)->load('production', null))->toBe(['B']);
+});
+
+it('skips encrypted entries silently when tolerating a missing key', function (): void {
+    ($this->write)('production.env', 'A='.($this->seal)('x')."\nB=plain\n");
+
+    expect(($this->boot)([], false, true)->load('production', null))->toBe(['B']);
+});
+
+it('needs no key for a plain-only layer', function (): void {
+    ($this->write)('production.env', "B=plain\n");
+
+    expect(($this->boot)()->load('production', null))->toBe(['B']);
+});
+
+it('needs no key when the encrypted entry is already defined', function (): void {
+    $this->repo->set('A', 'external');
+    ($this->write)('production.env', 'A='.($this->seal)('x')."\n");
+
+    expect(($this->boot)()->load('production', null))->toBe([]);
+});
+
+it('does not run the key command when nothing needs decrypting', function (): void {
+    ($this->write)('production.env', "B=plain\n");
+
+    expect(($this->boot)(['VAULT_DECRYPTION_KEY_COMMAND' => 'exit 9'])->load('production', null))->toBe(['B']);
+});
+
+it('throws on a wrong key without leaking values', function (): void {
+    ($this->write)('production.env', 'A='.($this->seal)('TOPSECRET')."\n");
+
+    try {
+        ($this->boot)(['VAULT_DECRYPTION_KEY' => KeyPair::generate()->secretKey()])->load('production', null);
+        $this->fail('expected exception');
+    } catch (VaultException $e) {
+        expect($e->getMessage())->toContain('"A"')->not->toContain('TOPSECRET');
+    }
+});
+
+it('applies variant layers', function (): void {
+    ($this->write)('production.env', "A=base\n");
+    ($this->write)('production.app.env', "A=app\n");
+
+    ($this->boot)()->load('production', 'app');
+
+    expect($this->repo->get('A'))->toBe('app');
+});

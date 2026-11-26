@@ -1,0 +1,31 @@
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__.'/VaultCommandTestCase.php';
+
+beforeEach(fn () => vaultTestSetup());
+afterEach(fn () => vaultTestTeardown());
+
+it('removes a key and keeps the rest of the file', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "# keep\nA=1\nB=2\n");
+
+    $this->artisan('vault:remove', ['env' => 'staging', 'key' => 'A'])->assertSuccessful();
+
+    expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe("# keep\nB=2\n");
+});
+
+it('removes from a variant layer', function (): void {
+    file_put_contents(vaultTestDir().'/staging.web.env', "A=1\n");
+
+    $this->artisan('vault:remove', ['env' => 'staging', 'key' => 'A', '--variant' => 'web'])->assertSuccessful();
+
+    expect(file_get_contents(vaultTestDir().'/staging.web.env'))->toBe('');
+});
+
+it('fails when the key or file does not exist', function (): void {
+    $this->artisan('vault:remove', ['env' => 'staging', 'key' => 'A'])->assertFailed();
+
+    file_put_contents(vaultTestDir().'/staging.env', "B=2\n");
+    $this->artisan('vault:remove', ['env' => 'staging', 'key' => 'A'])->assertFailed();
+});

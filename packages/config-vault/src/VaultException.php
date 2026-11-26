@@ -1,0 +1,83 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Support\Vault;
+
+/**
+ * Messages may contain key names and file paths, never values or key material.
+ */
+final class VaultException extends \RuntimeException
+{
+    /**
+     * @param  list<string>  $keys
+     */
+    public static function missingKey(string $env, array $keys): self
+    {
+        return new self(sprintf(
+            'Vault: no decryption key for environment "%s", but these entries are encrypted: %s. '
+            .'Set VAULT_DECRYPTION_KEY, VAULT_DECRYPTION_KEY_COMMAND or create vault/%s.decrypt.key '
+            .'(or set VAULT_SKIP_ENCRYPTED=1 to load plain entries only).',
+            $env,
+            implode(', ', $keys),
+            $env,
+        ));
+    }
+
+    public static function cannotDecrypt(string $name, string $env): self
+    {
+        return new self(sprintf(
+            'Vault: cannot decrypt "%s" in environment "%s" (wrong key or corrupted value).',
+            $name,
+            $env,
+        ));
+    }
+
+    public static function invalidFile(string $path, string $reason): self
+    {
+        return new self(sprintf('Vault: invalid file %s: %s', $path, $reason));
+    }
+
+    public static function missingPublicKey(string $env): self
+    {
+        return new self(sprintf(
+            'Vault: public key for environment "%s" not found (vault/%s.public.key). Generate it with vault:keys.',
+            $env,
+            $env,
+        ));
+    }
+
+    public static function invalidKey(string $reason): self
+    {
+        return new self('Vault: invalid key: '.$reason);
+    }
+
+    public static function invalidEncryptedValue(string $reason): self
+    {
+        return new self('Vault: invalid encrypted value: '.$reason);
+    }
+
+    public static function invalidName(string $kind, string $name): self
+    {
+        return new self(sprintf('Vault: invalid %s name "%s".', $kind, $name));
+    }
+
+    public static function keyCommandFailed(string $env, ?int $exitCode = null, ?string $reason = null): self
+    {
+        return new self(sprintf(
+            'Vault: VAULT_DECRYPTION_KEY_COMMAND for environment "%s" failed%s%s.',
+            $env,
+            $exitCode !== null ? sprintf(' (exit code %d)', $exitCode) : '',
+            $reason !== null ? ': '.$reason : '',
+        ));
+    }
+
+    public static function keyMismatch(string $env, string $source): self
+    {
+        return new self(sprintf(
+            'Vault: the decryption key from %s does not match vault/%s.public.key (wrong environment key?).',
+            $source,
+            $env,
+        ));
+    }
+}

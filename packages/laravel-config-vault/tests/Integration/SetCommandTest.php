@@ -1,0 +1,82 @@
+<?php
+
+declare(strict_types=1);
+
+use Support\Vault\Vault;
+
+require_once __DIR__.'/VaultCommandTestCase.php';
+
+beforeEach(fn () => vaultTestSetup());
+afterEach(fn () => vaultTestTeardown());
+
+it('sets a plain value', function (): void {
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'APP_NAME', 'value' => 'My App', '--plain' => true])->assertSuccessful();
+
+    $entries = (new Vault(vaultTestDir()))->entries('staging', null);
+    expect($entries['APP_NAME']->rawValue)->toBe('My App')->and($entries['APP_NAME']->encrypted)->toBeFalse();
+});
+
+it('encrypts a value from the argument using only the public key', function (): void {
+    $pair = vaultTestKeys('staging', withSecretFile: false);
+
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'DB_PASSWORD', 'value' => 's3cr$t'])
+        ->expectsOutputToContain('shell history')
+        ->assertSuccessful();
+
+    $entry = (new Vault(vaultTestDir()))->entries('staging', null)['DB_PASSWORD'];
+    expect($entry->encrypted)->toBeTrue()->and($pair->open($entry->rawValue))->toBe('s3cr$t');
+    expect(file_get_contents(vaultTestDir().'/staging.env'))->not->toContain('s3cr');
+});
+
+it('asks for the value with a hidden prompt', function (): void {
+    $pair = vaultTestKeys('staging');
+
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'API_TOKEN'])
+        ->expectsQuestion('Value for API_TOKEN', 'from-prompt')
+        ->assertSuccessful();
+
+    expect($pair->open((new Vault(vaultTestDir()))->entries('staging', null)['API_TOKEN']->rawValue))->toBe('from-prompt');
+});
+
+it('asks for a plain value with a text prompt', function (): void {
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'MAIL_HOST', '--plain' => true])
+        ->expectsQuestion('Value for MAIL_HOST', 'smtp.example.com')
+        ->assertSuccessful();
+
+    expect((new Vault(vaultTestDir()))->entries('staging', null)['MAIL_HOST']->rawValue)->toBe('smtp.example.com');
+});
+
+it('writes to the variant layer and reports the override', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "FOO=base\n");
+    file_put_contents(vaultTestDir().'/default.env', "FOO=default\n");
+
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'FOO', 'value' => 'web', '--plain' => true, '--variant' => 'web'])
+        ->expectsOutputToContain('staging.web.env')
+        ->expectsOutputToContain('Overrides the value from')
+        ->assertSuccessful();
+
+    expect(file_get_contents(vaultTestDir().'/staging.web.env'))->toBe("FOO=web\n")
+        ->and(file_get_contents(vaultTestDir().'/staging.env'))->toBe("FOO=base\n");
+});
+
+it('reports when a variant layer shadows the new value', function (): void {
+    file_put_contents(vaultTestDir().'/staging.web.env', "FOO=web\n");
+
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'FOO', 'value' => 'base', '--plain' => true])
+        ->expectsOutputToContain('Shadowed by the value in')
+        ->assertSuccessful();
+});
+
+it('rejects invalid key names', function (string $name): void {
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => $name, 'value' => 'x', '--plain' => true])->assertFailed();
+    expect(is_file(vaultTestDir().'/staging.env'))->toBeFalse();
+})->with(['lower', '1ABC', 'A-B', 'A B']);
+
+it('fails to encrypt without a public key', function (): void {
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'SECRET', 'value' => 'x'])->assertFailed();
+});
+
+it('never writes to default.env', function (): void {
+    $this->artisan('vault:set', ['env' => 'default', 'key' => 'X', 'value' => 'x', '--plain' => true])->assertFailed();
+    expect(is_file(vaultTestDir().'/default.env'))->toBeFalse();
+});
