@@ -11,7 +11,7 @@ beforeEach(fn () => vaultTestSetup());
 afterEach(fn () => vaultTestTeardown());
 
 it('sets a plain value', function (): void {
-    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'APP_NAME', 'value' => 'My App', '--plain' => true])->assertSuccessful();
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'APP_NAME', 'value' => 'My App', '--plain' => true, '--create' => true])->assertSuccessful();
 
     $entries = (new Vault(vaultTestDir()))->entries('staging', null);
     expect($entries['APP_NAME']->rawValue)->toBe('My App')->and($entries['APP_NAME']->encrypted)->toBeFalse();
@@ -40,7 +40,7 @@ it('asks for the value with a hidden prompt', function (): void {
 });
 
 it('asks for a plain value with a text prompt', function (): void {
-    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'MAIL_HOST', '--plain' => true])
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'MAIL_HOST', '--plain' => true, '--create' => true])
         ->expectsQuestion('Value for MAIL_HOST', 'smtp.example.com')
         ->assertSuccessful();
 
@@ -63,7 +63,7 @@ it('writes to the variant layer and reports the override', function (): void {
 it('reports when a variant layer shadows the new value', function (): void {
     file_put_contents(vaultTestDir().'/staging.web.env', "FOO=web\n");
 
-    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'FOO', 'value' => 'base', '--plain' => true])
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'FOO', 'value' => 'base', '--plain' => true, '--create' => true])
         ->expectsOutputToContain('Shadowed by the value in')
         ->assertSuccessful();
 });
@@ -83,18 +83,18 @@ it('never writes to default.env', function (): void {
 });
 
 it('rejects an empty value unless --allow-empty', function (): void {
-    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'EMPTY', 'value' => '', '--plain' => true])
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'EMPTY', 'value' => '', '--plain' => true, '--create' => true])
         ->expectsOutputToContain('Empty value rejected')
         ->assertFailed();
     expect(is_file(vaultTestDir().'/staging.env'))->toBeFalse();
 
-    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'EMPTY', 'value' => '', '--plain' => true, '--allow-empty' => true])->assertSuccessful();
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'EMPTY', 'value' => '', '--plain' => true, '--allow-empty' => true, '--create' => true])->assertSuccessful();
 
     expect((new Vault(vaultTestDir()))->entries('staging', null)['EMPTY']->rawValue)->toBe('');
 });
 
 it('rejects an empty prompt answer', function (): void {
-    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'EMPTY', '--plain' => true])
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'EMPTY', '--plain' => true, '--create' => true])
         ->expectsQuestion('Value for EMPTY', '')
         ->assertFailed();
 });
@@ -122,21 +122,33 @@ it('rejects an empty piped stdin', function (): void {
 it('accepts an empty piped stdin with --allow-empty', function (): void {
     vaultTestStdin('');
 
-    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'PIPED', '--plain' => true, '--allow-empty' => true])->assertSuccessful();
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'PIPED', '--plain' => true, '--allow-empty' => true, '--create' => true])->assertSuccessful();
 
     expect((new Vault(vaultTestDir()))->entries('staging', null)['PIPED']->rawValue)->toBe('');
 });
 
 it('rejects a plain value that looks like an encrypted one', function (string $value): void {
-    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'X', 'value' => $value, '--plain' => true])
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'X', 'value' => $value, '--plain' => true, '--create' => true])
         ->expectsOutputToContain('must not start with "vault:"')
         ->assertFailed();
 
     expect(file_exists(vaultTestDir().'/staging.env'))->toBeFalse();
 })->with(['vault:v1:AAAA', 'vault:whatever']);
 
-it('rejects a key name with a trailing newline', function (): void {
-    $this->artisan('vault:set', ['env' => 'staging', 'key' => "X\n", 'value' => 'a', '--plain' => true])->assertFailed();
+it('creates a new environment with --plain only when asked or when it has a key pair', function (): void {
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'A', 'value' => '1', '--plain' => true])
+        ->expectsOutputToContain('unknown environment "staging"')
+        ->assertFailed();
+    expect(is_file(vaultTestDir().'/staging.env'))->toBeFalse();
+
+    vaultTestKeys('staging');
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'A', 'value' => '1', '--plain' => true])->assertSuccessful();
+});
+
+it('checks the public key before asking for an encrypted value', function (): void {
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'SECRET'])
+        ->expectsOutputToContain('public key for environment "staging" not found')
+        ->assertFailed();
 });
 
 it('binds the encrypted value to the environment and the key name', function (): void {

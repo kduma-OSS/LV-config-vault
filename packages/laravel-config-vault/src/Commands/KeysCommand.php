@@ -8,8 +8,8 @@ use Support\Vault\AtomicFile;
 use Support\Vault\KeyPair;
 use Support\Vault\KeyResolver;
 use Support\Vault\Vault;
+use Support\Vault\VaultEntry;
 use Support\Vault\VaultException;
-use Support\Vault\VaultLock;
 use Symfony\Component\Process\ExecutableFinder;
 use Symfony\Component\Process\Process;
 
@@ -24,15 +24,8 @@ class KeysCommand extends VaultCommand
     #[\Override]
     protected function perform(): int
     {
-        $env = $this->envArgument();
+        $env = $this->envArgument(mustExist: false);
         $vault = $this->vault();
-
-        // the whole operation (checks, prompts, staging, commit) runs under the lock of vault:set/remove, no waiting
-        return VaultLock::run($vault->directory(), fn (): int => $this->generate($env, $vault), wait: false);
-    }
-
-    private function generate(string $env, Vault $vault): int
-    {
         $rotate = (bool) $this->option('rotate');
         $force = (bool) $this->option('force');
         $publicPath = $vault->publicKeyPath($env);
@@ -89,7 +82,7 @@ class KeysCommand extends VaultCommand
         $decryptPath = $vault->directory().'/'.$env.'.decrypt.key';
         $agePath = $decryptPath.'.age';
 
-        // Everything is computed and staged first; the files are renamed into place only when all of it worked.
+        // Everything is computed first; the files are then written one by one: private key, layers, public key.
         $layers = $rotate ? $this->reencrypt($vault, $env, $pair) : [];
         $wrapped = $age !== null ? $this->wrapWithAge($age, $recipients, $pair) : null;
         $files = [
@@ -100,14 +93,25 @@ class KeysCommand extends VaultCommand
 
         $backup = $decryptPath.'.bak';
         $hadOldKey = is_file($decryptPath);
-        $this->writeAll($files, $hadOldKey ? $decryptPath : null, $backup);
+
+        if ($hadOldKey) {
+            AtomicFile::write($backup, (string) file_get_contents($decryptPath), 0600);
+        }
+
+        try {
+            foreach ($files as [$path, $content, $mode]) {
+                AtomicFile::write($path, $content, $mode);
+            }
+        } catch (VaultException $e) {
+            throw VaultException::writeFailed($e->getMessage(), $hadOldKey ? $backup : null);
+        }
 
         if ($wrapped !== null && $exists && is_file($decryptPath)) {
             unlink($decryptPath);
             $this->components->warn(basename($decryptPath).' belonged to the old key pair and was removed.');
         }
 
-        if ($hadOldKey) { // every rename succeeded, the old key is no longer needed
+        if ($hadOldKey) { // everything was written, the old key is no longer needed
             unlink($backup);
         }
 
@@ -115,43 +119,6 @@ class KeysCommand extends VaultCommand
         $this->printInstructions($env, $pair, $wrapped !== null, (bool) $this->option('show'), $rotate, count($layers));
 
         return self::SUCCESS;
-    }
-
-    /**
-     * Stages all files as temporary files, then renames them in the given order
-     * (private key, layers, public key). A failure while staging leaves everything untouched.
-     * The old private key is copied to $backup first. A failure while renaming keeps the not yet renamed
-     * temporary files and the backup, and reports them: the vault is then half rotated and needs manual recovery.
-     *
-     * @param  list<array{0: string, 1: string, 2: int|null}>  $files  path, content, mode
-     */
-    private function writeAll(array $files, ?string $oldKey, string $backup): void
-    {
-        $staged = [];
-
-        try {
-            foreach ($files as [$path, $content, $mode]) {
-                $staged[$path] = AtomicFile::stage($path, $content, $mode);
-            }
-
-            if ($oldKey !== null) {
-                AtomicFile::write($backup, (string) file_get_contents($oldKey), 0600);
-            }
-        } catch (\Throwable $e) {
-            array_map(AtomicFile::discard(...), $staged);
-
-            throw $e;
-        }
-
-        foreach ($staged as $path => $tmp) {
-            try {
-                AtomicFile::commit($tmp, $path);
-            } catch (VaultException) {
-                throw VaultException::commitFailed(array_values($staged), is_file($backup) ? $backup : null);
-            }
-
-            unset($staged[$path]);
-        }
     }
 
     /**
@@ -165,39 +132,22 @@ class KeysCommand extends VaultCommand
             $vault->readLayer($vault->defaultPath()); // rejects encrypted values
         }
 
-        $encrypted = [];
-
-        foreach ($vault->environmentLayerPaths($env) as $path) {
-            $names = array_filter($vault->readLayer($path), static fn ($entry): bool => $entry->encrypted);
-
-            if ($names !== []) {
-                $encrypted[$path] = $names;
-            }
-        }
-
-        if ($encrypted === []) {
-            return [];
-        }
-
-        $old = $this->resolver()->resolve($env);
-
-        if ($old === null) {
-            $names = array_merge(...array_map(array_keys(...), array_values($encrypted)));
-
-            throw VaultException::missingKey($env, array_map(strval(...), $names));
-        }
-
-        $editor = $this->editor();
         $contents = [];
 
-        foreach ($encrypted as $path => $entries) {
-            $values = [];
+        foreach ($vault->environmentLayerPaths($env) as $path) {
+            $encrypted = array_filter($vault->readLayer($path), static fn (VaultEntry $entry): bool => $entry->encrypted);
 
-            foreach ($entries as $name => $entry) {
-                $values[(string) $name] = KeyPair::seal($env, (string) $name, $old->openEntry($entry, $env), $new->publicKey());
+            if ($encrypted === []) {
+                continue;
             }
 
-            $contents[$path] = $editor->render($path, $values);
+            $values = [];
+
+            foreach ($vault->decrypt($env, $encrypted, $this->resolver()) as $name => $plain) {
+                $values[(string) $name] = KeyPair::seal($env, (string) $name, $plain, $new->publicKey());
+            }
+
+            $contents[$path] = $this->editor()->render($path, $values);
         }
 
         return $contents;

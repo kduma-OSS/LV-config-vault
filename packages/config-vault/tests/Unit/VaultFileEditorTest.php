@@ -21,7 +21,6 @@ it('round trips tricky values', function (string $value): void {
     $editor = new VaultFileEditor;
     $editor->set($this->file, 'KEY', $value);
 
-    expect($editor->get($this->file, 'KEY'))->toBe($value);
     expect((new Parser)->parse(file_get_contents($this->file))[0]->getValue()->get()->getChars())->toBe($value);
 })->with([
     'empty' => [''],
@@ -77,14 +76,10 @@ it('appends after a file without trailing newline and keeps CRLF', function (): 
     expect(file_get_contents($this->file))->toBe("A=9\r\nB=2\nC=3\n");
 });
 
-it('does not match keys by prefix and returns null for missing', function (): void {
+it('does not match keys by prefix', function (): void {
     file_put_contents($this->file, "KEY_LONG=1\n");
-    $editor = new VaultFileEditor;
 
-    expect($editor->get($this->file, 'KEY'))->toBeNull()
-        ->and($editor->get($this->dir.'/missing.env', 'KEY'))->toBeNull();
-
-    $editor->set($this->file, 'KEY', '2');
+    (new VaultFileEditor)->set($this->file, 'KEY', '2');
     expect(file_get_contents($this->file))->toBe("KEY_LONG=1\nKEY=2\n");
 });
 
@@ -122,35 +117,10 @@ it('refuses to set a key that sits inside a multi-line quoted value', function (
         ->and(file_get_contents($this->file))->toBe($original);
 });
 
-it('quotes interpolations only where they are real references', function (): void {
-    $editor = new VaultFileEditor;
-
-    expect($editor->format('a${X}b', [1]))->toBe('"a${X}b"')
-        ->and($editor->format('${X}', []))->toBe('"\\${X}"')
-        ->and($editor->format('ż${X}', [1]))->toBe('"ż${X}"');
-});
-
 it('writes through a temporary file and keeps no stray files', function (): void {
     (new VaultFileEditor)->set($this->file, 'A', '1');
 
-    expect(glob($this->dir.'/.vault-*'))->toBe([])
-        ->and(is_file($this->dir.'/.lock'))->toBeTrue();
-});
-
-it('waits for the exclusive lock held by another process', function (): void {
-    $code = '$h = fopen('.var_export($this->dir.'/.lock', true).', "c"); flock($h, LOCK_EX); echo "ready\n"; usleep(800000);';
-    $child = proc_open([PHP_BINARY, '-r', $code], [1 => ['pipe', 'w']], $pipes);
-    fgets($pipes[1]);
-
-    $started = microtime(true);
-    (new VaultFileEditor)->set($this->file, 'A', '1');
-    $elapsed = microtime(true) - $started;
-
-    fclose($pipes[1]);
-    proc_close($child);
-
-    expect($elapsed)->toBeGreaterThan(0.4)
-        ->and(file_get_contents($this->file))->toBe("A=1\n");
+    expect(glob($this->dir.'/.vault-*'))->toBe([]);
 });
 
 it('quotes a value that ends with a newline instead of treating it as simple', function (): void {
@@ -159,16 +129,5 @@ it('quotes a value that ends with a newline instead of treating it as simple', f
     expect($editor->format("abc\n"))->toBe('"abc\n"');
 
     $editor->set($this->file, 'KEY', "abc\n");
-    expect($editor->get($this->file, 'KEY'))->toBe("abc\n");
+    expect((new Parser)->parse(file_get_contents($this->file))[0]->getValue()->get()->getChars())->toBe("abc\n");
 });
-
-it('reads a value from a full parse of the file', function (): void {
-    file_put_contents($this->file, "A=1\nKEY=\"first\"\nB=\"x\nKEY=inside\"\nKEY=last\n");
-
-    expect((new VaultFileEditor)->get($this->file, 'KEY'))->toBe('last')
-        ->and((new VaultFileEditor)->get($this->file, 'MISSING'))->toBeNull();
-});
-
-it('rejects a key name with a trailing newline', function (): void {
-    (new VaultFileEditor)->get($this->file, "KEY\n");
-})->throws(VaultException::class);

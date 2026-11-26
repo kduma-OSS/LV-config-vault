@@ -16,6 +16,7 @@ it('removes a key and keeps the rest of the file', function (): void {
 });
 
 it('removes from a variant layer', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "B=2\n");
     file_put_contents(vaultTestDir().'/staging.web.env', "A=1\n");
 
     $this->artisan('vault:remove', ['env' => 'staging', 'key' => 'A', '--variant' => 'web'])->assertSuccessful();
@@ -39,4 +40,8 @@ it('refuses to remove a key inside a multi-line quoted value and leaves the file
         ->assertFailed();
 
     expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe($original);
+});
+
+it('fails for an unknown environment', function (): void {
+    $this->artisan('vault:remove', ['env' => 'nope', 'key' => 'A'])->expectsOutputToContain('unknown environment "nope"')->assertFailed();
 });

@@ -7,7 +7,6 @@ namespace App\Console\Commands\Vault;
 use Illuminate\Console\Command;
 use Support\Vault\KeyResolver;
 use Support\Vault\Vault;
-use Support\Vault\VaultEntry;
 use Support\Vault\VaultException;
 use Support\Vault\VaultFileEditor;
 
@@ -46,7 +45,7 @@ abstract class VaultCommand extends Command
         return new VaultFileEditor;
     }
 
-    protected function envArgument(): string
+    protected function envArgument(bool $mustExist = true): string
     {
         $env = (string) $this->argument('env');
 
@@ -54,34 +53,17 @@ abstract class VaultCommand extends Command
             throw VaultException::invalidName('environment', $env);
         }
 
+        if ($mustExist && ! $this->vault()->isKnownEnvironment($env)) {
+            throw VaultException::unknownEnvironment($env);
+        }
+
         return $env;
     }
 
-    /**
-     * Decrypts the encrypted entries; the key is needed only when there are any.
-     *
-     * @param  array<string, VaultEntry>  $entries
-     * @return array<string, string> name => plaintext value
-     */
-    protected function decryptAll(string $env, array $entries): array
+    protected function variantOption(): ?string
     {
-        $encrypted = array_filter($entries, static fn (VaultEntry $e): bool => $e->encrypted);
-        $key = null;
+        $variant = $this->options()['variant'] ?? null; // not every vault command has --variant
 
-        if ($encrypted !== []) {
-            $key = $this->resolver()->resolve($env);
-
-            if ($key === null) {
-                throw VaultException::missingKey($env, array_keys($encrypted));
-            }
-        }
-
-        $values = [];
-
-        foreach ($entries as $name => $entry) {
-            $values[$name] = $key !== null && $entry->encrypted ? $key->openEntry($entry, $env) : $entry->rawValue;
-        }
-
-        return $values;
+        return is_string($variant) && $variant !== '' ? $variant : null;
     }
 }

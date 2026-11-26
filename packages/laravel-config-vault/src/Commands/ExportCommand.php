@@ -4,20 +4,19 @@ declare(strict_types=1);
 
 namespace App\Console\Commands\Vault;
 
-use Dotenv\Parser\Value;
+use Dotenv\Repository\Adapter\ArrayAdapter;
+use Dotenv\Repository\RepositoryBuilder;
 use Support\Vault\AtomicFile;
-use Support\Vault\VaultEntry;
+use Support\Vault\VaultBootstrapper;
 use Symfony\Component\Console\Output\OutputInterface;
 
 class ExportCommand extends VaultCommand
 {
-    use ReadsVariant;
-
     #[\Override]
     protected $signature = 'vault:export {env : Environment name} {--variant= : Server variant layer} {--output= : Write to this file (0600) instead of stdout}';
 
     #[\Override]
-    protected $description = 'Export the merged, decrypted config vault as a dotenv file';
+    protected $description = 'Export the merged, decrypted config vault as a dotenv file of resolved literal values';
 
     #[\Override]
     protected function perform(): int
@@ -34,15 +33,16 @@ class ExportCommand extends VaultCommand
             }
         }
 
+        // the values exactly as the app sees them: loaded like at boot (layers, decryption, ${VAR} interpolation) into a scratch repository
+        $repository = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
         $editor = $this->editor();
-        $entries = $this->vault()->entries($env, $this->variantOption());
         $lines = [];
         $expected = [];
 
-        foreach ($this->decryptAll($env, $entries) as $name => $value) {
-            $interpolations = $this->interpolations($entries[$name]);
-            $lines[] = $name.'='.$editor->format($value, $interpolations)."\n";
-            $expected[$name] = [$value, $interpolations];
+        foreach ((new VaultBootstrapper($this->vault(), $repository, $this->resolver()))->load($env, $this->variantOption()) as $name) {
+            $value = (string) $repository->get($name);
+            $lines[] = $name.'='.$editor->format($value)."\n";
+            $expected[$name] = [$value, []];
         }
 
         // the same round trip check as vault:set: what we print must load to exactly these values
@@ -98,17 +98,5 @@ class ExportCommand extends VaultCommand
         }
 
         return $resolved;
-    }
-
-    /**
-     * Plain entries keep their ${VAR} references, so the export loads like the vault does.
-     *
-     * @return list<int>
-     */
-    private function interpolations(VaultEntry $entry): array
-    {
-        return $entry->encrypted
-            ? []
-            : $entry->entry->getValue()->map(static fn (Value $value): array => array_values($value->getVars()))->getOrElse([]);
     }
 }

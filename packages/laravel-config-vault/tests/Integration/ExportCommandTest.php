@@ -7,7 +7,6 @@ use Dotenv\Parser\Parser;
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
 use Support\Vault\KeyPair;
-use Support\Vault\Vault;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
 
@@ -126,34 +125,6 @@ it('overwrites an existing output file and tightens its mode to 0600', function 
     expect(fileperms($this->out) & 0777)->toBe(0600)->and(file_get_contents($this->out))->toContain('APP_NAME=Staging');
 });
 
-it('round trips a value that mixes literal and active ${X} references', function (): void {
-    // the literal \${X} and the active ${X} sit in one value
-    file_put_contents(vaultTestDir().'/staging.env', "X=real\nMIX=\"lit \\\${X} act \${X} \\\\ \\\"q\\\"\"\n");
-    $entries = (new Vault(vaultTestDir()))->entries('staging', null);
-    expect($entries['MIX']->rawValue)->toBe('lit ${X} act ${X} \\ "q"');
-
-    $this->artisan('vault:export', ['env' => 'staging', '--output' => $this->out])->assertSuccessful();
-
-    $repository = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
-    (new Loader)->load($repository, (new Parser)->parse(file_get_contents($this->out)));
-    $original = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
-    (new Loader)->load($original, (new Parser)->parse(file_get_contents(vaultTestDir().'/staging.env')));
-
-    expect($repository->get('MIX'))->toBe('lit ${X} act real \\ "q"')
-        ->and($repository->get('MIX'))->toBe($original->get('MIX'));
-});
-
-it('keeps multibyte text before an active reference intact', function (): void {
-    file_put_contents(vaultTestDir().'/staging.env', "X=real\nMB=\"zażółć \${X} \\\${X}\"\n");
-
-    $this->artisan('vault:export', ['env' => 'staging', '--output' => $this->out])->assertSuccessful();
-
-    $repository = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
-    (new Loader)->load($repository, (new Parser)->parse(file_get_contents($this->out)));
-
-    expect($repository->get('MB'))->toBe('zażółć real ${X}');
-});
-
 it('fails clearly without a key when values are encrypted', function (): void {
     unlink(vaultTestDir().'/staging.decrypt.key');
 
@@ -169,18 +140,22 @@ it('needs no key for plain-only vaults', function (): void {
     $this->artisan('vault:export', ['env' => 'staging'])->expectsOutputToContain('A=1')->assertSuccessful();
 });
 
-it('keeps ${VAR} interpolation of plain entries so the export loads like the vault', function (): void {
-    file_put_contents(vaultTestDir().'/staging.env', "APP_NAME=Staging\nMAIL_FROM_NAME=\"\${APP_NAME} Team\"\nLIT=\"a\\\\b \\\"q\\\" \\\$x\"\nS=".KeyPair::seal('staging', 'S', 'p${APP_NAME}', $this->pair->publicKey())."\n");
+it('exports the resolved values as literals, exactly as the app sees them', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "APP_NAME=Staging\nMAIL_FROM_NAME=\"\${APP_NAME} Team\"\nLIT=\"a\\\\b \\\"q\\\" \\\$x zażółć\"\nS=".KeyPair::seal('staging', 'S', 'p${APP_NAME}', $this->pair->publicKey())."\n");
 
     $this->artisan('vault:export', ['env' => 'staging', '--output' => $this->out])->assertSuccessful();
 
     $exported = file_get_contents($this->out);
-    expect($exported)->toContain('MAIL_FROM_NAME="${APP_NAME} Team"');
+    expect($exported)->toContain('MAIL_FROM_NAME="Staging Team"')->not->toContain('${APP_NAME} Team');
 
     $repository = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
     (new Loader)->load($repository, (new Parser)->parse($exported));
 
     expect($repository->get('MAIL_FROM_NAME'))->toBe('Staging Team')
-        ->and($repository->get('LIT'))->toBe('a\\b "q" $x')
+        ->and($repository->get('LIT'))->toBe('a\\b "q" $x zażółć')
         ->and($repository->get('S'))->toBe('p${APP_NAME}');
+});
+
+it('fails for an unknown environment', function (): void {
+    $this->artisan('vault:export', ['env' => 'nope'])->expectsOutputToContain('unknown environment "nope"')->assertFailed();
 });

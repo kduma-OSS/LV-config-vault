@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace Support\Vault;
 
+use Dotenv\Dotenv;
+use Dotenv\Exception\InvalidFileException;
 use Dotenv\Loader\Loader;
 use Dotenv\Parser\Entry;
 use Dotenv\Parser\Value;
 use Dotenv\Repository\RepositoryInterface;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\Env;
+use Symfony\Component\Console\Input\ArgvInput;
 use Symfony\Component\Console\Output\ConsoleOutput;
 
 /**
@@ -18,16 +21,31 @@ use Symfony\Component\Console\Output\ConsoleOutput;
  */
 final readonly class VaultBootstrapper
 {
-    private const array SOFT_COMMANDS = ['package:discover', 'list', 'help'];
+    /** Commands that never need decrypted values and must work without a key (and must not ask for it at boot). */
+    private const array SOFT_COMMANDS = ['config:clear', 'optimize:clear', 'vendor:publish', 'package:discover', 'list', 'help'];
 
     public function __construct(
-        private string $directory,
+        private Vault $vault,
         private RepositoryInterface $repository,
         private ?KeyResolver $keys = null,
     ) {}
 
     public static function boot(Application $app): void
     {
+        $console = $app->runningInConsole();
+        $input = $console ? new ArgvInput : null;
+        $command = $console ? self::commandName($_SERVER['argv'] ?? []) : null;
+
+        // vault:* commands work on the files, never on the loaded vault. With cached config Laravel skips .env,
+        // so it is loaded here to make VAULT_DECRYPTION_KEY from it visible.
+        if ($command !== null && str_starts_with($command, 'vault:')) {
+            if ($app->configurationIsCached()) {
+                self::loadDotenv($app);
+            }
+
+            return;
+        }
+
         if ($app->configurationIsCached()) {
             return;
         }
@@ -38,65 +56,61 @@ final readonly class VaultBootstrapper
             return;
         }
 
-        [$command, $argvEnv] = $app->runningInConsole() ? self::parseArgv($_SERVER['argv'] ?? []) : [null, null];
-
         // No guessing: Laravel would fall back to "production" here, the vault needs an explicit environment.
-        $env = $argvEnv ?? self::string('APP_ENV');
+        $argvEnv = $input?->getParameterOption('--env');
+        $env = is_string($argvEnv) && $argvEnv !== '' ? $argvEnv : self::string('APP_ENV');
 
         if ($env === null || ($env === 'testing' && ! self::truthy('VAULT_FORCE'))) {
             return;
         }
 
-        // These commands never decrypt anything and must work without a key (and must not ask for it at boot):
-        // vault:* manage the vault, package:discover runs in composer's post-autoload-dump, list/help/bare artisan only describe.
-        $soft = $app->runningInConsole()
-            && ($command === null || in_array($command, self::SOFT_COMMANDS, true) || str_starts_with($command, 'vault:'));
-        $keys = $soft || self::truthy('VAULT_SKIP_ENCRYPTED') ? null : new KeyResolver($vault->directory());
-
-        if ($keys !== null) {
-            $app->instance(KeyResolver::class, $keys);
-        }
+        // Exact command names only (abbreviations are not resolved). Bare artisan, --help and -h only describe.
+        $soft = $input !== null && ($command === null || in_array($command, self::SOFT_COMMANDS, true) || $input->hasParameterOption(['--help', '-h']));
+        $keys = $soft || self::truthy('VAULT_SKIP_ENCRYPTED') ? null : $app->make(KeyResolver::class);
 
         try {
-            (new self($vault->directory(), Env::getRepository(), $keys))->load($env, self::string('VAULT_VARIANT'));
+            (new self($vault, Env::getRepository(), $keys))->load($env, self::string('VAULT_VARIANT'));
         } catch (VaultException $e) {
             self::writeErrorAndDie($e);
         }
     }
 
     /**
-     * The command (first non-option token) and the value of --env / --env=, in either form.
-     * Other options are ignored, so a value-taking option before the command is the only thing that can fool this.
+     * The command: the first token that is not an option (nor the value of a space-separated --env).
      *
      * @param  array<int|string, mixed>  $argv
-     * @return array{0: string|null, 1: string|null}
      */
-    private static function parseArgv(array $argv): array
+    private static function commandName(array $argv): ?string
     {
-        $tokens = array_values(array_filter(array_slice($argv, 1), is_string(...)));
-        $command = null;
-        $env = null;
+        $skip = false;
 
-        foreach ($tokens as $i => $token) {
-            if ($token === '--') {
-                break;
-            }
-
-            if ($token === '--env' || str_starts_with($token, '--env=')) {
-                $env ??= $token === '--env' ? ($tokens[$i + 1] ?? null) : substr($token, 6);
-            } elseif ($command === null && $token !== '' && $token[0] !== '-' && ($tokens[$i - 1] ?? null) !== '--env') {
-                $command = $token;
+        foreach (array_slice($argv, 1) as $token) {
+            if ($skip) {
+                $skip = false;
+            } elseif ($token === '--env') {
+                $skip = true;
+            } elseif (is_string($token) && $token !== '' && $token[0] !== '-') {
+                return $token;
             }
         }
 
-        return [$command, $env !== null && $env !== '' ? $env : null];
+        return null;
+    }
+
+    private static function loadDotenv(Application $app): void
+    {
+        try {
+            Dotenv::create(Env::getRepository(), $app->environmentPath(), $app->environmentFile())->safeLoad();
+        } catch (InvalidFileException $e) {
+            self::writeErrorAndDie($e);
+        }
     }
 
     /**
      * Config is not loaded yet, so the exception handler cannot render anything useful.
      * Mirrors LoadEnvironmentVariables::writeErrorAndDie().
      */
-    private static function writeErrorAndDie(VaultException $e): never
+    private static function writeErrorAndDie(\Throwable $e): never
     {
         $output = (new ConsoleOutput)->getErrorOutput();
 
@@ -114,28 +128,18 @@ final readonly class VaultBootstrapper
     public function load(string $env, ?string $variant): array
     {
         $entries = array_filter(
-            (new Vault($this->directory))->entries($env, $variant),
+            $this->vault->entries($env, $variant),
             fn (VaultEntry $entry): bool => ! $this->repository->has($entry->name),
         );
 
-        $encrypted = array_filter($entries, static fn (VaultEntry $entry): bool => $entry->encrypted);
-        $key = null;
-
-        if ($encrypted !== [] && $this->keys !== null) {
-            $key = $this->keys->resolve($env);
-
-            if ($key === null) {
-                throw VaultException::missingKey($env, array_keys($encrypted));
-            }
-        }
-
+        $secrets = $this->keys === null ? [] : $this->vault->decrypt($env, array_filter($entries, static fn (VaultEntry $entry): bool => $entry->encrypted), $this->keys);
         $pending = [];
 
         foreach ($entries as $name => $entry) {
             if (! $entry->encrypted) {
                 $pending[$name] = $entry->entry;
-            } elseif ($key !== null) { // decrypted values are literal, they never interpolate
-                $pending[$name] = new Entry((string) $name, Value::blank()->append($key->openEntry($entry, $env), false));
+            } elseif (array_key_exists($name, $secrets)) { // decrypted values are literal, they never interpolate
+                $pending[$name] = new Entry((string) $name, Value::blank()->append($secrets[$name], false));
             }
         }
 

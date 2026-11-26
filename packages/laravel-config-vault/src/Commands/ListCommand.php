@@ -4,12 +4,11 @@ declare(strict_types=1);
 
 namespace App\Console\Commands\Vault;
 
+use Illuminate\Support\Env;
 use Support\Vault\VaultEntry;
 
 class ListCommand extends VaultCommand
 {
-    use ReadsVariant;
-
     #[\Override]
     protected $signature = 'vault:list {env : Environment name} {--variant= : Server variant layer} {--reveal : Decrypt encrypted values (needs the private key)}';
 
@@ -21,16 +20,18 @@ class ListCommand extends VaultCommand
     {
         $env = $this->envArgument();
         $entries = $this->vault()->entries($env, $this->variantOption());
-        $values = $this->option('reveal') ? $this->decryptAll($env, $entries) : [];
+        $values = $this->option('reveal') ? $this->vault()->decrypt($env, $entries, $this->resolver()) : [];
 
+        // The vault is not loaded for vault:* commands, so a name defined here comes from the real env or .env and wins over the vault.
         $this->table(
-            ['Key', 'Value', 'Type', 'Layer'],
+            ['Key', 'Value', 'Type', 'Layer', 'Overridden by env'],
             array_map(
                 fn (VaultEntry $entry): array => [
                     $entry->name,
                     $this->option('reveal') ? $values[$entry->name] : ($entry->encrypted ? '******' : $entry->rawValue),
                     $entry->encrypted ? 'encrypted' : 'plain',
                     $entry->layer,
+                    Env::getRepository()->has($entry->name) ? 'yes' : '',
                 ],
                 array_values($entries),
             ),

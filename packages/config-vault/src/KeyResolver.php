@@ -15,6 +15,7 @@ use Symfony\Component\Process\Process;
  *  2. VAULT_DECRYPTION_KEY_COMMAND_{NAME}  explicit command printing the key, must match
  *  3. VAULT_DECRYPTION_KEY                 generic (a server has one env); used only if it matches
  *                                          {E}.public.key (or there is no such file), otherwise ignored
+ *                                          (ignoredGenericKey() tells, for the "no key" message)
  *  4. vault/{E}.decrypt.key                must match
  *
  * Memoized per env.
@@ -28,6 +29,9 @@ final class KeyResolver
 
     /** @var array<string, KeyPair|null> */
     private array $resolved = [];
+
+    /** @var array<string, true> */
+    private array $ignoredGeneric = [];
 
     public function __construct(
         private readonly string $vaultDirectory,
@@ -55,6 +59,12 @@ final class KeyResolver
         }
 
         return $this->resolved[$env] = $this->find($env);
+    }
+
+    /** True when VAULT_DECRYPTION_KEY is set but belongs to another key pair than the env's public key. */
+    public function ignoredGenericKey(string $env): bool
+    {
+        return isset($this->ignoredGeneric[$env]);
     }
 
     private function find(string $env): ?KeyPair
@@ -87,6 +97,8 @@ final class KeyResolver
             if ($this->matchesPublicKey($env, $pair)) {
                 return $pair;
             }
+
+            $this->ignoredGeneric[$env] = true;
         }
 
         $file = $this->vaultDirectory.'/'.$env.'.decrypt.key';

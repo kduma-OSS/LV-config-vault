@@ -9,6 +9,7 @@ use Dotenv\Repository\RepositoryBuilder;
 use Dotenv\Repository\RepositoryInterface;
 use Support\Vault\KeyPair;
 use Support\Vault\KeyResolver;
+use Support\Vault\Vault;
 use Support\Vault\VaultBootstrapper;
 use Support\Vault\VaultException;
 
@@ -27,10 +28,10 @@ beforeEach(function (): void {
     $this->boot = function (array $env = []) {
         $keys = new KeyResolver($this->dir, fn (string $k): ?string => $env[$k] ?? null);
 
-        return new VaultBootstrapper($this->dir, $this->repo, $keys);
+        return new VaultBootstrapper(new Vault($this->dir), $this->repo, $keys);
     };
     // no key resolver: plain entries only
-    $this->bootPlain = fn () => new VaultBootstrapper($this->dir, $this->repo);
+    $this->bootPlain = fn () => new VaultBootstrapper(new Vault($this->dir), $this->repo);
 });
 
 afterEach(function (): void {

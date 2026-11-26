@@ -29,15 +29,15 @@ it('fails with a wrong key', function (): void {
 
 it('fails on tampered payload', function (): void {
     $pair = KeyPair::generate();
-    $raw = base64_decode(substr(KeyPair::seal('local', 'A', 'abc', $pair->publicKey()), 9));
+    $raw = base64_decode(substr(KeyPair::seal('local', 'A', 'abc', $pair->publicKey()), 18));
     $raw[strlen($raw) - 1] = $raw[strlen($raw) - 1] ^ "\x01";
 
-    $pair->open('local', 'A', 'vault:v1:'.base64_encode($raw));
+    $pair->open('local', 'A', 'vault:v1:'.KeyPair::keyId($pair->publicKey()).':'.base64_encode($raw));
 })->throws(VaultException::class);
 
 it('rejects bad prefix, version and base64', function (string $value): void {
     KeyPair::generate()->open('local', 'A', $value);
-})->with(['plain', 'vault:v2:AAAA', 'vault:v1:***not base64***', 'vault:v1:'])->throws(VaultException::class);
+})->with(['plain', 'vault:v2:AAAA', 'vault:v1:***not base64***', 'vault:v1:', 'vault:v1:AAAA', 'vault:v1:'.'0123abcd:'])->throws(VaultException::class);
 
 it('validates key length', function (): void {
     KeyPair::fromSecretKey(base64_encode('short'));
@@ -69,9 +69,24 @@ it('keeps NUL bytes inside the value', function (): void {
     expect($pair->open('local', 'A', KeyPair::seal('local', 'A', "a\0b\0", $pair->publicKey())))->toBe("a\0b\0");
 });
 
+it('puts the key id in the ciphertext and names both ids when the key differs', function (): void {
+    $pair = KeyPair::generate();
+    $other = KeyPair::generate();
+    $sealed = KeyPair::seal('local', 'A', 'a', $pair->publicKey());
+    $kid = KeyPair::keyId($pair->publicKey());
+
+    expect($sealed)->toStartWith('vault:v1:'.$kid.':')
+        ->and(KeyPair::ciphertextKeyId($sealed))->toBe($kid)
+        ->and(KeyPair::ciphertextKeyId('vault:v1:AAAA'))->toBeNull()
+        ->and(fn () => $other->open('local', 'A', $sealed))->toThrow(
+            VaultException::class,
+            sprintf('encrypted with a different key (kid %s, current %s)', $kid, KeyPair::keyId($other->publicKey())),
+        );
+});
+
 it('rejects a payload that was sealed without binding', function (): void {
     $pair = KeyPair::generate();
-    $legacy = 'vault:v1:'.base64_encode(sodium_crypto_box_seal('plain', base64_decode($pair->publicKey())));
+    $unbound = 'vault:v1:'.KeyPair::keyId($pair->publicKey()).':'.base64_encode(sodium_crypto_box_seal('plain', base64_decode($pair->publicKey())));
 
-    $pair->open('local', 'A', $legacy);
-})->throws(VaultException::class);
+    $pair->open('local', 'A', $unbound);
+})->throws(VaultException::class, 'different environment or key name');

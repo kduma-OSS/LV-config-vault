@@ -4,15 +4,15 @@ declare(strict_types=1);
 
 namespace App\Console\Commands\Vault;
 
+use Support\Vault\VaultException;
+
 use function Laravel\Prompts\password;
 use function Laravel\Prompts\text;
 
 class SetCommand extends VaultCommand
 {
-    use ReadsVariant;
-
     #[\Override]
-    protected $signature = 'vault:set {env : Environment name} {key : Variable name (A-Z, 0-9, _)} {value? : Value (prefer stdin or the prompt, an argument lands in shell history)} {--variant= : Server variant layer} {--plain : Store the value unencrypted} {--allow-empty : Accept an empty value}';
+    protected $signature = 'vault:set {env : Environment name} {key : Variable name (A-Z, 0-9, _)} {value? : Value (prefer stdin or the prompt, an argument lands in shell history)} {--variant= : Server variant layer} {--plain : Store the value unencrypted (as a literal, no ${VAR} references)} {--create : With --plain, allow creating a new environment} {--allow-empty : Accept an empty value}';
 
     #[\Override]
     protected $description = 'Set a value in the config vault (encrypted with the public key unless --plain)';
@@ -20,7 +20,7 @@ class SetCommand extends VaultCommand
     #[\Override]
     protected function perform(): int
     {
-        $env = $this->envArgument();
+        $env = $this->envArgument(mustExist: false);
         $name = (string) $this->argument('key');
 
         if (preg_match('/^[A-Z_][A-Z0-9_]*\z/', $name) !== 1) {
@@ -32,6 +32,14 @@ class SetCommand extends VaultCommand
         $plain = (bool) $this->option('plain');
         $vault = $this->vault();
         $path = $vault->layerPath($env, $this->variantOption());
+
+        if ($plain && ! $this->option('create') && ! $vault->isKnownEnvironment($env)) {
+            throw VaultException::unknownEnvironment($env);
+        }
+
+        if (! $plain) {
+            $vault->publicKey($env); // fail before asking for the value
+        }
 
         $value = $this->readValue($name, $plain);
 
@@ -94,31 +102,19 @@ class SetCommand extends VaultCommand
     private function reportOverlap(string $env, string $name, string $target): void
     {
         $vault = $this->vault();
-        $editor = $this->editor();
+        $default = $vault->defaultPath();
         $base = $vault->layerPath($env, null);
-        $variants = array_filter(
-            glob($vault->directory().'/'.$env.'.*.env') ?: [],
-            static fn (string $file): bool => $file !== $base,
-        );
 
-        $lower = [$vault->defaultPath()];
-        $higher = [];
-
-        if ($target === $base) {
-            $higher = $variants;
-        } else {
-            $lower[] = $base;
-        }
-
-        foreach ($lower as $file) {
-            if ($file !== $target && is_file($file) && $editor->get($file, $name) !== null) {
-                $this->components->twoColumnDetail('Overrides the value from', basename($file));
+        // default.env and the base layer sit below a variant, a variant sits above the base layer
+        foreach (array_filter([$default, ...$vault->environmentLayerPaths($env)], is_file(...)) as $path) {
+            if ($path === $target || ! array_key_exists($name, $vault->readLayer($path))) {
+                continue;
             }
-        }
 
-        foreach ($higher as $file) {
-            if ($file !== $target && $editor->get($file, $name) !== null) {
-                $this->components->twoColumnDetail('Shadowed by the value in', basename($file));
+            if ($path === $default || $path === $base) {
+                $this->components->twoColumnDetail('Overrides the value from', basename($path));
+            } elseif ($target === $base) {
+                $this->components->twoColumnDetail('Shadowed by the value in', basename($path));
             }
         }
     }

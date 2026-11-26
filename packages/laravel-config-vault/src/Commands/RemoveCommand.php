@@ -6,8 +6,6 @@ namespace App\Console\Commands\Vault;
 
 class RemoveCommand extends VaultCommand
 {
-    use ReadsVariant;
-
     #[\Override]
     protected $signature = 'vault:remove {env : Environment name} {key : Variable name} {--variant= : Server variant layer}';
 

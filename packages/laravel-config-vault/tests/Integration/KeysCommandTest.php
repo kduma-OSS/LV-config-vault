@@ -251,41 +251,16 @@ it('leaves everything untouched when age fails during rotation', function (): vo
     expect($snapshot())->toBe($before)->and(glob($dir.'/.vault-*'))->toBe([]);
 });
 
-it('keeps the staged files and the old key backup when a rename fails, and reports them', function (): void {
-    $old = vaultTestKeys('staging');
+it('tells how to recover when writing fails halfway', function (): void {
     $dir = vaultTestDir();
-    file_put_contents($dir.'/staging.env', 'A='.KeyPair::seal('staging', 'A', 'one', $old->publicKey())."\n");
-    mkdir($dir.'/staging.decrypt.key.age'); // the private key cannot be renamed into place
-    $before = [file_get_contents($dir.'/staging.env'), file_get_contents($dir.'/staging.public.key'), file_get_contents($dir.'/staging.decrypt.key')];
-    $bin = vaultFakeAge($dir, 'cat > /dev/null; echo ARMORED');
-
-    try {
-        $this->artisan('vault:keys', ['env' => 'staging', '--rotate' => true, '--wrap-age' => ['age1abc']])
-            ->expectsOutputToContain('kept for recovery')
-            ->assertFailed();
-    } finally {
-        vaultRemoveFakeAge($bin);
-    }
-
-    expect([file_get_contents($dir.'/staging.env'), file_get_contents($dir.'/staging.public.key'), file_get_contents($dir.'/staging.decrypt.key')])->toBe($before)
-        ->and(file_get_contents($dir.'/staging.decrypt.key.bak'))->toBe($before[2])
-        ->and(fileperms($dir.'/staging.decrypt.key.bak') & 0777)->toBe(0600)
-        ->and(glob($dir.'/.vault-*'))->toHaveCount(3); // key.age, layer, public key: nothing is deleted
-    rmdir($dir.'/staging.decrypt.key.age');
-});
-
-it('keeps the not yet renamed files when a later rename fails', function (): void {
-    $dir = vaultTestDir();
-    mkdir($dir.'/staging.public.key'); // generating a pair: the private key is renamed first, the public key then fails
+    mkdir($dir.'/staging.public.key'); // generating a pair: the private key is written first, the public key then fails
     file_put_contents($dir.'/staging.decrypt.key', "old\n");
 
     $this->artisan('vault:keys', ['env' => 'staging'])
-        ->expectsOutputToContain('kept for recovery')
+        ->expectsOutputToContain('git checkout -- vault/')
         ->assertFailed();
 
-    expect(file_get_contents($dir.'/staging.decrypt.key.bak'))->toBe("old\n")
-        ->and(file_get_contents($dir.'/staging.decrypt.key'))->not->toBe("old\n")
-        ->and(glob($dir.'/.vault-*'))->toHaveCount(1);
+    expect(file_get_contents($dir.'/staging.decrypt.key.bak'))->toBe("old\n");
     rmdir($dir.'/staging.public.key');
 });
 
@@ -298,25 +273,6 @@ it('removes the old key backup and leaves no temporary files after a successful 
 
     expect(file_exists($dir.'/staging.decrypt.key.bak'))->toBeFalse()
         ->and(glob($dir.'/.vault-*'))->toBe([]);
-});
-
-it('fails at once when another vault command holds the lock', function (): void {
-    $dir = vaultTestDir();
-    $lock = fopen($dir.'/.lock', 'c');
-    flock($lock, LOCK_EX);
-
-    try {
-        $this->artisan('vault:keys', ['env' => 'staging'])
-            ->expectsOutputToContain('another vault command is running')
-            ->assertFailed();
-    } finally {
-        flock($lock, LOCK_UN);
-        fclose($lock);
-    }
-
-    expect(file_exists($dir.'/staging.public.key'))->toBeFalse();
-
-    $this->artisan('vault:keys', ['env' => 'staging'])->assertSuccessful();
 });
 
 it('rejects an age recipient with a trailing newline', function (): void {

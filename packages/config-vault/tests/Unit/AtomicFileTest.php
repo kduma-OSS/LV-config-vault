@@ -23,16 +23,6 @@ it('writes the content with the requested mode', function (): void {
         ->and(glob($this->dir.'/.vault-*'))->toBe([]);
 });
 
-it('applies the mode to the temporary file before the content is written', function (): void {
-    $tmp = AtomicFile::stage($this->dir.'/secret', 'x', 0600);
-
-    expect(fileperms($tmp) & 0777)->toBe(0600)
-        ->and(is_file($this->dir.'/secret'))->toBeFalse();
-
-    AtomicFile::discard($tmp);
-    expect(is_file($tmp))->toBeFalse();
-});
-
 it('keeps the mode of an existing file when none is given', function (): void {
     file_put_contents($this->dir.'/f', 'old');
     chmod($this->dir.'/f', 0640);

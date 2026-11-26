@@ -76,6 +76,18 @@ it('returns null when the generic key does not match and nothing else exists', f
     expect($resolver->resolve('local'))->toBeNull();
 });
 
+it('remembers that a generic key of another key pair was ignored', function (): void {
+    file_put_contents($this->dir.'/local.public.key', KeyPair::generate()->publicKey()."\n");
+    $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY' => $this->pair->secretKey()]));
+
+    expect($resolver->ignoredGenericKey('local'))->toBeFalse()
+        ->and($resolver->resolve('local'))->toBeNull()
+        ->and($resolver->ignoredGenericKey('local'))->toBeTrue()
+        ->and(VaultException::missingKey('local', ['A'], true)->getMessage())
+        ->toContain('VAULT_DECRYPTION_KEY is set but does not match vault/local.public.key')
+        ->and(VaultException::missingKey('local', ['A'])->getMessage())->not->toContain('is set but');
+});
+
 it('throws on a mismatching explicit per-env key or command and on a mismatching file', function (string $how): void {
     file_put_contents($this->dir.'/local.public.key', KeyPair::generate()->publicKey()."\n");
     $env = match ($how) {

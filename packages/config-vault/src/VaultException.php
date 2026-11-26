@@ -11,28 +11,31 @@ final class VaultException extends \RuntimeException
 {
     /**
      * @param  list<string>  $keys
+     * @param  bool  $genericIgnored  VAULT_DECRYPTION_KEY is set, but belongs to another key pair
      */
-    public static function missingKey(string $env, array $keys): self
+    public static function missingKey(string $env, array $keys, bool $genericIgnored = false): self
     {
         return new self(sprintf(
             'Vault: no decryption key for environment "%s", but these entries are encrypted: %s. '
             .'Set VAULT_DECRYPTION_KEY_%s, VAULT_DECRYPTION_KEY_COMMAND_%s or VAULT_DECRYPTION_KEY, '
-            .'or create vault/%s.decrypt.key (or set VAULT_SKIP_ENCRYPTED=1 to load plain entries only).',
+            .'or create vault/%s.decrypt.key (or set VAULT_SKIP_ENCRYPTED=1 to load plain entries only).%s',
             $env,
             implode(', ', $keys),
             KeyResolver::variableSuffix($env),
             KeyResolver::variableSuffix($env),
             $env,
+            $genericIgnored ? sprintf(' VAULT_DECRYPTION_KEY is set but does not match vault/%s.public.key.', $env) : '',
         ));
     }
 
-    public static function cannotDecrypt(string $name, string $env): self
+    public static function cannotDecrypt(string $name, string $env, string $reason): self
     {
-        return new self(sprintf(
-            'Vault: cannot decrypt "%s" in environment "%s" (wrong key, corrupted value, or copied from another key or environment).',
-            $name,
-            $env,
-        ));
+        return new self(sprintf('Vault: cannot decrypt "%s" in environment "%s": %s.', $name, $env, $reason));
+    }
+
+    public static function unknownEnvironment(string $env): self
+    {
+        return new self(sprintf('Vault: unknown environment "%s" (neither vault/%s.env nor vault/%s.public.key exists).', $env, $env, $env));
     }
 
     public static function invalidFile(string $path, string $reason): self
@@ -54,26 +57,13 @@ final class VaultException extends \RuntimeException
         return new self($source !== null ? sprintf('Vault: %s is not a valid key (%s).', $source, $reason) : 'Vault: invalid key: '.$reason);
     }
 
-    /**
-     * @param  list<string>  $staged  temporary files that were not put in place
-     */
-    public static function commitFailed(array $staged, ?string $backup): self
+    public static function writeFailed(string $cause, ?string $backup): self
     {
         return new self(sprintf(
-            'Vault: writing the key files failed halfway; the vault may be inconsistent. Not renamed, kept for recovery: %s.%s Do not delete them before the vault works again.',
-            implode(', ', $staged),
-            $backup !== null ? ' Backup of the old private key: '.$backup.'.' : '',
+            '%s Writing the vault files failed halfway, the vault may be inconsistent. Restore it with "git checkout -- vault/"%s.',
+            $cause,
+            $backup !== null ? sprintf(' and copy %s back over the private key it was made from', $backup) : '',
         ));
-    }
-
-    public static function locked(): self
-    {
-        return new self('Vault: another vault command is running (vault/.lock is held); try again in a moment.');
-    }
-
-    public static function invalidEncryptedValue(string $reason): self
-    {
-        return new self('Vault: invalid encrypted value: '.$reason);
     }
 
     public static function invalidName(string $kind, string $name): self

@@ -136,6 +136,104 @@ final readonly class Vault
         return $entries;
     }
 
+    /** An environment exists once it has a base layer or a key pair. */
+    public function isKnownEnvironment(string $env): bool
+    {
+        return is_file($this->layerPath($env, null)) || is_file($this->publicKeyPath($env));
+    }
+
+    /**
+     * The one place that decrypts: plaintext of every entry (plain ones as they are). The private key is
+     * looked up only when something is encrypted.
+     *
+     * @param  array<string, VaultEntry>  $entries
+     * @return array<string, string> name => plaintext
+     */
+    public function decrypt(string $env, array $entries, KeyResolver $keys): array
+    {
+        $encrypted = array_filter($entries, static fn (VaultEntry $entry): bool => $entry->encrypted);
+        $key = null;
+
+        if ($encrypted !== []) {
+            $key = $keys->resolve($env)
+                ?? throw VaultException::missingKey($env, array_map(strval(...), array_keys($encrypted)), $keys->ignoredGenericKey($env));
+        }
+
+        return array_map(
+            static fn (VaultEntry $entry): string => $key !== null && $entry->encrypted ? $key->open($env, $entry->name, $entry->rawValue) : $entry->rawValue,
+            $entries,
+        );
+    }
+
+    /**
+     * Problems found without any private key: unreadable layers, encrypted values in default.env,
+     * ciphertexts of another key than the current {env}.public.key, bad file names.
+     *
+     * @return list<string>
+     */
+    public function check(?string $env = null): array
+    {
+        if ($env !== null && ! self::isValidName($env)) {
+            throw VaultException::invalidName('environment', $env);
+        }
+
+        $paths = glob($this->directory.'/*.env') ?: [];
+        sort($paths);
+        $problems = [];
+        $keyIds = [];
+
+        foreach ($paths as $path) {
+            $file = basename($path);
+
+            if ($file === 'default.env') {
+                $layerEnv = null;
+            } elseif (preg_match('/^('.self::NAME_PATTERN.')(\.'.self::NAME_PATTERN.')?\.env\z/', $file, $m) === 1) {
+                $layerEnv = $m[1];
+            } else {
+                $problems[] = sprintf('Vault: %s is not a valid layer file name ({env}.env or {env}.{variant}.env).', $file);
+
+                continue;
+            }
+
+            if ($env !== null && $layerEnv !== null && $layerEnv !== $env) {
+                continue;
+            }
+
+            try {
+                $entries = $this->readLayer($path);
+            } catch (VaultException $e) {
+                $problems[] = $e->getMessage();
+
+                continue;
+            }
+
+            foreach ($entries as $entry) {
+                if (! $entry->encrypted || $layerEnv === null) {
+                    continue;
+                }
+
+                if (! array_key_exists($layerEnv, $keyIds)) {
+                    try {
+                        $keyIds[$layerEnv] = KeyPair::keyId($this->publicKey($layerEnv));
+                    } catch (VaultException $e) {
+                        $keyIds[$layerEnv] = null;
+                        $problems[] = $e->getMessage();
+                    }
+                }
+
+                $kid = KeyPair::ciphertextKeyId($entry->rawValue);
+
+                if ($kid === null) {
+                    $problems[] = sprintf('Vault: %s in %s is not in the vault:v1:<kid>:<base64> format.', $entry->name, $file);
+                } elseif ($keyIds[$layerEnv] !== null && $kid !== $keyIds[$layerEnv]) {
+                    $problems[] = sprintf('Vault: %s in %s was encrypted with a different key (kid %s, current %s); re-encrypt it with vault:set or rotate.', $entry->name, $file, $kid, $keyIds[$layerEnv]);
+                }
+            }
+        }
+
+        return $problems;
+    }
+
     public function publicKey(string $env): string
     {
         $path = $this->publicKeyPath($env);

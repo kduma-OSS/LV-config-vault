@@ -13,18 +13,9 @@ use Dotenv\Parser\Parser;
  */
 final class VaultFileEditor
 {
-    public function get(string $path, string $key): ?string
-    {
-        $this->assertKey($key);
-
-        return $this->signatures($path, implode('', $this->lines($path)))[$key][0] ?? null;
-    }
-
     public function set(string $path, string $key, #[\SensitiveParameter] string $value): void
     {
-        $this->locked($path, function () use ($path, $key, $value): void {
-            AtomicFile::write($path, $this->render($path, [$key => $value]));
-        });
+        AtomicFile::write($path, $this->render($path, [$key => $value]));
     }
 
     /**
@@ -50,46 +41,40 @@ final class VaultFileEditor
 
     public function remove(string $path, string $key): bool
     {
-        return $this->locked($path, function () use ($path, $key): bool {
-            $found = false;
-            $out = [];
+        $found = false;
+        $out = [];
 
-            foreach ($this->lines($path) as $line) {
-                if (preg_match($this->pattern($key), $line) === 1) {
-                    $found = true;
+        foreach ($this->lines($path) as $line) {
+            if (preg_match($this->pattern($key), $line) === 1) {
+                $found = true;
 
-                    continue;
-                }
-                $out[] = $line;
+                continue;
             }
+            $out[] = $line;
+        }
 
-            if (! $found) {
-                return false;
-            }
+        if (! $found) {
+            return false;
+        }
 
-            $expected = $this->signatures($path, (string) file_get_contents($path));
-            unset($expected[$key]);
+        $expected = $this->signatures($path, (string) file_get_contents($path));
+        unset($expected[$key]);
 
-            $content = implode('', $out);
-            $this->assertEntries($path, $content, $expected);
-            AtomicFile::write($path, $content);
+        $content = implode('', $out);
+        $this->assertEntries($path, $content, $expected);
+        AtomicFile::write($path, $content);
 
-            return true;
-        });
+        return true;
     }
 
-    /**
-     * Encrypted values (base64 with prefix) and simple values stay unquoted.
-     *
-     * @param  list<int>  $interpolations  character positions of "${VAR}" references that must stay active
-     */
-    public function format(#[\SensitiveParameter] string $value, array $interpolations = []): string
+    /** Encrypted values (base64 with prefix) and simple values stay unquoted; everything else is a literal in double quotes. */
+    public function format(#[\SensitiveParameter] string $value): string
     {
-        if ($interpolations === [] && $value !== '' && preg_match('/^[A-Za-z0-9_.\/:@,+=-]*\z/', $value) === 1) {
+        if ($value !== '' && preg_match('/^[A-Za-z0-9_.\/:@,+=-]*\z/', $value) === 1) {
             return $value;
         }
 
-        $escapes = [
+        return '"'.strtr($value, [
             '\\' => '\\\\',
             '"' => '\\"',
             '$' => '\\$',
@@ -98,14 +83,7 @@ final class VaultFileEditor
             "\t" => '\\t',
             "\v" => '\\v',
             "\f" => '\\f',
-        ];
-        $quoted = '';
-
-        foreach (mb_str_split($value) as $position => $char) {
-            $quoted .= $char === '$' && in_array($position, $interpolations, true) ? $char : ($escapes[$char] ?? $char);
-        }
-
-        return '"'.$quoted.'"';
+        ]).'"';
     }
 
     /**
@@ -139,17 +117,6 @@ final class VaultFileEditor
         }
 
         return $out;
-    }
-
-    /**
-     * @template T
-     *
-     * @param  \Closure(): T  $action
-     * @return T
-     */
-    private function locked(string $path, \Closure $action): mixed
-    {
-        return VaultLock::run(dirname($path), $action);
     }
 
     /**
