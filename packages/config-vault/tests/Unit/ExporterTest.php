@@ -8,6 +8,7 @@ use KDuma\ConfigVault\Exporter;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
+use KDuma\ConfigVault\VaultException;
 
 beforeEach(function (): void {
     $this->dir = sys_get_temp_dir().'/vault-export-'.bin2hex(random_bytes(4));
@@ -84,4 +85,42 @@ it('leaves unresolvable references empty without an environment, as before', fun
     $exporter = new Exporter(new Vault($this->dir), new KeyResolver($this->dir, fn (): ?string => null));
 
     expect(json_decode($exporter->render('production', null, [], 'json'), true))->toBe(['A' => 'x${APP_NAME}']);
+});
+
+it('ignores names the environment holds only because a vault was loaded into it', function (): void {
+    ($this->write)("DB_PASSWORD=staging-pw\nDB_HOST=staging-host\nDB_URL=\"\${DB_HOST}\"\n");
+    $repository = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
+    $repository->set('DB_PASSWORD', 'prod');
+    $repository->set('DB_HOST', 'prod-host');
+    $keys = new KeyResolver($this->dir, fn (): ?string => null);
+
+    $exporter = new Exporter(new Vault($this->dir), $keys, environment: $repository, loadedFromVault: ['DB_PASSWORD', 'DB_HOST']);
+
+    expect(json_decode($exporter->render('production', null, [], 'json'), true))
+        ->toBe(['DB_PASSWORD' => 'staging-pw', 'DB_HOST' => 'staging-host', 'DB_URL' => 'staging-host']);
+});
+
+it('still lets a name that is not listed as loaded from the vault win', function (): void {
+    ($this->write)("DB_PASSWORD=staging-pw\nDB_HOST=staging-host\n");
+    $repository = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
+    $repository->set('DB_PASSWORD', 'prod');
+    $repository->set('DB_HOST', 'real-host');
+    $keys = new KeyResolver($this->dir, fn (): ?string => null);
+
+    $exporter = new Exporter(new Vault($this->dir), $keys, environment: $repository, loadedFromVault: ['DB_PASSWORD']);
+
+    expect(json_decode($exporter->render('production', null, [], 'json'), true))->toBe(['DB_PASSWORD' => 'staging-pw', 'DB_HOST' => 'real-host']);
+});
+
+it('decrypts an encrypted entry that is only "overridden" by a name loaded from the vault', function (): void {
+    ($this->write)('S='.KeyPair::seal('production', 'S', 'secret', $this->pair->publicKey())."\n");
+    $repository = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
+    $repository->set('S', 'other-env-value');
+
+    $withoutKey = new Exporter(new Vault($this->dir), new KeyResolver($this->dir, fn (): ?string => null), environment: $repository, loadedFromVault: ['S']);
+    expect(fn () => $withoutKey->render('production', null, [], 'json'))->toThrow(VaultException::class);
+
+    $keys = new KeyResolver($this->dir, fn (string $k): ?string => $k === 'VAULT_DECRYPTION_KEY' ? $this->pair->secretKey() : null);
+    $exporter = new Exporter(new Vault($this->dir), $keys, environment: $repository, loadedFromVault: ['S']);
+    expect(json_decode($exporter->render('production', null, [], 'json'), true))->toBe(['S' => 'secret']);
 });

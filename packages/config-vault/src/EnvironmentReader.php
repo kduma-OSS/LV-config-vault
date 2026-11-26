@@ -10,12 +10,17 @@ use PhpOption\Option;
 
 /**
  * Read-only view of a dotenv repository (the real environment) for a repository built from adapters.
+ * Names in $hidden read as undefined (e.g. values the environment holds only because a vault was loaded into it).
  *
  * @internal
  */
 final readonly class EnvironmentReader implements ReaderInterface
 {
-    public function __construct(private RepositoryInterface $environment) {}
+    /** @param  list<string>  $hidden */
+    public function __construct(
+        private RepositoryInterface $environment,
+        private array $hidden = [],
+    ) {}
 
     /**
      * @param  non-empty-string  $name
@@ -24,6 +29,10 @@ final readonly class EnvironmentReader implements ReaderInterface
     #[\Override]
     public function read(string $name): Option
     {
+        if (in_array($name, $this->hidden, true)) {
+            return Option::fromValue(null);
+        }
+
         return Option::fromValue($this->environment->get($name), null);
     }
 }

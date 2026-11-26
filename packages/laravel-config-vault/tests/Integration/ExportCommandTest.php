@@ -8,6 +8,8 @@ use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
 use Illuminate\Support\Env;
 use KDuma\ConfigVault\KeyPair;
+use KDuma\ConfigVault\KeyResolver;
+use KDuma\LaravelConfigVault\VaultBootstrapper;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
 
@@ -194,4 +196,67 @@ it('resolves references to variables that only the environment defines', functio
     }
 
     expect(json_decode((string) file_get_contents($this->out), true))->toBe(['VITE_APP_NAME' => 'From env']);
+});
+
+/**
+ * Boots the vault in-process like a queue worker of another environment does, runs $test and restores
+ * argv, APP_ENV and the given names (Env repository, $_ENV, $_SERVER, putenv).
+ *
+ * @param  list<string>  $names
+ */
+function vaultTestAsWorker(string $appEnv, array $names, Closure $test): void
+{
+    $saved = ['argv' => $_SERVER['argv'] ?? null, 'APP_ENV' => Env::get('APP_ENV')];
+    Env::getRepository()->clear('APP_ENV');
+    Env::getRepository()->set('APP_ENV', $appEnv);
+    $_SERVER['argv'] = ['artisan', 'queue:work'];
+    app()->forgetInstance(KeyResolver::class);
+
+    try {
+        VaultBootstrapper::boot(app());
+        $test();
+    } finally {
+        VaultBootstrapper::forgetLoadedNames();
+
+        foreach (['APP_ENV', ...$names] as $name) {
+            Env::getRepository()->clear($name);
+            unset($_ENV[$name], $_SERVER[$name]);
+            putenv($name);
+        }
+
+        if (is_string($saved['APP_ENV'])) {
+            Env::getRepository()->set('APP_ENV', $saved['APP_ENV']);
+        }
+
+        $_SERVER['argv'] = $saved['argv'];
+    }
+}
+
+it('does not treat values a running app loaded from the vault as environment overrides', function (): void {
+    $prod = vaultTestKeys('production');
+    file_put_contents(vaultTestDir().'/production.env', "DB_HOST=prod-host\nDB_PASSWORD=".KeyPair::seal('production', 'DB_PASSWORD', 'prod-pw', $prod->publicKey())."\n");
+    file_put_contents(vaultTestDir().'/staging.env', "DB_HOST=staging-host\nDB_URL=\"\${DB_HOST}\"\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'staging-pw', $this->pair->publicKey())."\n");
+
+    vaultTestAsWorker('production', ['DB_HOST', 'DB_PASSWORD', 'DB_URL'], function (): void {
+        expect(Env::get('DB_PASSWORD'))->toBe('prod-pw')->and(Env::get('DB_HOST'))->toBe('prod-host');
+
+        $this->artisan('vault:export', ['env' => 'staging', '--format' => 'json', '--output' => $this->out])->assertSuccessful();
+
+        expect(json_decode((string) file_get_contents($this->out), true))
+            ->toEqual(['APP_NAME' => 'Default', 'DB_HOST' => 'staging-host', 'DB_URL' => 'staging-host', 'DB_PASSWORD' => 'staging-pw']);
+    });
+});
+
+it('still lets a real environment value set before boot override the vault in the export', function (): void {
+    file_put_contents(vaultTestDir().'/production.env', "DB_HOST=prod-host\n");
+    file_put_contents(vaultTestDir().'/staging.env', "DB_HOST=staging-host\nDB_URL=\"\${DB_HOST}\"\n");
+    Env::getRepository()->set('DB_HOST', 'real-host');
+
+    vaultTestAsWorker('production', ['DB_HOST', 'DB_URL'], function (): void {
+        expect(Env::get('DB_HOST'))->toBe('real-host');
+
+        $this->artisan('vault:export', ['env' => 'staging', '--format' => 'json', '--output' => $this->out])->assertSuccessful();
+
+        expect(json_decode((string) file_get_contents($this->out), true))->toEqual(['APP_NAME' => 'Default', 'DB_HOST' => 'real-host', 'DB_URL' => 'real-host']);
+    });
 });

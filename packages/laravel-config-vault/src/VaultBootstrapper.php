@@ -24,6 +24,30 @@ final class VaultBootstrapper
     /** Commands that never need decrypted values and must work without a key (and must not ask for it at boot). */
     private const array SOFT_COMMANDS = ['config:clear', 'optimize:clear', 'vendor:publish', 'package:discover', 'list', 'help'];
 
+    /**
+     * Names this process loaded from a vault into the (process-wide) Env repository. They are not real environment
+     * overrides, so exports must ignore them. Static like the repository: a second boot finds them already set.
+     *
+     * @var list<string>
+     */
+    private static array $loadedNames = [];
+
+    /**
+     * @internal
+     *
+     * @return list<string>
+     */
+    public static function loadedNames(): array
+    {
+        return self::$loadedNames;
+    }
+
+    /** @internal for tests */
+    public static function forgetLoadedNames(): void
+    {
+        self::$loadedNames = [];
+    }
+
     public static function boot(Application $app): void
     {
         $console = $app->runningInConsole();
@@ -86,7 +110,8 @@ final class VaultBootstrapper
 
             $keys = $soft || self::truthy('VAULT_SKIP_ENCRYPTED') ? null : $app->make(KeyResolver::class);
 
-            (new VaultLoader($vault, Env::getRepository(), $keys))->load($env, $variant);
+            $loaded = (new VaultLoader($vault, Env::getRepository(), $keys))->load($env, $variant);
+            self::$loadedNames = array_values(array_unique([...self::$loadedNames, ...$loaded]));
         } catch (VaultException $e) {
             self::writeErrorAndDie($e);
         }

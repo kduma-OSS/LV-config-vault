@@ -14,17 +14,28 @@ use Dotenv\Repository\RepositoryInterface;
  * With an $environment (the real environment / .env the application boots with) it behaves like the boot:
  * values defined there win over the vault, also for the vault names themselves, and ${VAR} may reference them.
  * Only names of the vault entries are exported, never the rest of the environment.
+ * Names in $loadedFromVault (set in the environment only because a vault was loaded into it at boot) are not
+ * overrides: they are ignored entirely, they neither win over the vault nor are visible to ${VAR}.
  */
 final readonly class Exporter
 {
     public const array FORMATS = ['dotenv', 'json'];
 
+    /** The environment without the names that only came from a vault. */
+    private ?RepositoryInterface $environment;
+
+    /** @param  list<string>  $loadedFromVault  names the environment holds only because a vault was loaded into it */
     public function __construct(
         private Vault $vault,
         private KeyResolver $keys,
         private VaultFileEditor $editor = new VaultFileEditor,
-        private ?RepositoryInterface $environment = null,
-    ) {}
+        ?RepositoryInterface $environment = null,
+        array $loadedFromVault = [],
+    ) {
+        $this->environment = $environment instanceof RepositoryInterface
+            ? RepositoryBuilder::createWithNoAdapters()->addReader(new EnvironmentReader($environment, $loadedFromVault))->make()
+            : null;
+    }
 
     /**
      * @param  list<string>  $only  export only names starting with one of these prefixes (all when empty)

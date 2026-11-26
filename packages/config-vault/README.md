@@ -151,6 +151,7 @@ foreach ((new VaultLister($vault, $keys))->list('production', null, reveal: fals
 The dotenv output is parsed back and compared, a value that does not round-trip is an error. The key is needed only if a selected entry is encrypted.
 Pass the surrounding environment as the optional `environment:` argument (a phpdotenv `RepositoryInterface`) to resolve `${VAR}` like the boot does:
 its values win over the vault and may be referenced, but only vault entries are exported (an entry the environment defines is exported with the environment value).
+If the environment holds values only because a vault was loaded into it (a running app), pass their names as `loadedFromVault:`: they are not overrides and are ignored entirely, also for `${VAR}`.
 
 ```php
 $exporter = new Exporter($vault, $keys, environment: $repository); // environment is optional

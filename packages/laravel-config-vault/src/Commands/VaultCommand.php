@@ -14,6 +14,7 @@ use KDuma\ConfigVault\VaultException;
 use KDuma\ConfigVault\VaultFileEditor;
 use KDuma\ConfigVault\VaultLister;
 use KDuma\ConfigVault\VaultWriter;
+use KDuma\LaravelConfigVault\VaultBootstrapper;
 
 abstract class VaultCommand extends Command
 {
@@ -52,7 +53,7 @@ abstract class VaultCommand extends Command
 
     protected function exporter(): Exporter
     {
-        return new Exporter($this->vault(), $this->resolver(), $this->editor(), Env::getRepository());
+        return new Exporter($this->vault(), $this->resolver(), $this->editor(), Env::getRepository(), VaultBootstrapper::loadedNames());
     }
 
     protected function lister(): VaultLister
