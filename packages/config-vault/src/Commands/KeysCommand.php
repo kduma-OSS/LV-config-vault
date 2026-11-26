@@ -91,6 +91,8 @@ class KeysCommand extends VaultCommand
             [$publicPath, $pair->publicKey()."\n", 0644],
         ];
 
+        $vault->ensureGitignore(); // before any private key lands in the directory
+
         $backup = $decryptPath.'.bak';
         $hadOldKey = is_file($decryptPath);
 

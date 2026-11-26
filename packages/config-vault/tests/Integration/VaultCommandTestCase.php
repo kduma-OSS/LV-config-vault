@@ -9,6 +9,8 @@ use KDuma\LaravelConfigVault\KeyResolver;
 use KDuma\LaravelConfigVault\Tests\Integration\VaultTestSetCommand;
 use KDuma\LaravelConfigVault\Vault;
 
+require_once __DIR__.'/VaultTestSetCommand.php';
+
 function vaultTestDir(): string
 {
     return app(Vault::class)->directory();
@@ -33,6 +35,7 @@ function vaultTestSetup(): void
     $dir = sys_get_temp_dir().'/vault-cmd-'.bin2hex(random_bytes(4));
     mkdir($dir, 0777, true);
     app()->instance(Vault::class, new Vault($dir));
+    app(Vault::class)->ensureGitignore();
     app()->forgetInstance(KeyResolver::class);
     app(Kernel::class)->registerCommand(new VaultTestSetCommand);
     vaultTestStdin(null);

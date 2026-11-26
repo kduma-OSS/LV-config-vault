@@ -162,3 +162,15 @@ it('binds the encrypted value to the environment and the key name', function ():
         ->and(fn () => $pair->open('staging', 'TWO', $raw))->toThrow(VaultException::class)
         ->and(fn () => $pair->open('local', 'ONE', $raw))->toThrow(VaultException::class);
 });
+
+it('creates vault/.gitignore when it creates the vault directory', function (): void {
+    vaultTestTeardown();
+    $dir = sys_get_temp_dir().'/vault-cmd-new-'.bin2hex(random_bytes(4));
+    app()->instance(Vault::class, new Vault($dir));
+
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'A', 'value' => 'x', '--plain' => true, '--create' => true])->assertSuccessful();
+
+    expect((new Vault($dir))->missingGitignorePatterns())->toBe([]);
+    exec('rm -rf '.escapeshellarg($dir));
+    vaultTestSetup();
+});

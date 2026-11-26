@@ -287,3 +287,24 @@ it('rejects encrypted values in default.env when reading layers', function (): v
 
     $this->artisan('vault:list', ['env' => 'staging'])->expectsOutputToContain('plain values only')->assertFailed();
 });
+
+it('creates vault/.gitignore before the private key is written', function (): void {
+    unlink(vaultTestDir().'/.gitignore');
+    $this->artisan('vault:keys', ['env' => 'staging'])->assertSuccessful();
+
+    expect(file_get_contents(vaultTestDir().'/.gitignore'))->toContain("*.decrypt.key\n", "*.bak\n", ".vault-*\n");
+});
+
+it('appends only the missing patterns to an existing vault/.gitignore', function (): void {
+    file_put_contents(vaultTestDir().'/.gitignore', "# mine\n*.bak\nfoo");
+
+    $this->artisan('vault:keys', ['env' => 'staging'])->assertSuccessful();
+
+    $content = file_get_contents(vaultTestDir().'/.gitignore');
+    expect($content)->toStartWith("# mine\n*.bak\nfoo\n\n#")
+        ->and(substr_count($content, '*.bak'))->toBe(1)
+        ->and($content)->toContain("*.decrypt.key\n", ".vault-*\n");
+
+    $this->artisan('vault:keys', ['env' => 'staging', '--force' => true])->expectsConfirmation('Overwriting the key pair makes every existing encrypted value of this environment unreadable. Continue?', 'yes')->assertSuccessful();
+    expect(file_get_contents(vaultTestDir().'/.gitignore'))->toBe($content);
+});

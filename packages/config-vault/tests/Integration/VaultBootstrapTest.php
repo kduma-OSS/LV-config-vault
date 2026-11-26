@@ -121,6 +121,17 @@ it('does nothing without a vault directory', function (): void {
     expect(Env::get('VAULT_TEST_PLAIN'))->toBeNull();
 });
 
+it('treats a vault directory holding only .gitignore as no vault', function (): void {
+    exec('rm -rf '.escapeshellarg($this->base.'/vault'));
+    mkdir($this->base.'/vault');
+    file_put_contents($this->base.'/vault/.gitignore', "*.decrypt.key\n");
+    ($this->setEnv)('APP_ENV', null);
+
+    ($this->bootstrap)(); // would die on the missing APP_ENV if the vault counted as existing
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBeNull();
+});
+
 it('uses --env when APP_ENV is not set', function (): void {
     ($this->setEnv)('APP_ENV', null);
     $_SERVER['argv'] = ['artisan', '--env=vaulttest', 'about'];

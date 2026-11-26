@@ -85,3 +85,20 @@ it('reports a corrupt public key by file name', function (): void {
 
     $this->artisan('vault:check')->expectsOutputToContain('staging.public.key is not a valid key')->assertFailed();
 });
+
+it('reports a missing or incomplete vault/.gitignore once the vault has files', function (): void {
+    vaultTestKeys('staging', withSecretFile: false);
+    unlink(vaultTestDir().'/.gitignore');
+
+    $this->artisan('vault:check')->expectsOutputToContain('.gitignore')->assertFailed();
+
+    file_put_contents(vaultTestDir().'/.gitignore', "*.decrypt.key\n*.bak\n");
+    $this->artisan('vault:check')->expectsOutputToContain('.vault-*')->assertFailed();
+
+    file_put_contents(vaultTestDir().'/.gitignore', "*.decrypt.key\n*.bak\n.vault-*\n");
+    $this->artisan('vault:check')->assertSuccessful();
+});
+
+it('does not require vault/.gitignore for a directory without layers or keys', function (): void {
+    $this->artisan('vault:check')->assertSuccessful();
+});

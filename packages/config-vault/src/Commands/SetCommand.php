@@ -55,6 +55,10 @@ class SetCommand extends VaultCommand
             return self::FAILURE;
         }
 
+        if (! is_dir($vault->directory())) {
+            $vault->ensureGitignore();
+        }
+
         $stored = $plain ? $value : $vault->encrypt($env, $name, $value);
         $this->editor()->set($path, $name, $stored);
 

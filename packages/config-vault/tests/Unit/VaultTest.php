@@ -13,7 +13,7 @@ beforeEach(function (): void {
 });
 
 afterEach(function (): void {
-    array_map(unlink(...), glob($this->dir.'/*') ?: []);
+    array_map(unlink(...), glob($this->dir.'/{,.}[!.]*', GLOB_BRACE) ?: []);
     rmdir($this->dir);
 });
 
@@ -142,6 +142,7 @@ it('checks the vault without any private key', function (): void {
     $vault = new Vault($this->dir);
     expect((new Vault($this->dir.'/missing'))->check())->toBe([]);
 
+    $vault->ensureGitignore();
     file_put_contents($this->dir.'/local.public.key', $pair->publicKey()."\n");
     file_put_contents($this->dir.'/local.env', 'OK='.KeyPair::seal('local', 'OK', 'x', $pair->publicKey())."\n");
     file_put_contents($this->dir.'/default.env', "A=1\n");
@@ -171,4 +172,37 @@ it('checks the vault without any private key', function (): void {
 
     file_put_contents($this->dir.'/default.env', 'A='.KeyPair::seal('local', 'A', 'x', $pair->publicKey())."\n");
     expect(implode("\n", $vault->check('local')))->toContain('plain values only');
+});
+
+it('exists only with a layer or a public key, not with .gitignore alone', function (): void {
+    $vault = new Vault($this->dir);
+    expect($vault->exists())->toBeFalse();
+
+    $vault->ensureGitignore();
+    expect($vault->exists())->toBeFalse();
+
+    file_put_contents($this->dir.'/default.env', "A=1\n");
+    expect($vault->exists())->toBeTrue();
+});
+
+it('ignores private keys but not wrapped ones, from vault/.gitignore alone', function (): void {
+    $repo = sys_get_temp_dir().'/vault-git-'.bin2hex(random_bytes(4));
+    mkdir($repo.'/vault', 0777, true);
+    exec('git init -q '.escapeshellarg($repo));
+    (new Vault($repo.'/vault'))->ensureGitignore();
+
+    $ignored = static function (string $path) use ($repo): bool {
+        exec('git -C '.escapeshellarg($repo).' check-ignore -q '.escapeshellarg($path), result_code: $code);
+
+        return $code === 0;
+    };
+
+    expect($ignored('vault/production.decrypt.key'))->toBeTrue()
+        ->and($ignored('vault/production.decrypt.key.bak'))->toBeTrue()
+        ->and($ignored('vault/.vault-abc'))->toBeTrue()
+        ->and($ignored('vault/production.decrypt.key.age'))->toBeFalse()
+        ->and($ignored('vault/production.public.key'))->toBeFalse()
+        ->and($ignored('vault/production.env'))->toBeFalse();
+
+    exec('rm -rf '.escapeshellarg($repo));
 });

@@ -81,7 +81,7 @@ vault/
 - `default.env` holds plain values only (an encrypted entry is rejected).
 - `{env}.env` is the environment layer, `{env}.{variant}.env` overrides it for a server with that variant.
 - `{env}.public.key` lets anyone add secrets without the private key.
-- Add `vault/*.decrypt.key`, `vault/*.decrypt.key.bak` and `vault/.vault-*` to `.gitignore`. Never commit a plain private key.
+- `vault/.gitignore` (`*.decrypt.key`, `*.bak`, `.vault-*`) is created by `vault:keys` (and by `vault:set` when it creates the directory); missing patterns are appended, your own lines are kept. Commit it: `vault:check` fails when it is missing or incomplete. A directory with only `.gitignore` counts as no vault. Never commit a plain private key.
   A `.decrypt.key.age` file may be committed: it is useless without the age identity.
 - Environment and variant names may contain `A-Za-z0-9_-` only.
 

@@ -32,9 +32,50 @@ final readonly class Vault
         return str_starts_with($value, 'vault:'); // anything with this prefix is a ciphertext, a malformed one is an error
     }
 
+    /** Patterns the vault's own .gitignore must contain: private keys, their backups and temporary write files. */
+    public const array GITIGNORE_PATTERNS = ['*.decrypt.key', '*.bak', '.vault-*'];
+
     public function directory(): string
     {
         return $this->directory;
+    }
+
+    /** The vault exists once it has at least one layer (*.env) or public key; a directory with only .gitignore is no vault. */
+    public function exists(): bool
+    {
+        return (glob($this->directory.'/*.env') ?: []) !== [] || (glob($this->directory.'/*.public.key') ?: []) !== [];
+    }
+
+    public function gitignorePath(): string
+    {
+        return $this->directory.'/.gitignore';
+    }
+
+    /** @return list<string> required patterns missing from vault/.gitignore (all of them when the file does not exist) */
+    public function missingGitignorePatterns(): array
+    {
+        $content = is_file($this->gitignorePath()) ? (string) file_get_contents($this->gitignorePath()) : '';
+        $lines = array_map(trim(...), preg_split('/\R/', $content) ?: []);
+
+        return array_values(array_diff(self::GITIGNORE_PATTERNS, $lines));
+    }
+
+    /** Creates vault/.gitignore or appends the missing patterns (user content is kept). Call before any private key is written. */
+    public function ensureGitignore(): void
+    {
+        $missing = $this->missingGitignorePatterns();
+
+        if ($missing === []) {
+            return;
+        }
+
+        $path = $this->gitignorePath();
+        $existing = is_file($path) ? (string) file_get_contents($path) : '';
+        $block = ($existing === '' ? '' : (str_ends_with($existing, "\n") ? "\n" : "\n\n"))
+            .'# Config vault: private keys and write leftovers never go to git (*.decrypt.key.age may)'."\n"
+            .implode("\n", $missing)."\n";
+
+        AtomicFile::write($path, $existing.$block, 0644);
     }
 
     /**
@@ -205,6 +246,10 @@ final readonly class Vault
         $paths = glob($this->directory.'/*.env') ?: [];
         sort($paths);
         $problems = [];
+
+        if ($this->exists() && ($missing = $this->missingGitignorePatterns()) !== []) {
+            $problems[] = sprintf('Vault: vault/.gitignore is missing or lacks %s; private keys could be committed (vault:keys creates it).', implode(', ', $missing));
+        }
         $keyIds = [];
 
         foreach ($paths as $path) {

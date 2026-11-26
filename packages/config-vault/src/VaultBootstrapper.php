@@ -57,7 +57,7 @@ final readonly class VaultBootstrapper
 
         $vault = $app->make(Vault::class);
 
-        if (! is_dir($vault->directory())) {
+        if (! $vault->exists()) {
             return;
         }
 
