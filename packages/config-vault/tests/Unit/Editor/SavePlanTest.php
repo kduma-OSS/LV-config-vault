@@ -120,3 +120,100 @@ it('creates a variant file that exists only through its column', function (): vo
     expect($result->saved)->toBe(['production.web.env'])
         ->and(file_get_contents($this->dir.'/production.web.env'))->toContain("W=1\nS=vault:v1:");
 });
+
+it('serialises saves with an exclusive lock and rejects the second writer with a conflict', function (): void {
+    $held = null;
+    $plan = new SavePlan($this->vault, null, function () use (&$held): void {
+        $other = fopen($this->dir.'/.vault-lock', 'c');
+        $held = ! flock($other, LOCK_EX | LOCK_NB); // a second writer cannot get in while the first one writes
+        fclose($other);
+    });
+    $etags = ['production.env' => ($this->etag)('production.env')];
+    $changeA = ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]);
+    $changeB = ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'D', 'value' => '4']]);
+
+    $plan->save($etags, $changeA);
+
+    expect($held)->toBeTrue()
+        ->and(fn () => $plan->save($etags, $changeB))->toThrow(SaveConflict::class)
+        ->and(file_get_contents($this->dir.'/production.env'))->toBe("B=2\nC=3\n")
+        ->and(file_exists($this->dir.'/.vault-lock'))->toBeTrue();
+});
+
+it('gitignores the lock file', function (): void {
+    expect(fnmatch(Vault::GITIGNORE_PATTERNS[2], '.vault-lock'))->toBeTrue()
+        ->and($this->vault->missingGitignorePatterns())->toBe([]);
+});
+
+it('writes all files or none', function (): void {
+    $plan = new SavePlan($this->vault, null, null, function (string $file): void {
+        if ($file === 'production.env') {
+            unlink($this->dir.'/production.env');
+            mkdir($this->dir.'/production.env'); // the rename onto a directory fails
+            file_put_contents($this->dir.'/production.env/x', '');
+        }
+    });
+    $etags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
+    $changes = ($this->changes)([
+        ['op' => 'set', 'column' => 'default', 'name' => 'C', 'value' => '3'],
+        ['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3'],
+    ]);
+
+    try {
+        $plan->save($etags, $changes);
+        $this->fail('expected a failure');
+    } catch (VaultException $e) {
+        expect($e->getMessage())->toContain('nothing was saved')->not->toContain('C=3');
+    }
+
+    expect(file_get_contents($this->dir.'/default.env'))->toBe("A=1\n")
+        ->and(glob($this->dir.'/.vault-*') ?: [])->toBe([$this->dir.'/.vault-lock']);
+
+    unlink($this->dir.'/production.env/x');
+    rmdir($this->dir.'/production.env');
+    file_put_contents($this->dir.'/production.env', "B=2\n");
+});
+
+it('is not confused by a symbolic link at .gitignore', function (): void {
+    $real = sys_get_temp_dir().'/vault-sp-gi-'.bin2hex(random_bytes(4));
+    rename($this->dir.'/.gitignore', $real);
+    symlink($real, $this->dir.'/.gitignore');
+
+    try {
+        $result = $this->plan->save(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]));
+    } finally {
+        unlink($this->dir.'/.gitignore');
+        unlink($real);
+    }
+
+    expect($result->saved)->toBe(['production.env']);
+});
+
+it('is not confused by a symbolic link at another layer file', function (): void {
+    $real = sys_get_temp_dir().'/vault-sp-ln-'.bin2hex(random_bytes(4));
+    rename($this->dir.'/default.env', $real);
+    symlink($real, $this->dir.'/default.env');
+
+    try {
+        $result = $this->plan->save(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]));
+    } finally {
+        unlink($this->dir.'/default.env');
+        unlink($real);
+    }
+
+    expect($result->saved)->toBe(['production.env']);
+});
+
+it('still blocks a real new problem when .gitignore is a link', function (): void {
+    $real = sys_get_temp_dir().'/vault-sp-gi-'.bin2hex(random_bytes(4));
+    rename($this->dir.'/.gitignore', $real);
+    symlink($real, $this->dir.'/.gitignore');
+    $plan = new SavePlan($this->vault, fn (Vault $v): array => str_contains((string) file_get_contents($v->directory().'/production.env'), 'C=3') ? ['Vault: boom'] : []);
+
+    try {
+        expect(fn () => $plan->save(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']])))->toThrow(SaveRejected::class);
+    } finally {
+        unlink($this->dir.'/.gitignore');
+        unlink($real);
+    }
+});

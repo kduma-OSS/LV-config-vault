@@ -19,10 +19,11 @@
     dead: false,
     busy: false,
     saveBlocked: false,
+    rev: 0, // bumped by every change of the queue
+    snapshot: null, // {payload, rev}: exactly what the shown preview was made from; Save sends this
   };
   let seq = 0;
   let focusTarget = null;
-  let lastPreview = null;
 
   // ---------- helpers ----------
   function el(tag, props = {}, children = []) {
@@ -140,11 +141,24 @@
     if (change && change.mode === 'secret') change.value = '';
   }
 
+  function clearSnapshot() {
+    if (state.snapshot) for (const c of state.snapshot.payload.changes) wipe(c);
+    state.snapshot = null;
+  }
+
+  // every change of the queue invalidates the preview: what Save would send must be what the user saw
+  function touched() {
+    state.rev++;
+    clearSnapshot();
+    if (!$('modal-save').hidden && $('modal').open) $('modal').close();
+  }
+
   function pendingFor(col, name) {
     return state.queue.find((c) => c.column === col && c.name === name) || null;
   }
 
   function enqueue(change) {
+    touched();
     const existing = state.queue.findIndex((c) => c.column === change.column && c.name === change.name);
     if (existing >= 0) {
       wipe(state.queue[existing]);
@@ -164,6 +178,7 @@
   }
 
   function undo(id) {
+    touched();
     const i = state.queue.findIndex((c) => c.id === id);
     if (i >= 0) {
       wipe(state.queue[i]);
@@ -173,6 +188,7 @@
   }
 
   function discardAll() {
+    touched();
     for (const c of state.queue) wipe(c);
     state.queue.length = 0;
     state.newRows.length = 0;
@@ -501,11 +517,17 @@
 
   async function preview() {
     if (!state.queue.length) return;
-    const { status, ok, json } = await api('/api/preview', payload());
+    const snap = { payload: payload(), rev: state.rev };
+    const { status, ok, json } = await api('/api/preview', snap.payload);
+    if (state.rev !== snap.rev) {
+      for (const c of snap.payload.changes) wipe(c);
+      toast('The changes were modified while previewing. Preview again.', true);
+      return;
+    }
     if (status === 409) return conflict(json);
     if (status === 422) return invalid(json);
     if (!ok || !json) { toast('Preview failed.', true); return; }
-    lastPreview = json;
+    state.snapshot = snap;
     const nodes = [];
     const fresh = json.newProblems || [];
     const existing = (json.problems || []).filter((p) => !fresh.includes(p));
@@ -536,16 +558,21 @@
   }
 
   async function save() {
-    if (!state.queue.length) return;
-    const { status, ok, json } = await api('/api/save', payload());
+    const snap = state.snapshot;
+    if (!snap || snap.rev !== state.rev) {
+      setModal('Preview again', [el('p', { class: 'msg-error', text: 'The changes were modified after the preview; preview again.' })]);
+      return;
+    }
+    const { status, ok, json } = await api('/api/save', snap.payload);
     if (status === 409) return conflict(json);
     if (status === 422) return invalid(json);
     if (!ok || !json) { setModal('Save failed', [el('p', { class: 'msg-error', text: 'The server could not save the changes.' })]); return; }
+    clearSnapshot();
     for (const c of state.queue) wipe(c);
     state.queue.length = 0;
+    state.rev++;
     state.newRows.length = 0;
     state.editing = null;
-    lastPreview = null;
     adoptMatrix(json.matrix);
     $('modal').close();
     render();
@@ -566,6 +593,7 @@
     if (state.queue.length && !window.confirm('You have ' + state.queue.length + ' unsaved change(s). Quit anyway?')) return;
     const { ok } = await api('/api/quit', {});
     if (!ok) { toast('Could not stop the editor.', true); return; }
+    clearSnapshot();
     for (const c of state.queue) wipe(c);
     state.queue.length = 0;
     lock('Editor stopped, you can close this tab.');
@@ -621,10 +649,10 @@
     $('preview-btn').addEventListener('click', () => guarded(() => exclusive(preview)));
     $('discard-btn').addEventListener('click', discardAll);
     $('quit-btn').addEventListener('click', () => guarded(quit));
+    $('modal').addEventListener('close', clearSnapshot);
     $('modal-save').addEventListener('click', () => guarded(() => exclusive(save)));
     $('modal-reload').addEventListener('click', () => guarded(reload));
     $('modal-close').addEventListener('click', () => $('modal').close());
-    $('modal').addEventListener('close', () => { lastPreview = null; });
     document.addEventListener('visibilitychange', () => { ping(); });
     startPinging(null);
     guarded(load);

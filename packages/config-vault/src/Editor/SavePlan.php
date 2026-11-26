@@ -19,8 +19,17 @@ use KDuma\ConfigVault\VaultFileEditor;
 /** Renders the changes per file, checks the result on a temporary copy of the vault and writes it atomically. Only problems that the vault does not have yet block a save. */
 final readonly class SavePlan
 {
-    /** @param  ?\Closure(Vault): list<string>  $checker  replaces Vault::check() (tests) */
-    public function __construct(private Vault $vault, private ?\Closure $checker = null) {}
+    /**
+     * @param  ?\Closure(Vault): list<string>  $checker  replaces Vault::check() (tests)
+     * @param  ?\Closure(): void  $beforeWrite  runs under the lock, after the final etag check (tests)
+     * @param  ?\Closure(string): void  $beforeRename  runs under the lock before a staged file replaces its target; gets the file name (tests)
+     */
+    public function __construct(
+        private Vault $vault,
+        private ?\Closure $checker = null,
+        private ?\Closure $beforeWrite = null,
+        private ?\Closure $beforeRename = null,
+    ) {}
 
     /**
      * @param  array<string, ?string>  $etags  file name => sha256 of the content read (null: the file did not exist)
@@ -49,24 +58,99 @@ final readonly class SavePlan
      */
     public function save(array $etags, ChangeSet $changes): SaveResult
     {
-        [$rendered, , $new] = $this->render($etags, $changes);
+        $lock = $this->lock();
 
-        if ($new !== []) {
-            throw new SaveRejected($new);
-        }
+        try {
+            [$rendered, , $new] = $this->render($etags, $changes);
 
-        $this->assertEtags($etags, array_column($rendered, 'file')); // again, right before writing
+            if ($new !== []) {
+                throw new SaveRejected($new);
+            }
 
-        foreach ($rendered as $file) {
-            AtomicFile::write($file['path'], $file['new']);
+            $this->assertEtags($etags, array_column($rendered, 'file')); // again, right before writing
+            ($this->beforeWrite)?->__invoke();
+            $this->writeAll($rendered);
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
         }
 
         return new SaveResult(array_column($rendered, 'file'));
     }
 
     /**
+     * Exclusive lock that serialises saves of one vault. The file is never deleted (that would race); `.vault-*` is gitignored.
+     *
+     * @return resource
+     */
+    private function lock()
+    {
+        $handle = @fopen($this->vault->directory().'/.vault-lock', 'c');
+
+        if ($handle === false || ! flock($handle, LOCK_EX)) {
+            if (is_resource($handle)) {
+                fclose($handle);
+            }
+
+            throw new VaultException('Vault: cannot lock the vault for saving; nothing was saved.');
+        }
+
+        return $handle;
+    }
+
+    /**
+     * All files or none: stages everything, then renames one by one and puts the previous content back when a rename fails.
+     *
+     * @param  list<array{file: string, path: string, old: string, new: string, existed: bool}>  $rendered
+     */
+    private function writeAll(array $rendered): void
+    {
+        $staged = [];
+
+        try {
+            foreach ($rendered as $file) {
+                $staged[$file['path']] = AtomicFile::stage($file['path'], $file['new']);
+            }
+        } catch (\Throwable) {
+            array_map(AtomicFile::discard(...), $staged);
+
+            throw new VaultException('Vault: cannot write the files; nothing was saved.');
+        }
+
+        $replaced = [];
+
+        try {
+            foreach ($rendered as $file) {
+                ($this->beforeRename)?->__invoke($file['file']);
+                AtomicFile::commit($staged[$file['path']], $file['path']);
+                unset($staged[$file['path']]);
+                $replaced[] = $file;
+            }
+        } catch (\Throwable) {
+            array_map(AtomicFile::discard(...), $staged);
+            $failed = false;
+
+            foreach (array_reverse($replaced) as $file) {
+                try {
+                    if ($file['existed']) {
+                        AtomicFile::write($file['path'], $file['old']);
+                    } elseif (! unlink($file['path'])) {
+                        $failed = true;
+                    }
+                } catch (\Throwable) {
+                    $failed = true;
+                }
+            }
+
+            throw new VaultException($failed
+                ? 'Vault: saving failed and some files could not be restored; check the vault files.'
+                : 'Vault: cannot write the files; nothing was saved.');
+        }
+    }
+
+    /**
      * @param  array<string, ?string>  $etags
-     * @return array{0: list<array{file: string, path: string, old: string, new: string}>, 1: list<string>, 2: list<string>} rendered files, all problems of the result, problems that are not in the vault as it is now
+     * @return array{0: list<array{file: string, path: string, old: string, new: string, existed: bool}>, 1: list<string>, 2: list<string>} rendered files, all problems of the result, problems that are not in the vault as it is now
      */
     private function render(array $etags, ChangeSet $changes): array
     {
@@ -91,13 +175,13 @@ final readonly class SavePlan
             $new = $editor->renderEdits($path, $this->edits($path, $group));
 
             if ($new !== $old) {
-                $rendered[] = ['file' => basename($path), 'path' => $path, 'old' => $old, 'new' => $new];
+                $rendered[] = ['file' => basename($path), 'path' => $path, 'old' => $old, 'new' => $new, 'existed' => is_file($path)];
             }
         }
 
         $problems = $this->checkResult($rendered);
 
-        return [$rendered, $problems, array_values(array_diff($problems, $this->check($this->vault)))];
+        return [$rendered, $problems, array_values(array_diff($problems, $this->checkResult([])))];
     }
 
     /**
@@ -200,12 +284,17 @@ final readonly class SavePlan
 
         try {
             $source = $this->vault->directory();
-            $files = [...(glob($source.'/*.env') ?: []), ...(glob($source.'/*.public.key') ?: []), $source.'/.gitignore'];
 
-            foreach ($files as $file) {
+            // the same inputs for the check before and after the edits: symbolic links to layer or key files are skipped,
+            // .gitignore is copied by content (it is not vault data), so a link there does not look like missing patterns
+            foreach ([...(glob($source.'/*.env') ?: []), ...(glob($source.'/*.public.key') ?: [])] as $file) {
                 if (is_file($file) && ! is_link($file)) {
                     $this->copy($file, $tmp.'/'.basename($file));
                 }
+            }
+
+            if (is_file($source.'/.gitignore')) {
+                $this->copy($source.'/.gitignore', $tmp.'/.gitignore');
             }
 
             foreach ($rendered as $file) {
