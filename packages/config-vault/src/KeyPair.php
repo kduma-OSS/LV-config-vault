@@ -8,8 +8,11 @@ final readonly class KeyPair
 {
     public const string PREFIX = 'vault:v1:';
 
-    /** vault:v1:<kid>:<base64>, kid = first 8 hex characters of sha256(raw public key). */
-    private const string FORMAT = '/^vault:v1:([0-9a-f]{8}):([A-Za-z0-9+\/]+={0,2})\z/';
+    /**
+     * vault:v1:<kid>:<fp>:<base64>, kid = first 8 hex characters of sha256(raw public key),
+     * fp = value fingerprint, see fingerprint().
+     */
+    private const string FORMAT = '/^vault:v1:([0-9a-f]{8}):([0-9a-f]{8}):([A-Za-z0-9+\/]+={0,2})\z/';
 
     private function __construct(
         private string $rawSecret,
@@ -55,6 +58,21 @@ final readonly class KeyPair
         return preg_match(self::FORMAT, $encrypted, $m) === 1 ? $m[1] : null;
     }
 
+    /** The fingerprint of a ciphertext, null when it is not in the expected format. */
+    public static function ciphertextFingerprint(string $encrypted): ?string
+    {
+        return preg_match(self::FORMAT, $encrypted, $m) === 1 ? $m[2] : null;
+    }
+
+    /**
+     * First 8 hex characters of an unkeyed sha256 of the value, the same in every environment and for plain values.
+     * Lets anyone compare values without a key; it also lets anyone with the file guess low-entropy secrets offline.
+     */
+    public static function fingerprint(#[\SensitiveParameter] string $plaintext): string
+    {
+        return substr(hash('sha256', "config-vault:fp:v1\0".$plaintext), 0, 8);
+    }
+
     /**
      * The sealed payload is "{env}\0{name}\0{value}", so a ciphertext cannot be moved to another key or environment.
      * The variant is not part of it: a value may move between {env}.env and {env}.{variant}.env.
@@ -63,7 +81,7 @@ final readonly class KeyPair
     {
         $public = self::decodeKey($base64PublicKey, SODIUM_CRYPTO_BOX_PUBLICKEYBYTES);
 
-        return self::PREFIX.self::hashKey($public).':'.base64_encode(sodium_crypto_box_seal($env."\0".$name."\0".$plaintext, $public));
+        return self::PREFIX.self::hashKey($public).':'.self::fingerprint($plaintext).':'.base64_encode(sodium_crypto_box_seal($env."\0".$name."\0".$plaintext, $public));
     }
 
     public function open(string $env, string $name, #[\SensitiveParameter] string $encrypted): string
@@ -72,7 +90,7 @@ final readonly class KeyPair
         $current = self::hashKey($this->rawPublic);
 
         if (preg_match(self::FORMAT, $encrypted, $m) !== 1) {
-            throw $fail('not in the vault:v1:<kid>:<base64> format');
+            throw $fail('not in the vault:v1:<kid>:<fp>:<base64> format');
         }
 
         if ($m[1] !== $current) {
@@ -80,7 +98,7 @@ final readonly class KeyPair
         }
 
         $plain = sodium_crypto_box_seal_open(
-            (string) base64_decode($m[2], true),
+            (string) base64_decode($m[3], true),
             sodium_crypto_box_keypair_from_secretkey_and_publickey($this->rawSecret, $this->rawPublic),
         );
 
@@ -92,6 +110,10 @@ final readonly class KeyPair
 
         if (count($parts) !== 3 || $parts[0] !== $env || $parts[1] !== $name) {
             throw $fail('bound to a different environment or key name');
+        }
+
+        if (! hash_equals(self::fingerprint($parts[2]), $m[2])) {
+            throw $fail('the fingerprint does not match the decrypted value (tampered)');
         }
 
         return $parts[2];

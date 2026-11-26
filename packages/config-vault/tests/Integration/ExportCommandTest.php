@@ -159,3 +159,25 @@ it('exports the resolved values as literals, exactly as the app sees them', func
 it('fails for an unknown environment', function (): void {
     $this->artisan('vault:export', ['env' => 'nope'])->expectsOutputToContain('unknown environment "nope"')->assertFailed();
 });
+
+it('exports only the selected prefixes as json without needing the key', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_TITLE='Hi \"there\" zażółć'\nMIX_X=1\nAPP_NAME=Staging\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'x', $this->pair->publicKey())."\n");
+    unlink(vaultTestDir().'/staging.decrypt.key');
+
+    $this->artisan('vault:export', ['env' => 'staging', '--only' => ['VITE_', 'MIX_'], '--format' => 'json', '--output' => $this->out])->assertSuccessful();
+
+    expect(json_decode((string) file_get_contents($this->out), true))->toBe(['VITE_TITLE' => 'Hi "there" zażółć', 'MIX_X' => '1']);
+});
+
+it('exports an empty json object when nothing matches', function (): void {
+    $this->artisan('vault:export', ['env' => 'staging', '--only' => ['VITE_'], '--format' => 'json'])
+        ->expectsOutputToContain('{}')
+        ->assertSuccessful();
+});
+
+it('filters dotenv output with --only and rejects an unknown format', function (): void {
+    $this->artisan('vault:export', ['env' => 'staging', '--only' => ['APP_'], '--output' => $this->out])->assertSuccessful();
+    expect(file_get_contents($this->out))->toBe("APP_NAME=Staging\n");
+
+    $this->artisan('vault:export', ['env' => 'staging', '--format' => 'yaml'])->assertFailed();
+});

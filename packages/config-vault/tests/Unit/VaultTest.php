@@ -38,7 +38,7 @@ it('merges layers in order with attribution', function (): void {
 });
 
 it('detects encrypted values', function (): void {
-    file_put_contents($this->dir.'/local.env', "A=vault:v1:abcdef01:QUFB\nB=plain\n");
+    file_put_contents($this->dir.'/local.env', "A=vault:v1:abcdef01:12345678:QUFB\nB=plain\n");
     $entries = (new Vault($this->dir))->entries('local', null);
 
     expect($entries['A']->encrypted)->toBeTrue()
@@ -50,7 +50,7 @@ it('rejects a malformed vault: value instead of loading it as a literal', functi
     file_put_contents($this->dir.'/local.env', 'A='.$value."\n");
 
     (new Vault($this->dir))->entries('local', null);
-})->with(['vault:v2:AAAA', 'vault:v1:AAAA', 'vault:plain', 'vault:v1:zzzzzzzz:AAAA'])->throws(VaultException::class, 'A starts with "vault:"');
+})->with(['vault:v2:AAAA', 'vault:v1:AAAA', 'vault:plain', 'vault:v1:zzzzzzzz:AAAA', 'vault:v1:abcdef01:QUFB', 'vault:v1:abcdef01:1234567:QUFB', 'vault:v1:abcdef01:123456789:QUFB', 'vault:v1:abcdef01:1234567G:QUFB', 'vault:v1:abcdef01:1234567A:QUFB'])->throws(VaultException::class, 'A starts with "vault:"');
 
 it('names a corrupt public key file', function (): void {
     file_put_contents($this->dir.'/local.public.key', "not-a-key\n");
@@ -205,4 +205,18 @@ it('ignores private keys but not wrapped ones, from vault/.gitignore alone', fun
         ->and($ignored('vault/production.env'))->toBeFalse();
 
     exec('rm -rf '.escapeshellarg($repo));
+});
+
+it('reports encrypted VITE_ and MIX_ values as public', function (): void {
+    $pair = KeyPair::generate();
+    file_put_contents($this->dir.'/local.public.key', $pair->publicKey()."\n");
+    file_put_contents($this->dir.'/local.env', 'VITE_A='.KeyPair::seal('local', 'VITE_A', 'x', $pair->publicKey())."\nMIX_B=".KeyPair::seal('local', 'MIX_B', 'x', $pair->publicKey())."\nVITE_OK=plain\nSECRET=".KeyPair::seal('local', 'SECRET', 'x', $pair->publicKey())."\n");
+    (new Vault($this->dir))->ensureGitignore();
+
+    $problems = (new Vault($this->dir))->check();
+
+    expect($problems)->toHaveCount(2)
+        ->and(implode("\n", $problems))->toContain('VITE_A would be public', 'MIX_B would be public')
+        ->and(Vault::isPublicName('VITE_X'))->toBeTrue()
+        ->and(Vault::isPublicName('APP_VITE_X'))->toBeFalse();
 });

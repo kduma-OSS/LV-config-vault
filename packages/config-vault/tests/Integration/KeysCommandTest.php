@@ -56,9 +56,12 @@ it('rotates keys re-encrypting every layer of the env but leaving others alone',
     file_put_contents($dir.'/other.env', 'D='.KeyPair::seal('other', 'D', 'x', $old->publicKey())."\n");
     $otherBefore = file_get_contents($dir.'/other.env');
 
+    $fpBefore = KeyPair::ciphertextFingerprint($vault->entries('staging', null)['A']->rawValue);
+
     $this->artisan('vault:keys', ['env' => 'staging', '--rotate' => true])->assertSuccessful();
 
     $new = KeyPair::fromSecretKey(file_get_contents($dir.'/staging.decrypt.key'));
+    expect(KeyPair::ciphertextFingerprint($vault->entries('staging', null)['A']->rawValue))->toBe($fpBefore)->toBe(KeyPair::fingerprint('one'));
     expect($new->secretKey())->not->toBe($old->secretKey())
         ->and(trim(file_get_contents($dir.'/staging.public.key')))->toBe($new->publicKey())
         ->and(file_get_contents($dir.'/staging.env'))->toContain('# c')->toContain('B=plain')

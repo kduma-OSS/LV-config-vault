@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace KDuma\LaravelConfigVault\Commands;
 
 use Illuminate\Support\Env;
+use KDuma\LaravelConfigVault\KeyPair;
 use KDuma\LaravelConfigVault\VaultEntry;
 
 class ListCommand extends VaultCommand
@@ -24,11 +25,12 @@ class ListCommand extends VaultCommand
 
         // The vault is not loaded for vault:* commands, so a name defined here comes from the real env or .env and wins over the vault.
         $this->table(
-            ['Key', 'Value', 'Type', 'Layer', 'Overridden by env'],
+            ['Key', 'Value', 'Fingerprint', 'Type', 'Layer', 'Overridden by env'],
             array_map(
                 fn (VaultEntry $entry): array => [
                     $entry->name,
                     $this->option('reveal') ? $values[$entry->name] : ($entry->encrypted ? '******' : $entry->rawValue),
+                    $entry->encrypted ? (string) KeyPair::ciphertextFingerprint($entry->rawValue) : KeyPair::fingerprint($entry->rawValue),
                     $entry->encrypted ? 'encrypted' : 'plain',
                     $entry->layer,
                     Env::getRepository()->has($entry->name) ? 'yes' : '',

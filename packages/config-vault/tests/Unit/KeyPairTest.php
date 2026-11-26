@@ -29,15 +29,15 @@ it('fails with a wrong key', function (): void {
 
 it('fails on tampered payload', function (): void {
     $pair = KeyPair::generate();
-    $raw = base64_decode(substr(KeyPair::seal('local', 'A', 'abc', $pair->publicKey()), 18));
+    $raw = base64_decode(substr(KeyPair::seal('local', 'A', 'abc', $pair->publicKey()), 27));
     $raw[strlen($raw) - 1] = $raw[strlen($raw) - 1] ^ "\x01";
 
-    $pair->open('local', 'A', 'vault:v1:'.KeyPair::keyId($pair->publicKey()).':'.base64_encode($raw));
+    $pair->open('local', 'A', 'vault:v1:'.KeyPair::keyId($pair->publicKey()).':'.KeyPair::fingerprint('abc').':'.base64_encode($raw));
 })->throws(VaultException::class);
 
 it('rejects bad prefix, version and base64', function (string $value): void {
     KeyPair::generate()->open('local', 'A', $value);
-})->with(['plain', 'vault:v2:AAAA', 'vault:v1:***not base64***', 'vault:v1:', 'vault:v1:AAAA', 'vault:v1:'.'0123abcd:'])->throws(VaultException::class);
+})->with(['plain', 'vault:v2:AAAA', 'vault:v1:***not base64***', 'vault:v1:', 'vault:v1:AAAA', 'vault:v1:'.'0123abcd:', 'vault:v1:0123abcd:QUFB', 'vault:v1:0123abcd:xyz:QUFB'])->throws(VaultException::class);
 
 it('validates key length', function (): void {
     KeyPair::fromSecretKey(base64_encode('short'));
@@ -86,7 +86,32 @@ it('puts the key id in the ciphertext and names both ids when the key differs', 
 
 it('rejects a payload that was sealed without binding', function (): void {
     $pair = KeyPair::generate();
-    $unbound = 'vault:v1:'.KeyPair::keyId($pair->publicKey()).':'.base64_encode(sodium_crypto_box_seal('plain', base64_decode($pair->publicKey())));
+    $unbound = 'vault:v1:'.KeyPair::keyId($pair->publicKey()).':'.KeyPair::fingerprint('plain').':'.base64_encode(sodium_crypto_box_seal('plain', base64_decode($pair->publicKey())));
 
     $pair->open('local', 'A', $unbound);
 })->throws(VaultException::class, 'different environment or key name');
+
+it('puts the same fingerprint on the same plaintext in any env under any key', function (): void {
+    $a = KeyPair::generate();
+    $b = KeyPair::generate();
+    $one = KeyPair::seal('local', 'A', 'same', $a->publicKey());
+    $two = KeyPair::seal('production', 'B', 'same', $b->publicKey());
+    $three = KeyPair::seal('local', 'A', 'other', $a->publicKey());
+
+    expect(KeyPair::ciphertextFingerprint($one))->toBe(KeyPair::ciphertextFingerprint($two))
+        ->and(KeyPair::ciphertextFingerprint($one))->toBe(KeyPair::fingerprint('same'))
+        ->and(KeyPair::fingerprint('same'))->toBe(substr(hash('sha256', "config-vault:fp:v1\0same"), 0, 8))
+        ->and(KeyPair::ciphertextFingerprint($three))->not->toBe(KeyPair::ciphertextFingerprint($one))
+        ->and($one)->not->toBe($two)
+        ->and(KeyPair::ciphertextFingerprint('vault:v1:AAAA'))->toBeNull();
+});
+
+it('detects a tampered fingerprint when decrypting', function (): void {
+    $pair = KeyPair::generate();
+    $sealed = KeyPair::seal('local', 'A', 'abc', $pair->publicKey());
+    $fp = KeyPair::ciphertextFingerprint($sealed);
+    $tampered = str_replace(':'.$fp.':', ':'.($fp === '00000000' ? '11111111' : '00000000').':', $sealed);
+
+    expect($pair->open('local', 'A', $sealed))->toBe('abc')
+        ->and(fn () => $pair->open('local', 'A', $tampered))->toThrow(VaultException::class, 'fingerprint does not match');
+});

@@ -174,3 +174,13 @@ it('creates vault/.gitignore when it creates the vault directory', function (): 
     exec('rm -rf '.escapeshellarg($dir));
     vaultTestSetup();
 });
+
+it('refuses to encrypt a VITE_ or MIX_ value but stores it plain', function (): void {
+    vaultTestKeys('staging');
+
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'VITE_TOKEN', 'value' => 'x'])
+        ->expectsOutputToContain('would be public in the JS bundle')
+        ->assertFailed();
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'MIX_TOKEN', 'value' => 'x'])->assertFailed();
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'VITE_TITLE', 'value' => 'x', '--plain' => true])->assertSuccessful();
+});

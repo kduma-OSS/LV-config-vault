@@ -91,10 +91,10 @@ Files use dotenv syntax; comments are preserved by the commands.
 
 ```dotenv
 MAIL_HOST=smtp.example.com
-MAIL_PASSWORD=vault:v1:3fa9c1d2:Z2VuZXJhdGVkLWNpcGhlcnRleHQ...
+MAIL_PASSWORD=vault:v1:3fa9c1d2:5e884898:Z2VuZXJhdGVkLWNpcGhlcnRleHQ...
 ```
 
-- `vault:v1:<kid>:<base64>` is an encrypted secret (sealed box). `kid` is the first 8 hex characters of the sha256 of the public key.
+- `vault:v1:<kid>:<fp>:<base64>` is an encrypted secret (sealed box). `kid` is the first 8 hex characters of the sha256 of the public key.
   A ciphertext made with another key fails with a readable error (`encrypted with a different key`), and `vault:check` detects it without the private key.
 - The plaintext is bound to the environment and the entry name: a ciphertext copied under another name or into another
   environment does not decrypt. Moving a value between `{env}.env` and `{env}.{variant}.env` is fine.
@@ -102,6 +102,11 @@ MAIL_PASSWORD=vault:v1:3fa9c1d2:Z2VuZXJhdGVkLWNpcGhlcnRleHQ...
 - `vault:set --plain` writes a literal (`$` is escaped). Edit the layer file by hand to use `${VAR}` references.
 - A value starting with `-` must follow `--`: `vault:set production NEG -- -1`.
 - A plain value cannot start with `vault:`; malformed `vault:` values are rejected instead of being loaded as literals.
+- `fp` is the value fingerprint: the first 8 hex characters of `sha256("config-vault:fp:v1\0" . plaintext)`. It is not bound to the environment, name or key, so the same value
+  has the same `fp` everywhere (also for plain values, `vault:list` computes it on the fly). It lets you see without any key whether two values, possibly in different
+  environments under different keys, are equal. Decrypting verifies it, so a tampered `fp` is detected (`vault:check --decrypt`, boot).
+  **Caveat:** it is an unkeyed, truncated hash. Anyone with the repository can guess low-entropy secrets (short passwords) offline against it. With 8 hex characters (32 bits) a false "same" has a chance of about 1 in 4 billion.
+- Names starting with `VITE_` or `MIX_` are inlined into the JavaScript bundle, so they cannot be encrypted: `vault:set` refuses and `vault:check` reports them. See [Vite plugin](#vite-plugin).
 - Ciphertexts are not padded, so their length reveals the approximate length of the secret.
 
 ## Loading and precedence
@@ -214,12 +219,13 @@ Removes an entry from a layer keeping the rest of the file. Refuses (and changes
 
 ### `vault:list {env} [--variant=] [--reveal]`
 
-Shows the effective keys, their source layer and an "Overridden by env" column (already defined in the environment or `.env`, so the vault will not override it). `--reveal` decrypts (needs the key).
+Shows the effective keys, their value fingerprint (see Value format), their source layer and an "Overridden by env" column (already defined in the environment or `.env`, so the vault will not override it). `--reveal` decrypts (needs the key).
 
-### `vault:export {env} [--variant=] [--output=]`
+### `vault:export {env} [--variant=] [--only=*] [--format=dotenv|json] [--output=]`
 
 Prints the merged `.env` with **resolved** values (interpolated and decrypted) as literals. References to variables outside the vault are not resolved. For debugging and comparisons.
 
+- `--only=<prefix>` (repeatable) exports only matching names, e.g. `--only=VITE_ --only=MIX_`; the private key is needed only if a matching entry is encrypted. `--format=json` prints one JSON object (used by the Vite plugin).
 - Without `--output` it prints plain text to stdout.
 - `--output` writes a 0600 file in an existing directory; `public/` and `storage/app/public` are refused. Delete the file after use.
 - The result is parsed back and compared with the values; a value that does not round-trip is an error instead of a wrong file.
@@ -227,11 +233,32 @@ Prints the merged `.env` with **resolved** values (interpolated and decrypted) a
 ### `vault:check [{env}] [--decrypt] [--variant=]`
 
 Validates the vault files **without the private key**: every layer parses, `default.env` has no encrypted values, every `vault:` value matches
-`vault:v1:<kid>:<base64>`, the `kid` of each ciphertext matches the current `{env}.public.key`, the public key is valid, file names are valid (`default.{x}.env` is not a layer),
-no duplicate keys in a file. An unknown environment is an error. Exits with 1 and lists problems; succeeds without a `vault/` directory. Safe in CI.
+`vault:v1:<kid>:<fp>:<base64>`, the `kid` of each ciphertext matches the current `{env}.public.key`, the public key is valid, file names are valid (`default.{x}.env` is not a layer),
+no duplicate keys in a file, no encrypted `VITE_*`/`MIX_*` value. An unknown environment is an error. Exits with 1 and lists problems; succeeds without a `vault/` directory. Safe in CI.
 
 With `--decrypt` (and no `{env}` it uses the application's `APP_ENV`) it also finds the private key (`--variant` or `VAULT_VARIANT` selects the layers) and decrypts every entry that would be loaded.
 It writes nothing and does not touch the config cache; a missing/wrong key or missing variant file exits with 1. This is the deploy preflight.
+
+## Vite plugin
+
+Vite reads `VITE_*` (and Mix `MIX_*`) at build time from `.env*` files and the process environment, not from the PHP vault. The package ships a Vite plugin that fills them from the vault:
+
+```js
+// vite.config.js
+import configVault from './packages/config-vault/resources/vite/config-vault.js';
+
+export default defineConfig({
+    plugins: [configVault(), /* ... */],
+});
+```
+
+- Such values end up in the public bundle, so they must be **plain** entries (`vault:set production VITE_APP_TITLE "..." --plain`).
+- The plugin runs `php artisan vault:export <env> [--variant=] --only=VITE_ --only=MIX_ --format=json` and inlines the result as `import.meta.env.*`.
+  Names already defined in `.env*` files or the process environment are skipped, so real env and `.env` win like at runtime.
+- The build needs PHP and the environment name (`APP_ENV`, from the process env or `.env`; `VAULT_VARIANT` for a variant). A non-zero exit of PHP fails the build with its output.
+- Without a `vault/` directory (e.g. CI) it does nothing and does not run PHP. With a vault but no `APP_ENV` it warns and does nothing.
+- Options: `env`, `variant`, `prefixes` (default `['VITE_', 'MIX_']`), `php` (default `$PHP_BINARY` or `php`), `artisan` (default `artisan`), `cwd` (default the Vite root).
+- Test: `node --test packages/config-vault/resources/vite/config-vault.test.mjs`.
 
 ## Testing behaviour
 

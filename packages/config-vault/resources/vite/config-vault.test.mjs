@@ -1,0 +1,100 @@
+// node --test packages/config-vault/resources/vite/config-vault.test.mjs
+import assert from 'node:assert/strict';
+import { chmodSync, readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, test } from 'node:test';
+import { build } from 'vite';
+import configVault from './config-vault.js';
+
+let dir;
+const saved = { ...process.env };
+
+// a fake "php": records its arguments and prints $FAKE_JSON (or fails with $FAKE_FAIL)
+const fakePhp = () => {
+    const file = join(dir, 'fake-php');
+    writeFileSync(file, '#!/bin/sh\necho "$@" > "$(dirname "$0")/args"\nif [ -n "$FAKE_FAIL" ]; then echo "boom" >&2; exit 3; fi\nprintf "%s" "$FAKE_JSON"\n');
+    chmodSync(file, 0o755);
+
+    return file;
+};
+const run = (options = {}, mode = 'production') => configVault({ php: fakePhp(), cwd: dir, ...options }).config({}, { mode });
+
+beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'config-vault-'));
+    for (const key of ['APP_ENV', 'VAULT_VARIANT', 'VITE_OWN', 'FAKE_FAIL']) delete process.env[key];
+    process.env.FAKE_JSON = '{"VITE_TITLE":"Hello \\"w\\"","VITE_OWN":"vault","MIX_X":"1"}';
+});
+afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    Object.assign(process.env, saved);
+});
+
+test('is a no-op without a vault and never runs php', () => {
+    assert.equal(run({ php: '/nonexistent/php', env: 'local' }), undefined);
+});
+
+test('is a no-op with a warning when APP_ENV is unknown', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+
+    assert.equal(run(), undefined);
+});
+
+test('defines the exported values and passes env, variant and prefixes to artisan', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.VITE_OWN = 'real';
+
+    const result = run({ env: 'local', variant: 'web' });
+
+    assert.deepEqual(result.define, {
+        'import.meta.env.VITE_TITLE': '"Hello \\"w\\""',
+        'import.meta.env.MIX_X': '"1"',
+    });
+    assert.equal(
+        readArgs(),
+        'artisan vault:export local --variant=web --only=VITE_ --only=MIX_ --format=json',
+    );
+});
+
+test('reads APP_ENV from .env files and lets .env values win over the vault', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    writeFileSync(join(dir, '.env'), 'APP_ENV=local\nMIX_X=from-dotenv\n');
+
+    const result = run();
+
+    assert.deepEqual(Object.keys(result.define).sort(), ['import.meta.env.VITE_OWN', 'import.meta.env.VITE_TITLE']);
+    assert.match(readArgs(), /vault:export local /);
+});
+
+test('fails with the output of a failing php', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.FAKE_FAIL = '1';
+
+    assert.throws(() => run({ env: 'local' }), /failed:\nboom/);
+});
+
+test('inlines the values into a real vite build', async () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    writeFileSync(join(dir, 'main.js'), 'console.log(import.meta.env.VITE_TITLE, import.meta.env.MIX_X);\n');
+
+    const result = await build({
+        root: dir,
+        logLevel: 'silent',
+        configFile: false,
+        plugins: [configVault({ php: fakePhp(), env: 'local' })],
+        build: { write: false, lib: { entry: join(dir, 'main.js'), formats: ['es'] } },
+    });
+    const { output } = Array.isArray(result) ? result[0] : result;
+
+    assert.match(output[0].code, /Hello \\"w\\"/);
+});
+
+function readArgs() {
+    return readFileSync(join(dir, 'args'), 'utf8').trim();
+}

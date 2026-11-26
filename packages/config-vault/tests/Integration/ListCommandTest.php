@@ -18,9 +18,9 @@ afterEach(fn () => vaultTestTeardown());
 
 it('masks encrypted values and shows layers', function (): void {
     $this->artisan('vault:list', ['env' => 'staging'])
-        ->expectsTable(['Key', 'Value', 'Type', 'Layer', 'Overridden by env'], [
-            ['VT_APP_NAME', 'Staging', 'plain', 'staging.env', ''],
-            ['VT_DB_PASSWORD', '******', 'encrypted', 'staging.env', ''],
+        ->expectsTable(['Key', 'Value', 'Fingerprint', 'Type', 'Layer', 'Overridden by env'], [
+            ['VT_APP_NAME', 'Staging', KeyPair::fingerprint('Staging'), 'plain', 'staging.env', ''],
+            ['VT_DB_PASSWORD', '******', KeyPair::fingerprint('hunter2'), 'encrypted', 'staging.env', ''],
         ])
         ->assertSuccessful();
 });
@@ -33,9 +33,9 @@ it('works without any key when not revealing', function (): void {
 
 it('reveals values using the key from the file', function (): void {
     $this->artisan('vault:list', ['env' => 'staging', '--reveal' => true])
-        ->expectsTable(['Key', 'Value', 'Type', 'Layer', 'Overridden by env'], [
-            ['VT_APP_NAME', 'Staging', 'plain', 'staging.env', ''],
-            ['VT_DB_PASSWORD', 'hunter2', 'encrypted', 'staging.env', ''],
+        ->expectsTable(['Key', 'Value', 'Fingerprint', 'Type', 'Layer', 'Overridden by env'], [
+            ['VT_APP_NAME', 'Staging', KeyPair::fingerprint('Staging'), 'plain', 'staging.env', ''],
+            ['VT_DB_PASSWORD', 'hunter2', KeyPair::fingerprint('hunter2'), 'encrypted', 'staging.env', ''],
         ])
         ->assertSuccessful();
 });
@@ -52,9 +52,9 @@ it('lists the variant layer', function (): void {
     file_put_contents(vaultTestDir().'/staging.web.env', "VT_APP_NAME=Web\n");
 
     $this->artisan('vault:list', ['env' => 'staging', '--variant' => 'web'])
-        ->expectsTable(['Key', 'Value', 'Type', 'Layer', 'Overridden by env'], [
-            ['VT_APP_NAME', 'Web', 'plain', 'staging.web.env', ''],
-            ['VT_DB_PASSWORD', '******', 'encrypted', 'staging.env', ''],
+        ->expectsTable(['Key', 'Value', 'Fingerprint', 'Type', 'Layer', 'Overridden by env'], [
+            ['VT_APP_NAME', 'Web', KeyPair::fingerprint('Web'), 'plain', 'staging.web.env', ''],
+            ['VT_DB_PASSWORD', '******', KeyPair::fingerprint('hunter2'), 'encrypted', 'staging.env', ''],
         ])
         ->assertSuccessful();
 });
@@ -87,9 +87,9 @@ it('marks entries that the real env or .env already define', function (): void {
 
     try {
         $this->artisan('vault:list', ['env' => 'staging'])
-            ->expectsTable(['Key', 'Value', 'Type', 'Layer', 'Overridden by env'], [
-                ['VT_APP_NAME', 'Staging', 'plain', 'staging.env', 'yes'],
-                ['VT_DB_PASSWORD', '******', 'encrypted', 'staging.env', ''],
+            ->expectsTable(['Key', 'Value', 'Fingerprint', 'Type', 'Layer', 'Overridden by env'], [
+                ['VT_APP_NAME', 'Staging', KeyPair::fingerprint('Staging'), 'plain', 'staging.env', 'yes'],
+                ['VT_DB_PASSWORD', '******', KeyPair::fingerprint('hunter2'), 'encrypted', 'staging.env', ''],
             ])
             ->assertSuccessful();
     } finally {

@@ -32,6 +32,19 @@ final readonly class Vault
         return str_starts_with($value, 'vault:'); // anything with this prefix is a ciphertext, a malformed one is an error
     }
 
+    /** Names with these prefixes are inlined into the JS bundle by Vite/Mix, so they can never be secret. */
+    public const array PUBLIC_PREFIXES = ['VITE_', 'MIX_'];
+
+    public static function isPublicName(string $name): bool
+    {
+        return array_any(self::PUBLIC_PREFIXES, static fn (string $prefix): bool => str_starts_with($name, $prefix));
+    }
+
+    public static function publicNameMessage(string $name): string
+    {
+        return sprintf('%s would be public in the JS bundle (VITE_*/MIX_* are inlined at build time); store it plain (vault:set ... --plain).', $name);
+    }
+
     /** Patterns the vault's own .gitignore must contain: private keys, their backups and temporary write files. */
     public const array GITIGNORE_PATTERNS = ['*.decrypt.key', '*.bak', '.vault-*'];
 
@@ -157,7 +170,7 @@ final readonly class Vault
             $encrypted = self::isEncrypted($raw);
 
             if ($encrypted && KeyPair::ciphertextKeyId($raw) === null) {
-                throw VaultException::invalidFile(basename($path), sprintf('%s starts with "vault:" but is not in the vault:v1:<kid>:<base64> format', $entry->getName()));
+                throw VaultException::invalidFile(basename($path), sprintf('%s starts with "vault:" but is not in the vault:v1:<kid>:<fp>:<base64> format', $entry->getName()));
             }
 
             if ($encrypted && basename($path) === 'default.env') {
@@ -284,6 +297,10 @@ final readonly class Vault
             }
 
             foreach ($entries as $entry) {
+                if ($entry->encrypted && self::isPublicName($entry->name)) {
+                    $problems[] = sprintf('Vault: %s (in %s)', self::publicNameMessage($entry->name), $file);
+                }
+
                 if (! $entry->encrypted || $layerEnv === null) {
                     continue;
                 }

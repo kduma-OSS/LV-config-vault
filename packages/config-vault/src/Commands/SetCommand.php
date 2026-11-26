@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace KDuma\LaravelConfigVault\Commands;
 
+use KDuma\LaravelConfigVault\Vault;
 use KDuma\LaravelConfigVault\VaultException;
 
 use function Laravel\Prompts\password;
@@ -30,6 +31,13 @@ class SetCommand extends VaultCommand
         }
 
         $plain = (bool) $this->option('plain');
+
+        if (! $plain && Vault::isPublicName($name)) {
+            $this->components->error(Vault::publicNameMessage($name));
+
+            return self::FAILURE;
+        }
+
         $vault = $this->vault();
         $path = $vault->layerPath($env, $this->variantOption());
 

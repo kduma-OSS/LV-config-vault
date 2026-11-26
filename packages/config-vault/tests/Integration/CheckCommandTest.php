@@ -81,7 +81,7 @@ it('fails --decrypt without the key or with a ciphertext of another key, without
 
 it('reports a corrupt public key by file name', function (): void {
     file_put_contents(vaultTestDir().'/staging.public.key', "garbage\n");
-    file_put_contents(vaultTestDir().'/staging.env', 'A=vault:v1:abcdef01:QUFB'."\n");
+    file_put_contents(vaultTestDir().'/staging.env', 'A=vault:v1:abcdef01:12345678:QUFB'."\n");
 
     $this->artisan('vault:check')->expectsOutputToContain('staging.public.key is not a valid key')->assertFailed();
 });
@@ -101,4 +101,14 @@ it('reports a missing or incomplete vault/.gitignore once the vault has files', 
 
 it('does not require vault/.gitignore for a directory without layers or keys', function (): void {
     $this->artisan('vault:check')->assertSuccessful();
+});
+
+it('fails on an encrypted VITE_ value and on a malformed fingerprint', function (): void {
+    $pair = vaultTestKeys('staging');
+    file_put_contents(vaultTestDir().'/staging.env', 'VITE_A='.KeyPair::seal('staging', 'VITE_A', 'x', $pair->publicKey())."\n");
+
+    $this->artisan('vault:check')->expectsOutputToContain('VITE_A would be public')->assertFailed();
+
+    file_put_contents(vaultTestDir().'/staging.env', 'A=vault:v1:'.KeyPair::keyId($pair->publicKey()).":ZZZZZZZZ:QUFB\n");
+    $this->artisan('vault:check')->expectsOutputToContain('<kid>:<fp>:<base64>')->assertFailed();
 });

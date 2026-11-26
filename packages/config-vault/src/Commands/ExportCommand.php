@@ -13,7 +13,7 @@ use Symfony\Component\Console\Output\OutputInterface;
 class ExportCommand extends VaultCommand
 {
     #[\Override]
-    protected $signature = 'vault:export {env : Environment name} {--variant= : Server variant layer} {--output= : Write to this file (0600) instead of stdout}';
+    protected $signature = 'vault:export {env : Environment name} {--variant= : Server variant layer} {--only=* : Export only names starting with this prefix (repeatable, e.g. --only=VITE_)} {--format=dotenv : dotenv or json} {--output= : Write to this file (0600) instead of stdout}';
 
     #[\Override]
     protected $description = 'Export the merged, decrypted config vault as a dotenv file of resolved literal values';
@@ -22,6 +22,16 @@ class ExportCommand extends VaultCommand
     protected function perform(): int
     {
         $env = $this->envArgument();
+        $format = (string) $this->option('format');
+
+        if (! in_array($format, ['dotenv', 'json'], true)) {
+            $this->components->error('Unknown --format, expected dotenv or json.');
+
+            return self::FAILURE;
+        }
+
+        /** @var list<string> $only */
+        $only = array_values(array_filter((array) $this->option('only'), static fn (mixed $prefix): bool => is_string($prefix) && $prefix !== ''));
         $output = $this->option('output');
         $target = null;
 
@@ -38,19 +48,37 @@ class ExportCommand extends VaultCommand
         $editor = $this->editor();
         $lines = [];
         $expected = [];
+        $values = [];
+        $matches = static fn (string $name): bool => $only === [] || array_any($only, static fn (string $prefix): bool => str_starts_with($name, $prefix));
 
-        foreach ((new VaultBootstrapper($this->vault(), $repository, $this->resolver()))->load($env, $this->variantOption()) as $name) {
+        // with --only the private key is needed only when a selected entry is encrypted
+        $needsKey = $only === [] || array_any(
+            $this->vault()->entries($env, $this->variantOption()),
+            static fn ($entry): bool => $entry->encrypted && $matches($entry->name),
+        );
+
+        foreach ((new VaultBootstrapper($this->vault(), $repository, $needsKey ? $this->resolver() : null))->load($env, $this->variantOption()) as $name) {
+            if (! $matches($name)) {
+                continue;
+            }
+
             $value = (string) $repository->get($name);
+            $values[$name] = $value;
             $lines[] = $name.'='.$editor->format($value)."\n";
             $expected[$name] = [$value, []];
         }
 
         // the same round trip check as vault:set: what we print must load to exactly these values
         $content = implode('', $lines);
-        $editor->assertEntries('export', $content, $expected);
+
+        if ($format === 'json') {
+            $content = json_encode((object) $values, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)."\n";
+        } else {
+            $editor->assertEntries('export', $content, $expected);
+        }
 
         if ($target === null) {
-            foreach ($lines as $line) {
+            foreach ($format === 'json' ? [$content] : $lines as $line) {
                 $this->output->write($line, false, OutputInterface::OUTPUT_RAW);
             }
 
