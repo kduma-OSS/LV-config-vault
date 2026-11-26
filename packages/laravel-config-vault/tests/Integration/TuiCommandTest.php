@@ -190,6 +190,38 @@ it('shows a revealed value exactly once with the real prompts', function (): voi
         ->and(substr_count(Prompt::strippedContent(), TUI_SECRET))->toBe(1);
 });
 
+it('warns when a revealed value had control characters replaced', function (): void {
+    tuiSeed();
+    file_put_contents(vaultTestDir().'/staging.env', 'API_TOKEN='.app(Vault::class)->encrypt('staging', 'API_TOKEN', "ab\x07c\x1bd")."\n");
+    VaultTestTuiCommand::$realPrompts = true;
+
+    Prompt::fake([
+        Key::ENTER,
+        'A', 'P', 'I', Key::DOWN, Key::ENTER,
+        Key::DOWN, Key::ENTER,
+        Key::DOWN, Key::DOWN, Key::DOWN, Key::ENTER,
+        Key::UP, Key::ENTER,
+    ]);
+
+    expect(Artisan::call('vault:tui', ['--reveal' => true]))->toBe(0)
+        ->and(Prompt::strippedContent())->toContain('ab?c?d', '2 control character(s) are shown as ?; use export for the exact value.');
+});
+
+it('does not hand a non-UTF-8 value to the editable default', function (): void {
+    tuiSeed();
+    file_put_contents(vaultTestDir().'/default.env', "LATIN=\"caf\xE9 ol\xE9\"\nAPP_NAME=Vault\n");
+
+    [$plain] = tuiRun([
+        Key::ENTER,
+        'L', 'A', 'T', Key::DOWN, Key::ENTER,
+        Key::ENTER, Key::ENTER,
+        'z', Key::ENTER, // typed into an empty default
+        Key::UP, Key::ENTER, 'y', Key::ENTER,
+    ]);
+
+    expect($plain)->toContain('Current value:')->and($plain)->not->toContain('caf? ol?z');
+});
+
 it('never prints a plaintext secret with the real prompts and no --reveal', function (): void {
     tuiSeed();
     VaultTestTuiCommand::$realPrompts = true;

@@ -650,6 +650,11 @@ class TuiCommand extends VaultCommand
 
         // The value is printed once and not kept; control characters and console tags are made harmless.
         note(OutputSafe::message($value));
+
+        if (($replaced = OutputSafe::replaced($value)) > 0) {
+            warning($replaced.' control character(s) are shown as ?; use export for the exact value.');
+        }
+
         warning(OutputSafe::message($name.' in '.$columnId).' is shown above, once. It stays in the terminal scrollback until you clear it.');
         unset($value);
     }

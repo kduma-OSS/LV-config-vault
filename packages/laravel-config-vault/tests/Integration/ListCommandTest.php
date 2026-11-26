@@ -110,3 +110,19 @@ it('shows values with console tags and control characters literally and safely',
 
     expect($output)->toContain('Ops <info>Team</info>')->toContain('a?[31mb?c?d')->not->toContain("\e")->not->toContain("\u{9b}")->not->toContain("\u{202E}");
 });
+
+it('marks revealed values whose control characters were replaced', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VT_ESC=\"a\e[31mb\"\nVT_OK=fine\n");
+
+    expect(Artisan::call('vault:list', ['env' => 'staging', '--reveal' => true]))->toBe(0);
+
+    $output = Artisan::output();
+
+    expect($output)->toContain('a?[31mb *')->toContain('Values marked * contain control characters shown as ?; use export for the exact value.')
+        ->and(substr_count($output, ' *'))->toBe(2);
+});
+
+it('has no notice when no value was altered', function (): void {
+    expect(Artisan::call('vault:list', ['env' => 'staging', '--reveal' => true]))->toBe(0)
+        ->and(Artisan::output())->not->toContain('control characters');
+});

@@ -34,6 +34,19 @@ final class OutputSafe
     /** Whether the text would not survive being rendered by a console formatter (controls or a "<"). */
     public static function isUnsafe(string $text): bool
     {
-        return $text !== self::clean($text, '?', false) || str_contains($text, '<');
+        return $text !== self::clean($text, '?', false) || str_contains($text, '<') || ! self::isUtf8($text);
+    }
+
+    /** How many characters clean() would replace in the text. */
+    public static function replaced(string $text): int
+    {
+        $count = ! self::isUtf8($text) ? (int) preg_match_all('/[\x80-\x9F]/', $text) : 0;
+
+        return $count + (int) preg_match_all(self::DANGEROUS, $text);
+    }
+
+    private static function isUtf8(string $text): bool
+    {
+        return function_exists('mb_check_encoding') ? mb_check_encoding($text, 'UTF-8') : preg_match('//u', $text) === 1;
     }
 }

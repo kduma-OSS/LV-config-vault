@@ -23,20 +23,31 @@ class ListCommand extends VaultCommand
         // The vault is not loaded for vault:* commands, so a name defined here comes from the real env or .env and wins over the vault.
         $entries = $this->lister()->list($env, $this->variantOption(), (bool) $this->option('reveal'), Env::getRepository());
 
+        $altered = false;
+
         $this->table(
             ['Key', 'Value', 'Fingerprint', 'Type', 'Layer', 'Overridden by env'],
             array_map(
-                static fn (ListedEntry $entry): array => [
-                    OutputSafe::message($entry->name),
-                    OutputSafe::message($entry->value),
-                    OutputSafe::message($entry->fingerprint),
-                    $entry->encrypted ? 'encrypted' : 'plain',
-                    OutputSafe::message($entry->layer),
-                    $entry->overriddenByEnvironment ? 'yes' : '',
-                ],
+                function (ListedEntry $entry) use (&$altered): array {
+                    $mark = OutputSafe::replaced($entry->value) > 0;
+                    $altered = $altered || $mark;
+
+                    return [
+                        OutputSafe::message($entry->name),
+                        OutputSafe::message($entry->value).($mark ? ' *' : ''),
+                        OutputSafe::message($entry->fingerprint),
+                        $entry->encrypted ? 'encrypted' : 'plain',
+                        OutputSafe::message($entry->layer),
+                        $entry->overriddenByEnvironment ? 'yes' : '',
+                    ];
+                },
                 $entries,
             ),
         );
+
+        if ($altered) {
+            $this->components->warn('Values marked * contain control characters shown as ?; use export for the exact value.');
+        }
 
         return self::SUCCESS;
     }

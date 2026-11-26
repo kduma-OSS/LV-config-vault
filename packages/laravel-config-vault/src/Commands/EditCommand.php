@@ -47,7 +47,7 @@ class EditCommand extends VaultCommand
         $vault = $this->vault();
 
         if (! $vault->exists()) {
-            $this->components->error(sprintf('No vault in %s; create keys first.', $vault->directory()));
+            $this->components->error(sprintf('No vault in %s; create keys first.', OutputSafe::message($vault->directory())));
 
             return self::FAILURE;
         }
