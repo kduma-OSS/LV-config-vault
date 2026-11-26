@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Console\Commands\Vault;
 
 use Illuminate\Console\Command;
-use Support\Vault\KeyPair;
 use Support\Vault\KeyResolver;
 use Support\Vault\Vault;
 use Support\Vault\VaultEntry;
@@ -80,18 +79,9 @@ abstract class VaultCommand extends Command
         $values = [];
 
         foreach ($entries as $name => $entry) {
-            $values[$name] = $this->decryptEntry($key, $env, $entry);
+            $values[$name] = $key !== null && $entry->encrypted ? $key->openEntry($entry, $env) : $entry->rawValue;
         }
 
         return $values;
-    }
-
-    protected function decryptEntry(?KeyPair $key, string $env, VaultEntry $entry): string
-    {
-        if (! $entry->encrypted) {
-            return $entry->rawValue;
-        }
-
-        return $key !== null ? $key->openEntry($entry, $env) : throw VaultException::missingKey($env, [$entry->name]);
     }
 }

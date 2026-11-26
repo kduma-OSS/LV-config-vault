@@ -23,7 +23,7 @@ class SetCommand extends VaultCommand
         $env = $this->envArgument();
         $name = (string) $this->argument('key');
 
-        if (preg_match('/^[A-Z_][A-Z0-9_]*$/', $name) !== 1) {
+        if (preg_match('/^[A-Z_][A-Z0-9_]*\z/', $name) !== 1) {
             $this->components->error('Invalid key name, expected /^[A-Z_][A-Z0-9_]*$/.');
 
             return self::FAILURE;
@@ -41,7 +41,13 @@ class SetCommand extends VaultCommand
             return self::FAILURE;
         }
 
-        $stored = $plain ? $value : $vault->encrypt($env, $value);
+        if ($plain && str_starts_with($value, 'vault:')) {
+            $this->components->error('A plain value must not start with "vault:" (that prefix marks encrypted values); drop --plain to encrypt it.');
+
+            return self::FAILURE;
+        }
+
+        $stored = $plain ? $value : $vault->encrypt($env, $name, $value);
         $this->editor()->set($path, $name, $stored);
 
         $this->components->info(sprintf('%s %s in %s.', $name, $plain ? 'set (plain)' : 'set (encrypted)', basename($path)));

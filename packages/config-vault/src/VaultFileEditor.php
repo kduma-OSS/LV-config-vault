@@ -15,13 +15,9 @@ final class VaultFileEditor
 {
     public function get(string $path, string $key): ?string
     {
-        foreach ($this->lines($path) as $line) {
-            if (preg_match($this->pattern($key), $line) === 1) {
-                return $this->parseValue($path, $line, $key);
-            }
-        }
+        $this->assertKey($key);
 
-        return null;
+        return $this->signatures($path, implode('', $this->lines($path)))[$key][0] ?? null;
     }
 
     public function set(string $path, string $key, #[\SensitiveParameter] string $value): void
@@ -89,7 +85,7 @@ final class VaultFileEditor
      */
     public function format(#[\SensitiveParameter] string $value, array $interpolations = []): string
     {
-        if ($interpolations === [] && $value !== '' && preg_match('/^[A-Za-z0-9_.\/:@,+=-]*$/', $value) === 1) {
+        if ($interpolations === [] && $value !== '' && preg_match('/^[A-Za-z0-9_.\/:@,+=-]*\z/', $value) === 1) {
             return $value;
         }
 
@@ -146,8 +142,6 @@ final class VaultFileEditor
     }
 
     /**
-     * Serializes access to the vault directory: read-modify-write of two processes must not interleave.
-     *
      * @template T
      *
      * @param  \Closure(): T  $action
@@ -155,28 +149,7 @@ final class VaultFileEditor
      */
     private function locked(string $path, \Closure $action): mixed
     {
-        $dir = dirname($path);
-
-        try {
-            if (! is_dir($dir) && ! mkdir($dir, 0775, true) && ! is_dir($dir)) {
-                throw new \RuntimeException('cannot create directory');
-            }
-
-            $lock = fopen($dir.'/.lock', 'c');
-
-            if ($lock === false || ! flock($lock, LOCK_EX)) {
-                throw new \RuntimeException('cannot lock');
-            }
-        } catch (\RuntimeException) {
-            throw VaultException::invalidFile(basename($path), 'cannot lock the vault directory');
-        }
-
-        try {
-            return $action();
-        } finally {
-            flock($lock, LOCK_UN);
-            fclose($lock);
-        }
+        return VaultLock::run(dirname($path), $action);
     }
 
     /**
@@ -197,23 +170,23 @@ final class VaultFileEditor
         return preg_split('/(?<=\n)/', $content, -1, PREG_SPLIT_NO_EMPTY) ?: [];
     }
 
-    private function pattern(string $key): string
+    private function assertKey(string $key): void
     {
-        if (preg_match('/^[A-Za-z0-9_.]+$/', $key) !== 1) {
+        if (preg_match('/^[A-Za-z0-9_.]+\z/', $key) !== 1) {
             throw VaultException::invalidName('key', $key);
         }
+    }
+
+    private function pattern(string $key): string
+    {
+        $this->assertKey($key);
 
         return '/^\s*(export\s+)?'.preg_quote($key, '/').'\s*=/';
     }
 
     private function ending(string $line): string
     {
-        return preg_match('/(\r\n|\n|\r)$/', $line, $m) === 1 ? $m[1] : '';
-    }
-
-    private function parseValue(string $path, string $line, string $key): string
-    {
-        return $this->signatures($path, $line)[$key][0] ?? '';
+        return preg_match('/(\r\n|\n|\r)\z/', $line, $m) === 1 ? $m[1] : '';
     }
 
     /**
@@ -242,14 +215,16 @@ final class VaultFileEditor
     }
 
     /**
+     * The content must parse to exactly the expected entries (name => [characters, interpolation positions]).
+     *
      * @param  array<string, array{0: string, 1: list<int>}>  $expected
      */
-    private function assertEntries(string $path, #[\SensitiveParameter] string $content, #[\SensitiveParameter] array $expected): void
+    public function assertEntries(string $path, #[\SensitiveParameter] string $content, #[\SensitiveParameter] array $expected): void
     {
         ksort($expected);
 
         if ($this->signatures($path, $content) !== $expected) {
-            throw VaultException::invalidFile(basename($path), 'the edit would change other entries or does not survive a dotenv round trip (multi-line values?); edit the file by hand');
+            throw VaultException::invalidFile(basename($path), 'the result would change other entries or does not survive a dotenv round trip (multi-line values?); edit the file by hand');
         }
     }
 }

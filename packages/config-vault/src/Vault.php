@@ -23,7 +23,7 @@ final readonly class Vault
 
     public static function isValidName(string $name): bool
     {
-        return preg_match('/^'.self::NAME_PATTERN.'$/', $name) === 1;
+        return preg_match('/^'.self::NAME_PATTERN.'\z/', $name) === 1;
     }
 
     public static function isEncrypted(string $value): bool
@@ -148,31 +148,9 @@ final readonly class Vault
         return trim($content);
     }
 
-    public function encrypt(string $env, #[\SensitiveParameter] string $plaintext): string
+    public function encrypt(string $env, string $name, #[\SensitiveParameter] string $plaintext): string
     {
-        return KeyPair::seal($plaintext, $this->publicKey($env));
-    }
-
-    /**
-     * @return list<string>
-     */
-    public function environments(): array
-    {
-        $envs = [];
-
-        foreach (glob($this->directory.'/*') ?: [] as $file) {
-            $name = basename($file);
-
-            if (preg_match('/^('.self::NAME_PATTERN.')\.(?:public\.key|env|'.self::NAME_PATTERN.'\.env)$/', $name, $m) === 1
-                && $m[1] !== 'default') {
-                $envs[$m[1]] = true;
-            }
-        }
-
-        $envs = array_map(strval(...), array_keys($envs));
-        sort($envs);
-
-        return $envs;
+        return KeyPair::seal($env, $name, $plaintext, $this->publicKey($env));
     }
 
     private function path(string $file, ?string $env = null, ?string $variant = null): string

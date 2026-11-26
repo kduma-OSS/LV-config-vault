@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Support\Vault\Vault;
+use Support\Vault\VaultException;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
 
@@ -24,7 +25,7 @@ it('encrypts a value from the argument using only the public key', function (): 
         ->assertSuccessful();
 
     $entry = (new Vault(vaultTestDir()))->entries('staging', null)['DB_PASSWORD'];
-    expect($entry->encrypted)->toBeTrue()->and($pair->open($entry->rawValue))->toBe('s3cr$t');
+    expect($entry->encrypted)->toBeTrue()->and($pair->open('staging', 'DB_PASSWORD', $entry->rawValue))->toBe('s3cr$t');
     expect(file_get_contents(vaultTestDir().'/staging.env'))->not->toContain('s3cr');
 });
 
@@ -35,7 +36,7 @@ it('asks for the value with a hidden prompt', function (): void {
         ->expectsQuestion('Value for API_TOKEN', 'from-prompt')
         ->assertSuccessful();
 
-    expect($pair->open((new Vault(vaultTestDir()))->entries('staging', null)['API_TOKEN']->rawValue))->toBe('from-prompt');
+    expect($pair->open('staging', 'API_TOKEN', (new Vault(vaultTestDir()))->entries('staging', null)['API_TOKEN']->rawValue))->toBe('from-prompt');
 });
 
 it('asks for a plain value with a text prompt', function (): void {
@@ -104,7 +105,7 @@ it('reads the value from a piped stdin and strips one trailing newline', functio
 
     $this->artisan('vault:set', ['env' => 'staging', 'key' => 'PIPED'])->assertSuccessful();
 
-    expect($pair->open((new Vault(vaultTestDir()))->entries('staging', null)['PIPED']->rawValue))->toBe("multi\nline secret\n");
+    expect($pair->open('staging', 'PIPED', (new Vault(vaultTestDir()))->entries('staging', null)['PIPED']->rawValue))->toBe("multi\nline secret\n");
 });
 
 it('rejects an empty piped stdin', function (): void {
@@ -124,4 +125,28 @@ it('accepts an empty piped stdin with --allow-empty', function (): void {
     $this->artisan('vault:set', ['env' => 'staging', 'key' => 'PIPED', '--plain' => true, '--allow-empty' => true])->assertSuccessful();
 
     expect((new Vault(vaultTestDir()))->entries('staging', null)['PIPED']->rawValue)->toBe('');
+});
+
+it('rejects a plain value that looks like an encrypted one', function (string $value): void {
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'X', 'value' => $value, '--plain' => true])
+        ->expectsOutputToContain('must not start with "vault:"')
+        ->assertFailed();
+
+    expect(file_exists(vaultTestDir().'/staging.env'))->toBeFalse();
+})->with(['vault:v1:AAAA', 'vault:whatever']);
+
+it('rejects a key name with a trailing newline', function (): void {
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => "X\n", 'value' => 'a', '--plain' => true])->assertFailed();
+});
+
+it('binds the encrypted value to the environment and the key name', function (): void {
+    $pair = vaultTestKeys('staging', withSecretFile: false);
+
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'ONE', 'value' => 'v'])->assertSuccessful();
+
+    $raw = (new Vault(vaultTestDir()))->entries('staging', null)['ONE']->rawValue;
+
+    expect($pair->open('staging', 'ONE', $raw))->toBe('v')
+        ->and(fn () => $pair->open('staging', 'TWO', $raw))->toThrow(VaultException::class)
+        ->and(fn () => $pair->open('local', 'ONE', $raw))->toThrow(VaultException::class);
 });

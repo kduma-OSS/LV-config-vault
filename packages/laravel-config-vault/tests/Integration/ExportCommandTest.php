@@ -15,7 +15,7 @@ beforeEach(function (): void {
     vaultTestSetup();
     $this->pair = vaultTestKeys('staging');
     file_put_contents(vaultTestDir().'/default.env', "APP_NAME=Default\n");
-    file_put_contents(vaultTestDir().'/staging.env', 'DB_PASSWORD='.KeyPair::seal('hunter 2', $this->pair->publicKey())."\nAPP_NAME=Staging\n");
+    file_put_contents(vaultTestDir().'/staging.env', 'DB_PASSWORD='.KeyPair::seal('staging', 'DB_PASSWORD', 'hunter 2', $this->pair->publicKey())."\nAPP_NAME=Staging\n");
     $this->out = vaultTestDir().'-out.env';
 });
 afterEach(function (): void {
@@ -58,8 +58,61 @@ it('refuses to write inside public/ or storage/app/public', function (string $pa
 })->with([
     'public' => fn () => public_path('leak.env'),
     'storage public' => fn () => storage_path('app/public/leak.env'),
-    'nested storage public' => fn () => storage_path('app/public/sub/leak.env'),
+    'dot segments' => fn () => public_path('../public/leak.env'),
 ]);
+
+it('refuses relative paths that lead into public/', function (): void {
+    $cwd = getcwd();
+    chdir(base_path());
+
+    try {
+        $this->artisan('vault:export', ['env' => 'staging', '--output' => 'public/leak.env'])
+            ->expectsOutputToContain('Refusing to write')
+            ->assertFailed();
+    } finally {
+        chdir($cwd);
+    }
+
+    expect(is_file(public_path('leak.env')))->toBeFalse();
+});
+
+it('refuses an existing directory inside storage/app/public', function (): void {
+    $dir = storage_path('app/public/vault-export-test');
+    mkdir($dir);
+
+    try {
+        $this->artisan('vault:export', ['env' => 'staging', '--output' => $dir.'/x.env'])
+            ->expectsOutputToContain('Refusing to write')
+            ->assertFailed();
+
+        expect(is_file($dir.'/x.env'))->toBeFalse();
+    } finally {
+        rmdir($dir);
+    }
+});
+
+it('does not create missing directories for the output file', function (string $path): void {
+    $this->artisan('vault:export', ['env' => 'staging', '--output' => $path])
+        ->expectsOutputToContain('does not exist')
+        ->assertFailed();
+
+    expect(file_exists(dirname($path)))->toBeFalse();
+})->with([
+    'public' => fn () => public_path('vault-newdir/x.env'),
+    'storage public nested' => fn () => storage_path('app/public/a/b/x.env'),
+    'elsewhere' => fn () => sys_get_temp_dir().'/vault-export-missing-'.bin2hex(random_bytes(4)).'/x.env',
+]);
+
+it('exports a secret that ends with a newline and round trips it', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', 'NL='.KeyPair::seal('staging', 'NL', "line\n", $this->pair->publicKey())."\n");
+
+    $this->artisan('vault:export', ['env' => 'staging', '--output' => $this->out])->assertSuccessful();
+
+    $repository = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
+    (new Loader)->load($repository, (new Parser)->parse(file_get_contents($this->out)));
+
+    expect($repository->get('NL'))->toBe("line\n");
+});
 
 it('overwrites an existing output file and tightens its mode to 0600', function (): void {
     file_put_contents($this->out, 'old');
@@ -117,7 +170,7 @@ it('needs no key for plain-only vaults', function (): void {
 });
 
 it('keeps ${VAR} interpolation of plain entries so the export loads like the vault', function (): void {
-    file_put_contents(vaultTestDir().'/staging.env', "APP_NAME=Staging\nMAIL_FROM_NAME=\"\${APP_NAME} Team\"\nLIT=\"a\\\\b \\\"q\\\" \\\$x\"\nS=".KeyPair::seal('p${APP_NAME}', $this->pair->publicKey())."\n");
+    file_put_contents(vaultTestDir().'/staging.env', "APP_NAME=Staging\nMAIL_FROM_NAME=\"\${APP_NAME} Team\"\nLIT=\"a\\\\b \\\"q\\\" \\\$x\"\nS=".KeyPair::seal('staging', 'S', 'p${APP_NAME}', $this->pair->publicKey())."\n");
 
     $this->artisan('vault:export', ['env' => 'staging', '--output' => $this->out])->assertSuccessful();
 

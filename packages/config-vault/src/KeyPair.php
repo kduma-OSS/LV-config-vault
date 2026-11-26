@@ -40,14 +40,18 @@ final readonly class KeyPair
         return base64_encode($this->rawSecret);
     }
 
-    public static function seal(#[\SensitiveParameter] string $plaintext, string $base64PublicKey): string
+    /**
+     * The sealed payload is "{env}\0{name}\0{value}", so a ciphertext cannot be moved to another key or environment.
+     * The variant is not part of it: a value may move between {env}.env and {env}.{variant}.env.
+     */
+    public static function seal(string $env, string $name, #[\SensitiveParameter] string $plaintext, string $base64PublicKey): string
     {
         $public = self::decodeKey($base64PublicKey, SODIUM_CRYPTO_BOX_PUBLICKEYBYTES);
 
-        return self::PREFIX.base64_encode(sodium_crypto_box_seal($plaintext, $public));
+        return self::PREFIX.base64_encode(sodium_crypto_box_seal($env."\0".$name."\0".$plaintext, $public));
     }
 
-    public function open(#[\SensitiveParameter] string $encrypted): string
+    public function open(string $env, string $name, #[\SensitiveParameter] string $encrypted): string
     {
         if (! str_starts_with($encrypted, self::PREFIX)) {
             throw VaultException::invalidEncryptedValue('missing or unsupported "vault:v1:" prefix');
@@ -68,14 +72,20 @@ final readonly class KeyPair
             throw VaultException::invalidEncryptedValue('wrong key or tampered payload');
         }
 
-        return $plain;
+        $parts = explode("\0", $plain, 3);
+
+        if (count($parts) !== 3 || $parts[0] !== $env || $parts[1] !== $name) {
+            throw VaultException::invalidEncryptedValue('bound to a different environment or key name');
+        }
+
+        return $parts[2];
     }
 
     /** Decrypts a vault entry; the error names the entry, never the value. */
     public function openEntry(VaultEntry $entry, string $env): string
     {
         try {
-            return $this->open($entry->rawValue);
+            return $this->open($env, $entry->name, $entry->rawValue);
         } catch (VaultException) {
             throw VaultException::cannotDecrypt($entry->name, $env);
         }

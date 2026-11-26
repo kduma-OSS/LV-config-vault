@@ -151,3 +151,18 @@ it('accepts a key that matches the public key file', function (): void {
 
     expect($resolver->resolve('production'))->not->toBeNull();
 });
+
+it('names the source of a malformed key', function (array $env, string $source): void {
+    $resolver = new KeyResolver($this->dir, ($this->reader)($env));
+
+    expect(fn () => $resolver->resolve('local'))->toThrow(VaultException::class, $source.' is not a valid key');
+})->with([
+    'generic' => [['VAULT_DECRYPTION_KEY' => 'not-a-key'], 'VAULT_DECRYPTION_KEY'],
+    'explicit' => [['VAULT_DECRYPTION_KEY_LOCAL' => 'nope'], 'VAULT_DECRYPTION_KEY_LOCAL'],
+]);
+
+it('names the key file when it is malformed', function (): void {
+    file_put_contents($this->dir.'/local.decrypt.key', 'garbage');
+
+    (new KeyResolver($this->dir, ($this->reader)([])))->resolve('local');
+})->throws(VaultException::class, 'local.decrypt.key is not a valid key');

@@ -82,7 +82,7 @@ final class KeyResolver
         $generic = $this->read('VAULT_DECRYPTION_KEY');
 
         if ($generic !== null) {
-            $pair = KeyPair::fromSecretKey($generic);
+            $pair = $this->pair($generic, 'VAULT_DECRYPTION_KEY');
 
             if ($this->matchesPublicKey($env, $pair)) {
                 return $pair;
@@ -104,13 +104,22 @@ final class KeyResolver
 
     private function verified(string $env, #[\SensitiveParameter] string $secret, string $source): KeyPair
     {
-        $pair = KeyPair::fromSecretKey($secret);
+        $pair = $this->pair($secret, $source);
 
         if (! $this->matchesPublicKey($env, $pair)) {
             throw VaultException::keyMismatch($env, $source);
         }
 
         return $pair;
+    }
+
+    private function pair(#[\SensitiveParameter] string $secret, string $source): KeyPair
+    {
+        try {
+            return KeyPair::fromSecretKey($secret);
+        } catch (VaultException) {
+            throw VaultException::invalidKey(sprintf('expected base64 of %d bytes', SODIUM_CRYPTO_BOX_SECRETKEYBYTES), $source);
+        }
     }
 
     private function matchesPublicKey(string $env, KeyPair $pair): bool

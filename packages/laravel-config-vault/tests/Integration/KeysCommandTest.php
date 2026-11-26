@@ -51,9 +51,9 @@ it('rotates keys re-encrypting every layer of the env but leaving others alone',
     $dir = vaultTestDir();
     $vault = new Vault($dir);
     file_put_contents($dir.'/default.env', "SHARED=plain\n");
-    file_put_contents($dir.'/staging.env', "# c\nA=".KeyPair::seal('one', $old->publicKey())."\nB=plain\n");
-    file_put_contents($dir.'/staging.web.env', 'C='.KeyPair::seal('two words', $old->publicKey())."\n");
-    file_put_contents($dir.'/other.env', 'D='.KeyPair::seal('x', $old->publicKey())."\n");
+    file_put_contents($dir.'/staging.env', "# c\nA=".KeyPair::seal('staging', 'A', 'one', $old->publicKey())."\nB=plain\n");
+    file_put_contents($dir.'/staging.web.env', 'C='.KeyPair::seal('staging', 'C', 'two words', $old->publicKey())."\n");
+    file_put_contents($dir.'/other.env', 'D='.KeyPair::seal('other', 'D', 'x', $old->publicKey())."\n");
     $otherBefore = file_get_contents($dir.'/other.env');
 
     $this->artisan('vault:keys', ['env' => 'staging', '--rotate' => true])->assertSuccessful();
@@ -65,18 +65,18 @@ it('rotates keys re-encrypting every layer of the env but leaving others alone',
         ->and(file_get_contents($dir.'/other.env'))->toBe($otherBefore);
 
     $entries = $vault->entries('staging', 'web');
-    expect($new->open($entries['A']->rawValue))->toBe('one')
-        ->and($new->open($entries['C']->rawValue))->toBe('two words')
-        ->and(fn () => $old->open($entries['A']->rawValue))->toThrow(VaultException::class)
-        ->and(fn () => $old->open($entries['C']->rawValue))->toThrow(VaultException::class);
+    expect($new->open('staging', 'A', $entries['A']->rawValue))->toBe('one')
+        ->and($new->open('staging', 'C', $entries['C']->rawValue))->toBe('two words')
+        ->and(fn () => $old->open('staging', 'A', $entries['A']->rawValue))->toThrow(VaultException::class)
+        ->and(fn () => $old->open('staging', 'C', $entries['C']->rawValue))->toThrow(VaultException::class);
 });
 
 it('writes nothing when a value cannot be decrypted during rotation', function (): void {
     $old = vaultTestKeys('staging');
     $dir = vaultTestDir();
     $foreign = KeyPair::generate();
-    file_put_contents($dir.'/staging.env', 'A='.KeyPair::seal('one', $old->publicKey())."\n");
-    file_put_contents($dir.'/staging.web.env', 'B='.KeyPair::seal('two', $foreign->publicKey())."\n");
+    file_put_contents($dir.'/staging.env', 'A='.KeyPair::seal('staging', 'A', 'one', $old->publicKey())."\n");
+    file_put_contents($dir.'/staging.web.env', 'B='.KeyPair::seal('staging', 'B', 'two', $foreign->publicKey())."\n");
     $before = [file_get_contents($dir.'/staging.env'), file_get_contents($dir.'/staging.public.key'), file_get_contents($dir.'/staging.decrypt.key')];
 
     $this->artisan('vault:keys', ['env' => 'staging', '--rotate' => true])->assertFailed();
@@ -86,14 +86,14 @@ it('writes nothing when a value cannot be decrypted during rotation', function (
 
 it('fails rotation without the old key when encrypted values exist', function (): void {
     $old = vaultTestKeys('staging', withSecretFile: false);
-    file_put_contents(vaultTestDir().'/staging.env', 'A='.KeyPair::seal('one', $old->publicKey())."\n");
+    file_put_contents(vaultTestDir().'/staging.env', 'A='.KeyPair::seal('staging', 'A', 'one', $old->publicKey())."\n");
 
     $this->artisan('vault:keys', ['env' => 'staging', '--rotate' => true])->assertFailed();
 });
 
 it('refuses rotation when default.env holds encrypted values', function (): void {
     $old = vaultTestKeys('staging');
-    file_put_contents(vaultTestDir().'/default.env', 'A='.KeyPair::seal('one', $old->publicKey())."\n");
+    file_put_contents(vaultTestDir().'/default.env', 'A='.KeyPair::seal('staging', 'A', 'one', $old->publicKey())."\n");
 
     $this->artisan('vault:keys', ['env' => 'staging', '--rotate' => true])
         ->expectsOutputToContain('plain values only')
@@ -237,7 +237,7 @@ it('removes a stale plain decrypt key with --force --wrap-age', function (): voi
 it('leaves everything untouched when age fails during rotation', function (): void {
     $old = vaultTestKeys('staging');
     $dir = vaultTestDir();
-    file_put_contents($dir.'/staging.env', 'A='.KeyPair::seal('one', $old->publicKey())."\n");
+    file_put_contents($dir.'/staging.env', 'A='.KeyPair::seal('staging', 'A', 'one', $old->publicKey())."\n");
     $snapshot = fn (): array => array_map(file_get_contents(...), glob($dir.'/*'));
     $before = $snapshot();
     $bin = vaultFakeAge($dir, 'cat > /dev/null; echo "no luck" >&2; exit 1');
@@ -251,30 +251,83 @@ it('leaves everything untouched when age fails during rotation', function (): vo
     expect($snapshot())->toBe($before)->and(glob($dir.'/.vault-*'))->toBe([]);
 });
 
-it('stops cleanly and leaves layers and the public key alone when the first rename fails', function (): void {
+it('keeps the staged files and the old key backup when a rename fails, and reports them', function (): void {
     $old = vaultTestKeys('staging');
     $dir = vaultTestDir();
-    file_put_contents($dir.'/staging.env', 'A='.KeyPair::seal('one', $old->publicKey())."\n");
+    file_put_contents($dir.'/staging.env', 'A='.KeyPair::seal('staging', 'A', 'one', $old->publicKey())."\n");
     mkdir($dir.'/staging.decrypt.key.age'); // the private key cannot be renamed into place
     $before = [file_get_contents($dir.'/staging.env'), file_get_contents($dir.'/staging.public.key'), file_get_contents($dir.'/staging.decrypt.key')];
     $bin = vaultFakeAge($dir, 'cat > /dev/null; echo ARMORED');
 
     try {
         $this->artisan('vault:keys', ['env' => 'staging', '--rotate' => true, '--wrap-age' => ['age1abc']])
-            ->expectsOutputToContain('cannot write file')
+            ->expectsOutputToContain('kept for recovery')
             ->assertFailed();
     } finally {
         vaultRemoveFakeAge($bin);
     }
 
     expect([file_get_contents($dir.'/staging.env'), file_get_contents($dir.'/staging.public.key'), file_get_contents($dir.'/staging.decrypt.key')])->toBe($before)
-        ->and(glob($dir.'/.vault-*'))->toBe([]);
+        ->and(file_get_contents($dir.'/staging.decrypt.key.bak'))->toBe($before[2])
+        ->and(fileperms($dir.'/staging.decrypt.key.bak') & 0777)->toBe(0600)
+        ->and(glob($dir.'/.vault-*'))->toHaveCount(3); // key.age, layer, public key: nothing is deleted
     rmdir($dir.'/staging.decrypt.key.age');
+});
+
+it('keeps the not yet renamed files when a later rename fails', function (): void {
+    $dir = vaultTestDir();
+    mkdir($dir.'/staging.public.key'); // generating a pair: the private key is renamed first, the public key then fails
+    file_put_contents($dir.'/staging.decrypt.key', "old\n");
+
+    $this->artisan('vault:keys', ['env' => 'staging'])
+        ->expectsOutputToContain('kept for recovery')
+        ->assertFailed();
+
+    expect(file_get_contents($dir.'/staging.decrypt.key.bak'))->toBe("old\n")
+        ->and(file_get_contents($dir.'/staging.decrypt.key'))->not->toBe("old\n")
+        ->and(glob($dir.'/.vault-*'))->toHaveCount(1);
+    rmdir($dir.'/staging.public.key');
+});
+
+it('removes the old key backup and leaves no temporary files after a successful rotation', function (): void {
+    $old = vaultTestKeys('staging');
+    $dir = vaultTestDir();
+    file_put_contents($dir.'/staging.env', 'A='.KeyPair::seal('staging', 'A', 'one', $old->publicKey())."\n");
+
+    $this->artisan('vault:keys', ['env' => 'staging', '--rotate' => true])->assertSuccessful();
+
+    expect(file_exists($dir.'/staging.decrypt.key.bak'))->toBeFalse()
+        ->and(glob($dir.'/.vault-*'))->toBe([]);
+});
+
+it('fails at once when another vault command holds the lock', function (): void {
+    $dir = vaultTestDir();
+    $lock = fopen($dir.'/.lock', 'c');
+    flock($lock, LOCK_EX);
+
+    try {
+        $this->artisan('vault:keys', ['env' => 'staging'])
+            ->expectsOutputToContain('another vault command is running')
+            ->assertFailed();
+    } finally {
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+
+    expect(file_exists($dir.'/staging.public.key'))->toBeFalse();
+
+    $this->artisan('vault:keys', ['env' => 'staging'])->assertSuccessful();
+});
+
+it('rejects an age recipient with a trailing newline', function (): void {
+    $this->artisan('vault:keys', ['env' => 'staging', '--wrap-age' => ["age1abc\n"]])
+        ->expectsOutputToContain('Invalid age recipient')
+        ->assertFailed();
 });
 
 it('rejects encrypted values in default.env when reading layers', function (): void {
     $pair = vaultTestKeys('staging');
-    file_put_contents(vaultTestDir().'/default.env', 'A='.KeyPair::seal('x', $pair->publicKey())."\n");
+    file_put_contents(vaultTestDir().'/default.env', 'A='.KeyPair::seal('staging', 'A', 'x', $pair->publicKey())."\n");
 
     $this->artisan('vault:list', ['env' => 'staging'])->expectsOutputToContain('plain values only')->assertFailed();
 });

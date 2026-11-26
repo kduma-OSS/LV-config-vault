@@ -50,10 +50,9 @@ it('encrypts with the public key of the env', function (): void {
     file_put_contents($this->dir.'/local.public.key', $pair->publicKey()."\n");
     $vault = new Vault($this->dir);
 
-    expect($pair->open($vault->encrypt('local', 'x')))->toBe('x')
-        ->and($vault->environments())->toBe(['local']);
+    expect($pair->open('local', 'A', $vault->encrypt('local', 'A', 'x')))->toBe('x');
 
-    $vault->encrypt('staging', 'x');
+    $vault->encrypt('staging', 'A', 'x');
 })->throws(VaultException::class);
 
 it('reports invalid files by name only', function (): void {
@@ -69,4 +68,11 @@ it('reports invalid files by name only', function (): void {
 
 it('rejects path traversal in env names', function (): void {
     (new Vault($this->dir))->layerPath('../x', null);
+})->throws(VaultException::class);
+
+it('rejects names with a trailing newline', function (): void {
+    expect(Vault::isValidName("production\n"))->toBeFalse()
+        ->and(Vault::isValidName('production'))->toBeTrue();
+
+    (new Vault($this->dir))->layerPath("production\n", null);
 })->throws(VaultException::class);

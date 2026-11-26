@@ -38,7 +38,7 @@ beforeEach(function (): void {
     };
 
     $this->pair = $pair = KeyPair::generate();
-    file_put_contents($this->base.'/vault/vaulttest.env', 'VAULT_TEST_PLAIN=hello'."\n".'VAULT_TEST_SECRET='.KeyPair::seal('s3cret', $pair->publicKey())."\n");
+    file_put_contents($this->base.'/vault/vaulttest.env', 'VAULT_TEST_PLAIN=hello'."\n".'VAULT_TEST_SECRET='.KeyPair::seal('vaulttest', 'VAULT_TEST_SECRET', 's3cret', $pair->publicKey())."\n");
 
     foreach (VAULT_TEST_VARS as $name) {
         ($this->setEnv)($name, null);
@@ -101,7 +101,7 @@ it('skips the vault when configuration is cached', function (): void {
 
 it('skips the vault in the testing environment unless forced', function (): void {
     ($this->setEnv)('APP_ENV', 'testing');
-    copy($this->base.'/vault/vaulttest.env', $this->base.'/vault/testing.env');
+    file_put_contents($this->base.'/vault/testing.env', 'VAULT_TEST_PLAIN=hello'."\n".'VAULT_TEST_SECRET='.KeyPair::seal('testing', 'VAULT_TEST_SECRET', 's3cret', $this->pair->publicKey())."\n");
 
     ($this->bootstrap)();
     expect(Env::get('VAULT_TEST_PLAIN'))->toBeNull();
@@ -162,6 +162,59 @@ it('boots vault:* commands with plain entries only and never resolves a key', fu
     '--env before the command' => [['artisan', '--env=vaulttest', 'vault:list', 'vaulttest', '--reveal']],
     '--env after the command' => [['artisan', 'vault:set', 'vaulttest', 'X', '--env=vaulttest']],
 ]);
+
+it('reads --env given as a separate token', function (array $argv): void {
+    ($this->setEnv)('APP_ENV', null);
+    $_SERVER['argv'] = $argv;
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello');
+})->with([
+    'before the command' => [['artisan', '--env', 'vaulttest', 'vault:list', 'vaulttest']],
+    'after the command' => [['artisan', 'vault:list', 'vaulttest', '--env', 'vaulttest']],
+    'next to unknown options' => [['artisan', '--no-ansi', '--env', 'vaulttest', 'about', '--foo=bar']],
+]);
+
+it('takes the command after a separate --env value', function (): void {
+    ($this->setEnv)('VAULT_DECRYPTION_KEY', null);
+    ($this->setEnv)('APP_ENV', null);
+    ($this->setEnv)('VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST', $this->countingCommand);
+    $_SERVER['argv'] = ['artisan', '--env', 'vaulttest', 'vault:list', 'vaulttest'];
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello')
+        ->and(Env::get('VAULT_TEST_SECRET'))->toBeNull()
+        ->and(($this->runs)())->toBe(0);
+});
+
+it('loads plain entries only, without looking for a key, for package:discover, list, help and bare artisan', function (array $argv): void {
+    ($this->setEnv)('VAULT_DECRYPTION_KEY', null);
+    ($this->setEnv)('VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST', $this->countingCommand);
+    $_SERVER['argv'] = $argv;
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello')
+        ->and(Env::get('VAULT_TEST_SECRET'))->toBeNull()
+        ->and(($this->runs)())->toBe(0);
+})->with([
+    'package:discover' => [['artisan', 'package:discover', '--ansi']],
+    'list' => [['artisan', 'list']],
+    'help' => [['artisan', 'help', 'about']],
+    'bare artisan' => [['artisan']],
+]);
+
+it('still resolves the key for other commands', function (): void {
+    ($this->setEnv)('VAULT_DECRYPTION_KEY', null);
+    ($this->setEnv)('VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST', $this->countingCommand);
+    $_SERVER['argv'] = ['artisan', 'migrate'];
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_SECRET'))->toBe('s3cret')->and(($this->runs)())->toBe(1);
+});
 
 it('does not load encrypted values for vault:* commands even when the key is available', function (): void {
     $_SERVER['argv'] = ['artisan', 'vault:export', 'vaulttest'];

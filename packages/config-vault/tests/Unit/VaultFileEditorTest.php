@@ -152,3 +152,23 @@ it('waits for the exclusive lock held by another process', function (): void {
     expect($elapsed)->toBeGreaterThan(0.4)
         ->and(file_get_contents($this->file))->toBe("A=1\n");
 });
+
+it('quotes a value that ends with a newline instead of treating it as simple', function (): void {
+    $editor = new VaultFileEditor;
+
+    expect($editor->format("abc\n"))->toBe('"abc\n"');
+
+    $editor->set($this->file, 'KEY', "abc\n");
+    expect($editor->get($this->file, 'KEY'))->toBe("abc\n");
+});
+
+it('reads a value from a full parse of the file', function (): void {
+    file_put_contents($this->file, "A=1\nKEY=\"first\"\nB=\"x\nKEY=inside\"\nKEY=last\n");
+
+    expect((new VaultFileEditor)->get($this->file, 'KEY'))->toBe('last')
+        ->and((new VaultFileEditor)->get($this->file, 'MISSING'))->toBeNull();
+});
+
+it('rejects a key name with a trailing newline', function (): void {
+    (new VaultFileEditor)->get($this->file, "KEY\n");
+})->throws(VaultException::class);

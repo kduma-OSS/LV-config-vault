@@ -9,6 +9,7 @@ use Support\Vault\KeyPair;
 use Support\Vault\KeyResolver;
 use Support\Vault\Vault;
 use Support\Vault\VaultException;
+use Support\Vault\VaultLock;
 use Symfony\Component\Process\ExecutableFinder;
 use Symfony\Component\Process\Process;
 
@@ -25,6 +26,13 @@ class KeysCommand extends VaultCommand
     {
         $env = $this->envArgument();
         $vault = $this->vault();
+
+        // the whole operation (checks, prompts, staging, commit) runs under the lock of vault:set/remove, no waiting
+        return VaultLock::run($vault->directory(), fn (): int => $this->generate($env, $vault), wait: false);
+    }
+
+    private function generate(string $env, Vault $vault): int
+    {
         $rotate = (bool) $this->option('rotate');
         $force = (bool) $this->option('force');
         $publicPath = $vault->publicKeyPath($env);
@@ -35,7 +43,7 @@ class KeysCommand extends VaultCommand
 
         if ($recipients !== []) {
             foreach ($recipients as $recipient) {
-                if (preg_match('/^(age1[a-z0-9]+|ssh-\S+ \S+)$/', $recipient) !== 1) {
+                if (preg_match('/^(age1[a-z0-9]+|ssh-\S+ \S+)\z/', $recipient) !== 1) {
                     $this->components->error('Invalid age recipient: '.$recipient);
 
                     return self::FAILURE;
@@ -90,11 +98,17 @@ class KeysCommand extends VaultCommand
             [$publicPath, $pair->publicKey()."\n", 0644],
         ];
 
-        $this->writeAll($files);
+        $backup = $decryptPath.'.bak';
+        $hadOldKey = is_file($decryptPath);
+        $this->writeAll($files, $hadOldKey ? $decryptPath : null, $backup);
 
         if ($wrapped !== null && $exists && is_file($decryptPath)) {
             unlink($decryptPath);
             $this->components->warn(basename($decryptPath).' belonged to the old key pair and was removed.');
+        }
+
+        if ($hadOldKey) { // every rename succeeded, the old key is no longer needed
+            unlink($backup);
         }
 
         $this->components->info(sprintf('%s key pair for "%s" written to %s.', $rotate ? 'New' : 'Generated', $env, $vault->directory()));
@@ -106,10 +120,12 @@ class KeysCommand extends VaultCommand
     /**
      * Stages all files as temporary files, then renames them in the given order
      * (private key, layers, public key). A failure while staging leaves everything untouched.
+     * The old private key is copied to $backup first. A failure while renaming keeps the not yet renamed
+     * temporary files and the backup, and reports them: the vault is then half rotated and needs manual recovery.
      *
      * @param  list<array{0: string, 1: string, 2: int|null}>  $files  path, content, mode
      */
-    private function writeAll(array $files): void
+    private function writeAll(array $files, ?string $oldKey, string $backup): void
     {
         $staged = [];
 
@@ -118,12 +134,23 @@ class KeysCommand extends VaultCommand
                 $staged[$path] = AtomicFile::stage($path, $content, $mode);
             }
 
-            foreach ($staged as $path => $tmp) {
-                AtomicFile::commit($tmp, $path);
-                unset($staged[$path]);
+            if ($oldKey !== null) {
+                AtomicFile::write($backup, (string) file_get_contents($oldKey), 0600);
             }
-        } finally {
+        } catch (\Throwable $e) {
             array_map(AtomicFile::discard(...), $staged);
+
+            throw $e;
+        }
+
+        foreach ($staged as $path => $tmp) {
+            try {
+                AtomicFile::commit($tmp, $path);
+            } catch (VaultException) {
+                throw VaultException::commitFailed(array_values($staged), is_file($backup) ? $backup : null);
+            }
+
+            unset($staged[$path]);
         }
     }
 
@@ -167,7 +194,7 @@ class KeysCommand extends VaultCommand
             $values = [];
 
             foreach ($entries as $name => $entry) {
-                $values[(string) $name] = KeyPair::seal($old->openEntry($entry, $env), $new->publicKey());
+                $values[(string) $name] = KeyPair::seal($env, (string) $name, $old->openEntry($entry, $env), $new->publicKey());
             }
 
             $contents[$path] = $editor->render($path, $values);

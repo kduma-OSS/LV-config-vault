@@ -29,7 +29,7 @@ final class VaultException extends \RuntimeException
     public static function cannotDecrypt(string $name, string $env): self
     {
         return new self(sprintf(
-            'Vault: cannot decrypt "%s" in environment "%s" (wrong key or corrupted value).',
+            'Vault: cannot decrypt "%s" in environment "%s" (wrong key, corrupted value, or copied from another key or environment).',
             $name,
             $env,
         ));
@@ -49,9 +49,26 @@ final class VaultException extends \RuntimeException
         ));
     }
 
-    public static function invalidKey(string $reason): self
+    public static function invalidKey(string $reason, ?string $source = null): self
     {
-        return new self('Vault: invalid key: '.$reason);
+        return new self($source !== null ? sprintf('Vault: %s is not a valid key (%s).', $source, $reason) : 'Vault: invalid key: '.$reason);
+    }
+
+    /**
+     * @param  list<string>  $staged  temporary files that were not put in place
+     */
+    public static function commitFailed(array $staged, ?string $backup): self
+    {
+        return new self(sprintf(
+            'Vault: writing the key files failed halfway; the vault may be inconsistent. Not renamed, kept for recovery: %s.%s Do not delete them before the vault works again.',
+            implode(', ', $staged),
+            $backup !== null ? ' Backup of the old private key: '.$backup.'.' : '',
+        ));
+    }
+
+    public static function locked(): self
+    {
+        return new self('Vault: another vault command is running (vault/.lock is held); try again in a moment.');
     }
 
     public static function invalidEncryptedValue(string $reason): self

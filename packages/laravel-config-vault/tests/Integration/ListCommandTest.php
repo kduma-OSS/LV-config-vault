@@ -11,7 +11,7 @@ beforeEach(function (): void {
     vaultTestSetup();
     $this->pair = vaultTestKeys('staging');
     file_put_contents(vaultTestDir().'/default.env', "APP_NAME=Default\n");
-    file_put_contents(vaultTestDir().'/staging.env', 'DB_PASSWORD='.KeyPair::seal('hunter2', $this->pair->publicKey())."\nAPP_NAME=Staging\n");
+    file_put_contents(vaultTestDir().'/staging.env', 'DB_PASSWORD='.KeyPair::seal('staging', 'DB_PASSWORD', 'hunter2', $this->pair->publicKey())."\nAPP_NAME=Staging\n");
 });
 afterEach(fn () => vaultTestTeardown());
 
@@ -70,4 +70,13 @@ it('reports unexpected I/O errors without their message', function (): void {
     } finally {
         app()->instance(Vault::class, new Vault($dir));
     }
+});
+
+it('does not reveal a ciphertext copied to another key name', function (): void {
+    $copied = KeyPair::seal('staging', 'OTHER_NAME', 'hunter2', $this->pair->publicKey());
+    file_put_contents(vaultTestDir().'/staging.env', 'DB_PASSWORD='.$copied."\n");
+
+    $this->artisan('vault:list', ['env' => 'staging', '--reveal' => true])
+        ->expectsOutputToContain('cannot decrypt "DB_PASSWORD"')
+        ->assertFailed();
 });

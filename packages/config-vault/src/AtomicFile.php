@@ -15,7 +15,15 @@ final class AtomicFile
      */
     public static function write(string $path, #[\SensitiveParameter] string $contents, ?int $mode = null): void
     {
-        self::commit(self::stage($path, $contents, $mode), $path);
+        $tmp = self::stage($path, $contents, $mode);
+
+        try {
+            self::commit($tmp, $path);
+        } catch (VaultException $e) {
+            self::discard($tmp);
+
+            throw $e;
+        }
     }
 
     /**
@@ -64,19 +72,14 @@ final class AtomicFile
         });
     }
 
+    /** On failure the temporary file stays, the caller decides whether to discard it. */
     public static function commit(string $tmp, string $path): void
     {
-        try {
-            self::guard($path, static function () use ($tmp, $path): void {
-                if (! rename($tmp, $path)) {
-                    throw new \RuntimeException('rename failed');
-                }
-            });
-        } catch (VaultException $e) {
-            self::discard($tmp);
-
-            throw $e;
-        }
+        self::guard($path, static function () use ($tmp, $path): void {
+            if (! rename($tmp, $path)) {
+                throw new \RuntimeException('rename failed');
+            }
+        });
     }
 
     public static function discard(string $tmp): void
