@@ -122,3 +122,15 @@ it('fails on a public name that references an encrypted entry, directly or throu
     file_put_contents(vaultTestDir().'/staging.env', "VITE_DSN=\"\${PLAIN}\"\nPLAIN=1\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'x', $pair->publicKey())."\n");
     $this->artisan('vault:check')->assertSuccessful();
 });
+
+it('prints file names with console tags and escapes literally and safely', function (): void {
+    file_put_contents(vaultTestDir().'/default.env', "A=1\n");
+    file_put_contents(vaultTestDir().'/staging.<error>.env', "B=1\n");
+    file_put_contents(vaultTestDir()."/x\e[31my.env", "B=1\n");
+
+    expect(Artisan::call('vault:check'))->toBe(1);
+
+    $output = Artisan::output();
+
+    expect($output)->toContain('staging.<error>.env')->toContain('x?[31my.env')->not->toContain("\e");
+});

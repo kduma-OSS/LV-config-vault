@@ -127,9 +127,9 @@ it('adds a variable in a new section', function (): void {
     $this->artisan('vault:tui')
         ->expectsQuestion('Action', 'add')
         ->expectsQuestion('Name of the new variable', 'CACHE_TTL')
+        ->expectsQuestion('Column', 'staging')
         ->expectsQuestion('Section', 'new')
         ->expectsQuestion('Section name', 'Cache')
-        ->expectsQuestion('Column', 'staging')
         ->expectsQuestion('Kind of value', 'plain')
         ->expectsQuestion('Value of CACHE_TTL in staging', '60')
         ->expectsQuestion('Action', 'review')
@@ -237,6 +237,152 @@ it('reveals an inherited secret in the column that defines it', function (): voi
         ->expectsQuestion('Column', 'staging.web')
         ->expectsQuestion('API_TOKEN in staging.web', 'reveal')
         ->expectsOutputToContain(TUI_SECRET)
+        ->expectsQuestion('Action', 'quit')
+        ->assertSuccessful();
+});
+
+/** @return array{0: string, 1: string} the plain and the raw (escape sequences included) output of the real prompts */
+function tuiRun(array $keys): array
+{
+    VaultTestTuiCommand::$realPrompts = true;
+    Prompt::fake($keys);
+
+    expect(Artisan::call('vault:tui'))->toBe(0);
+
+    return [Prompt::strippedContent(), Prompt::content()];
+}
+
+it('does not hand an unsafe current value to the editable default', function (): void {
+    tuiSeed();
+    file_put_contents(vaultTestDir().'/default.env', "EVIL=\"a\e[31mRED<error>x</error>b\"\nAPP_NAME=Vault\n");
+
+    [$plain, $raw] = tuiRun([
+        Key::ENTER, // Edit a variable
+        'E', 'V', Key::DOWN, Key::ENTER, // search EVIL
+        Key::ENTER, // column default
+        Key::ENTER, // Set a plain value
+        Key::ENTER, // text: the default must be empty
+        Key::UP, Key::ENTER, // Quit
+        'y', Key::ENTER, // discard the pending change
+    ]);
+
+    expect($raw)->not->toContain("\e[31m")
+        ->and($plain)->toContain('Current value:', 'RED', '‹error›x‹/error›');
+    expect(substr_count($plain, 'Value of EVIL in default'))->toBeGreaterThan(0);
+});
+
+it('does not interpret console tags in the current value', function (): void {
+    tuiSeed();
+    file_put_contents(vaultTestDir().'/default.env', "TEAM=\"Ops <info>Team</info>\"\n");
+
+    [$plain] = tuiRun([Key::ENTER, 'T', 'E', Key::DOWN, Key::ENTER, Key::ENTER, Key::ENTER, Key::ENTER, Key::UP, Key::ENTER, 'y', Key::ENTER]);
+
+    expect($plain)->toContain('Ops ‹info›Team‹/info›')->not->toContain('Ops Team');
+});
+
+it('keeps the in-place default for a safe value', function (): void {
+    tuiSeed();
+
+    [$plain] = tuiRun([
+        Key::ENTER,
+        'M', 'A', 'I', Key::DOWN, Key::ENTER,
+        Key::DOWN, Key::ENTER, // staging
+        Key::ENTER, // Set a plain value
+        Key::ENTER, // accept the default as is
+        Key::UP, Key::ENTER, 'y', Key::ENTER,
+    ]);
+
+    expect($plain)->toContain('smtp.example.com')->not->toContain('Current value:');
+});
+
+it('renders values and file names with tags and escapes safely in the table and the picker', function (): void {
+    tuiSeed();
+    file_put_contents(vaultTestDir().'/default.env', "A=\"x\e[31mR<error>y</error>\u{9b}1m\u{202E}z\"\n");
+
+    [$plain, $raw] = tuiRun([Key::UP, Key::ENTER]);
+
+    expect($raw)->not->toContain("\e[31m")->not->toContain("\u{9b}")->not->toContain("\u{202E}")
+        ->and($plain)->toContain('x [31mR‹error›y‹/error› 1m z');
+});
+
+it('tells "0" and "" apart from a missing value in the table and the column picker', function (): void {
+    tuiSeed();
+    file_put_contents(vaultTestDir().'/default.env', "ZERO=0\nEMPTY=\n");
+
+    $this->artisan('vault:tui')
+        ->expectsOutputToContain('(empty)')
+        ->expectsQuestion('Action', 'edit')
+        ->expectsSearch('Variable', 'ZERO', 'ZERO', ['ZERO'])
+        ->expectsChoice('Column', 'default', ['default' => 'default: 0', 'staging' => 'staging: ↑ default'])
+        ->expectsQuestion('ZERO in default', 'back')
+        ->expectsQuestion('Action', 'edit')
+        ->expectsSearch('Variable', 'EMPTY', 'EMPTY', ['EMPTY'])
+        ->expectsChoice('Column', 'default', ['default' => 'default: (empty)', 'staging' => 'staging: ↑ default'])
+        ->expectsQuestion('EMPTY in default', 'back')
+        ->expectsQuestion('Action', 'quit')
+        ->assertSuccessful();
+});
+
+it('offers a queued add-section in "Add a variable" for the chosen column only', function (): void {
+    tuiSeed();
+
+    $this->artisan('vault:tui')
+        ->expectsQuestion('Action', 'sections')
+        ->expectsQuestion('Sections', 'add')
+        ->expectsQuestion('Layer file', 'staging')
+        ->expectsQuestion('Section name', 'Queue')
+        ->expectsQuestion('Action', 'add')
+        ->expectsQuestion('Name of the new variable', 'JOB_TTL')
+        ->expectsQuestion('Column', 'staging')
+        ->expectsChoice('Section', 'none', ['none' => '(no section)', 'new' => 'New section...', 's0' => 'Mail', 's1' => 'Queue'])
+        ->expectsQuestion('Kind of value', 'plain')
+        ->expectsQuestion('Value of JOB_TTL in staging', '5')
+        ->expectsQuestion('Action', 'add')
+        ->expectsQuestion('Name of the new variable', 'OTHER_TTL')
+        ->expectsQuestion('Column', 'default')
+        ->expectsChoice('Section', 'none', ['none' => '(no section)', 'new' => 'New section...', 's0' => 'App', 's1' => 'Mail'])
+        ->expectsQuestion('Value of OTHER_TTL in default', '5')
+        ->expectsQuestion('Action', 'quit')
+        ->expectsConfirmation('Discard 3 pending change(s) and quit?', 'yes')
+        ->assertSuccessful();
+});
+
+it('prints the reason of every read-only column', function (): void {
+    tuiSeed();
+    file_put_contents(vaultTestDir().'/staging.web.env', "ML=\"one\ntwo\"\n");
+
+    $this->artisan('vault:tui')
+        ->expectsOutputToContain('staging.web is read-only: a value spans several lines')
+        ->expectsQuestion('Action', 'quit')
+        ->assertSuccessful();
+});
+
+it('shows pending section operations and lets any queued change be undone', function (): void {
+    tuiSeed();
+
+    $this->artisan('vault:tui')
+        ->expectsQuestion('Action', 'sections')
+        ->expectsQuestion('Sections', 'add')
+        ->expectsQuestion('Layer file', 'staging')
+        ->expectsQuestion('Section name', 'Queue')
+        ->expectsOutputToContain('Pending: Add section Queue in staging')
+        ->expectsQuestion('Action', 'undo')
+        ->expectsChoice('Undo which change', 'c0', ['c0' => 'Add section Queue in staging', 'back' => 'Back'])
+        ->expectsQuestion('Action', 'quit')
+        ->assertSuccessful();
+});
+
+it('lists the queued changes with undo and quits without a prompt after the undo', function (): void {
+    tuiSeed();
+
+    $this->artisan('vault:tui')
+        ->expectsQuestion('Action', 'sections')
+        ->expectsQuestion('Sections', 'add')
+        ->expectsQuestion('Layer file', 'default')
+        ->expectsQuestion('Section name', 'Zed')
+        ->expectsQuestion('Action', 'undo')
+        ->expectsQuestion('Undo which change', 'c0')
+        ->expectsOutputToContain('No pending changes.')
         ->expectsQuestion('Action', 'quit')
         ->assertSuccessful();
 });

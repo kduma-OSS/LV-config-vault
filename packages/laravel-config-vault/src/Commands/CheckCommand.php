@@ -36,7 +36,7 @@ class CheckCommand extends VaultCommand
         $problems = $this->vault()->check($env);
 
         foreach ($problems as $problem) {
-            $this->components->error($problem);
+            $this->components->error(OutputSafe::message($problem));
         }
 
         if ($problems !== []) {

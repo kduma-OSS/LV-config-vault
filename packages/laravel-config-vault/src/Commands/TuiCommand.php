@@ -18,7 +18,6 @@ use KDuma\ConfigVault\Matrix\VaultMatrix;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use Laravel\Prompts\Prompt;
-use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Terminal;
 
@@ -78,7 +77,7 @@ class TuiCommand extends VaultCommand
         $vault = $this->vault();
 
         if (! $vault->exists()) {
-            $this->components->error(sprintf('No vault in %s; create keys first.', $vault->directory()));
+            $this->components->error(sprintf('No vault in %s; create keys first.', OutputSafe::message($vault->directory())));
 
             return self::FAILURE;
         }
@@ -125,6 +124,7 @@ class TuiCommand extends VaultCommand
                     'sections' => $this->sections(),
                     'columns' => $this->chooseColumns(),
                     'filter' => $this->chooseFilter(),
+                    'undo' => $this->undoPending(),
                     'review' => $this->review(),
                     'discard' => $this->confirmDiscard(),
                     default => null,
@@ -132,7 +132,7 @@ class TuiCommand extends VaultCommand
             } catch (TuiCancelled) {
                 continue;
             } catch (VaultException $e) {
-                error($e->getMessage());
+                error(OutputSafe::message($e->getMessage()));
             }
 
             if ($action === 'quit' && $this->confirmQuit()) {
@@ -152,6 +152,7 @@ class TuiCommand extends VaultCommand
             'sections' => 'Sections',
             'columns' => 'Columns... (showing '.($this->shownAll ? 'all' : ($this->shownEnv === '' ? 'default' : 'default + '.$this->shownEnv)).')',
             'filter' => 'Filter: missing in...'.($this->missingIn !== null ? ' (now: '.$this->missingIn.')' : ''),
+            'undo' => 'Undo a pending change',
             'review' => 'Review & save'.($pending > 0 ? ' ('.$pending.' pending)' : ''),
             'discard' => 'Discard changes',
             'quit' => 'Quit',
@@ -340,13 +341,25 @@ class TuiCommand extends VaultCommand
         $headers = array_merge(['Name'], array_map(fn (MatrixColumn $c): string => $this->clip($c->id.($c->editable ? '' : ' (read-only)'), $cellWidth), $columns));
 
         if ($rows === []) {
-            note($this->missingIn !== null ? 'No variable is missing in '.$this->missingIn.'.' : 'The vault has no variables yet.');
+            note($this->missingIn !== null ? 'No variable is missing in '.OutputSafe::message($this->missingIn).'.' : 'The vault has no variables yet.');
         } else {
             table($headers, $rows);
         }
 
         $pending = count($this->queue);
-        note(($pending > 0 ? $pending.' pending change(s), marked with *. ' : 'No pending changes. ').($this->missingIn !== null ? 'Filter: missing in '.$this->missingIn.'.' : ''));
+        note(($pending > 0 ? $pending.' pending change(s), marked with *. ' : 'No pending changes. ').($this->missingIn !== null ? 'Filter: missing in '.OutputSafe::message($this->missingIn).'.' : ''));
+
+        foreach ($this->queue as $change) {
+            if (in_array($change['op'], ['add-section', 'remove-section'], true)) {
+                note('Pending: '.OutputSafe::message($this->changeLabel($change)));
+            }
+        }
+
+        foreach ($columns as $column) {
+            if (! $column->editable) {
+                note(OutputSafe::message($column->id.' is read-only: '.($column->reason ?? 'no reason given')));
+            }
+        }
     }
 
     /**
@@ -393,6 +406,7 @@ class TuiCommand extends VaultCommand
             $text = match (true) {
                 $pending['op'] === 'remove' => 'x removed',
                 $pending['mode'] === 'secret' => "\u{1F512} new secret",
+                $pending['value'] === '' => '(empty)',
                 default => $this->clip($pending['value'], max(1, $width - 2)),
             };
 
@@ -402,7 +416,7 @@ class TuiCommand extends VaultCommand
         $cell = $this->cell($name, $column);
 
         $text = match ($cell?->state) {
-            CellState::Plain => $cell->value ?? '',
+            CellState::Plain => ($cell->value ?? '') === '' ? '(empty)' : $cell->value,
             CellState::Encrypted => "\u{1F512} ".$cell->kid.' '.$cell->fingerprint,
             CellState::Inherited => "\u{2191} ".$cell->inheritedFrom,
             default => '',
@@ -414,7 +428,7 @@ class TuiCommand extends VaultCommand
     /** Display-only: no control characters, no console formatting tags, at most $width columns. */
     private function clip(string $text, int $width): string
     {
-        $text = strtr(preg_replace('/[\x00-\x1F\x7F]+/', ' ', $text) ?? '', ['<' => "\u{2039}", '>' => "\u{203A}"]);
+        $text = strtr(OutputSafe::clean($text, ' ', false), ['<' => "\u{2039}", '>' => "\u{203A}"]);
 
         return mb_strimwidth($text, 0, $width, "\u{2026}");
     }
@@ -422,7 +436,9 @@ class TuiCommand extends VaultCommand
     /** Short, readable description of a cell for pickers. */
     private function describe(string $name, MatrixColumn $column): string
     {
-        return $column->id.': '.($this->cellText($name, $column->id, 30) ?: 'missing');
+        $text = $this->cellText($name, $column->id, 30);
+
+        return $column->id.': '.($text === '' ? 'missing' : $text);
     }
 
     // ---------- actions ----------
@@ -535,14 +551,61 @@ class TuiCommand extends VaultCommand
         }
     }
 
+    /** @param  array<string, string>  $change */
+    private function changeLabel(array $change): string
+    {
+        return match ($change['op']) {
+            'set' => ($change['mode'] === 'secret' ? 'Set a secret ' : 'Set ').$change['name'].' in '.$change['column'],
+            'remove' => 'Remove '.$change['name'].' from '.$change['column'],
+            'add-section' => 'Add section '.$change['name'].' in '.$change['column'],
+            'remove-section' => 'Remove section '.$change['name'].' from '.$change['column'],
+            default => $change['op'],
+        };
+    }
+
+    private function undoPending(): void
+    {
+        if ($this->queue === []) {
+            note('There are no pending changes.');
+
+            return;
+        }
+
+        $options = [];
+
+        foreach ($this->queue as $i => $change) {
+            $options['c'.$i] = $this->clip($this->changeLabel($change), 80);
+        }
+        $options['back'] = 'Back';
+
+        $picked = (string) select('Undo which change', $options, scroll: 10);
+
+        if ($picked !== 'back') {
+            $i = (int) substr($picked, 1);
+            $this->wipe($i);
+            array_splice($this->queue, $i, 1);
+        }
+    }
+
     private function askPlain(string $name, MatrixColumn $column, ?MatrixCell $cell): void
     {
         $pending = $this->pending($column->id, $name);
         $current = $pending['value'] ?? ($cell?->state === CellState::Plain ? ($cell->value ?? '') : '');
 
+        $default = ($pending['mode'] ?? '') === 'secret' ? '' : $current;
+        $hint = '';
+
+        if (OutputSafe::isUnsafe($default)) {
+            // Prompts renders a default through the console formatter; show it sanitised and start empty instead.
+            note('Current value: '.OutputSafe::message($this->clip($default, 80)));
+            $default = '';
+            $hint = 'Enter the new value (the current one cannot be edited in place)';
+        }
+
         $value = text(
             'Value of '.$name.' in '.$column->id,
-            default: ($pending['mode'] ?? '') === 'secret' ? '' : $current,
+            default: $default,
+            hint: $hint,
             validate: static fn (string $v): ?string => Vault::isEncrypted($v) ? 'A plain value cannot start with "vault:" (that prefix marks encrypted values).' : null,
         );
 
@@ -586,8 +649,8 @@ class TuiCommand extends VaultCommand
         $value = $this->revealer->reveal($columnId, $name);
 
         // The value is printed once and not kept; control characters and console tags are made harmless.
-        note(OutputFormatter::escape(preg_replace('/[\x00-\x08\x0B-\x1F\x7F]/', '?', $value) ?? ''));
-        warning($name.' in '.$columnId.' is shown above, once. It stays in the terminal scrollback until you clear it.');
+        note(OutputSafe::message($value));
+        warning(OutputSafe::message($name.' in '.$columnId).' is shown above, once. It stays in the terminal scrollback until you clear it.');
         unset($value);
     }
 
@@ -599,11 +662,23 @@ class TuiCommand extends VaultCommand
             default => null,
         });
 
+        $column = $this->pickColumn($name);
+
+        if ($column === null) {
+            return;
+        }
+
         $sections = array_values(array_filter($this->matrix->sections(), static fn (?string $s): bool => $s !== null));
 
         foreach ($this->queue as $change) {
-            if (in_array($change['op'], ['set', 'add-section'], true) && isset($change['section']) && ! in_array($change['section'], $sections, true)) {
-                $sections[] = $change['section'];
+            $queued = match (true) {
+                $change['op'] === 'set' => $change['section'] ?? null,
+                $change['op'] === 'add-section' && $change['column'] === $column->id => $change['name'],
+                default => null,
+            };
+
+            if ($queued !== null && ! in_array($queued, $sections, true)) {
+                $sections[] = $queued;
             }
         }
         $options = ['none' => '(no section)', 'new' => 'New section...'];
@@ -618,12 +693,6 @@ class TuiCommand extends VaultCommand
             $choice === 'new' => $this->askSectionName(),
             default => $sections[(int) substr($choice, 1)],
         };
-
-        $column = $this->pickColumn($name);
-
-        if ($column === null) {
-            return;
-        }
 
         $kinds = ['plain' => 'Plain value'];
 
@@ -673,7 +742,7 @@ class TuiCommand extends VaultCommand
         $options = [];
 
         foreach ($columns as $column) {
-            $options[$column->id] = $column->id.' ('.$column->file.')';
+            $options[$column->id] = $this->clip($column->id.' ('.$column->file.')', 80);
         }
         $column = $this->column((string) select('Layer file', $options, scroll: 10));
 
@@ -688,7 +757,7 @@ class TuiCommand extends VaultCommand
         $existing = is_file($path) && ! is_link($path) ? LayerDocument::read($path)->sections() : [];
 
         if ($existing === []) {
-            note($column->file.' has no sections.');
+            note(OutputSafe::message($column->file).' has no sections.');
 
             return;
         }
@@ -784,15 +853,15 @@ class TuiCommand extends VaultCommand
         }
 
         foreach ($preview->files as $file) {
-            info($file['file']);
+            info(OutputSafe::message($file['file']));
 
             foreach (explode("\n", rtrim($file['diff'], "\n")) as $line) {
-                $this->output->writeln(preg_replace('/[\x00-\x08\x0B-\x1F\x7F]/', '?', $line) ?? '', OutputInterface::OUTPUT_RAW);
+                $this->output->writeln(OutputSafe::clean($line), OutputInterface::OUTPUT_RAW);
             }
         }
 
         foreach (array_diff($preview->problems, $preview->newProblems) as $problem) {
-            warning('Existing problem: '.$problem);
+            warning('Existing problem: '.OutputSafe::message($problem));
         }
 
         if ($preview->newProblems !== []) {
@@ -820,7 +889,7 @@ class TuiCommand extends VaultCommand
 
         $this->discard();
         $this->load();
-        info('Saved: '.implode(', ', $saved));
+        info('Saved: '.OutputSafe::message(implode(', ', $saved)));
     }
 
     /**
@@ -836,13 +905,13 @@ class TuiCommand extends VaultCommand
     private function problems(array $messages): void
     {
         foreach ($messages as $message) {
-            error($message);
+            error(OutputSafe::message($message));
         }
     }
 
     private function conflict(SaveConflict $e): void
     {
-        error('Files changed on disk since they were read: '.implode(', ', $e->files).'. Nothing was written. The vault is reloaded; your pending changes are kept, review them again.');
+        error('Files changed on disk since they were read: '.OutputSafe::message(implode(', ', $e->files)).'. Nothing was written. The vault is reloaded; your pending changes are kept, review them again.');
         $this->load();
     }
 }

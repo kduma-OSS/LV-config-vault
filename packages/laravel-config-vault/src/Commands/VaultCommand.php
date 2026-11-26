@@ -25,7 +25,7 @@ abstract class VaultCommand extends Command
         try {
             return $this->perform();
         } catch (VaultException $e) {
-            $this->components->error($e->getMessage());
+            $this->components->error(OutputSafe::message($e->getMessage()));
 
             return self::FAILURE;
         } catch (\Throwable $e) {

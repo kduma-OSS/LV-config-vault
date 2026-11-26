@@ -27,11 +27,11 @@ class ListCommand extends VaultCommand
             ['Key', 'Value', 'Fingerprint', 'Type', 'Layer', 'Overridden by env'],
             array_map(
                 static fn (ListedEntry $entry): array => [
-                    $entry->name,
-                    $entry->value,
-                    $entry->fingerprint,
+                    OutputSafe::message($entry->name),
+                    OutputSafe::message($entry->value),
+                    OutputSafe::message($entry->fingerprint),
                     $entry->encrypted ? 'encrypted' : 'plain',
-                    $entry->layer,
+                    OutputSafe::message($entry->layer),
                     $entry->overriddenByEnvironment ? 'yes' : '',
                 ],
                 $entries,

@@ -100,3 +100,13 @@ it('marks entries that the real env or .env already define', function (): void {
 it('fails for an unknown environment', function (): void {
     $this->artisan('vault:list', ['env' => 'nope'])->expectsOutputToContain('unknown environment "nope"')->assertFailed();
 });
+
+it('shows values with console tags and control characters literally and safely', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VT_TAG=\"Ops <info>Team</info>\"\nVT_ESC=\"a\e[31mb\u{9b}c\u{202E}d\"\n");
+
+    expect(Artisan::call('vault:list', ['env' => 'staging']))->toBe(0);
+
+    $output = Artisan::output();
+
+    expect($output)->toContain('Ops <info>Team</info>')->toContain('a?[31mb?c?d')->not->toContain("\e")->not->toContain("\u{9b}")->not->toContain("\u{202E}");
+});
