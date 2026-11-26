@@ -124,3 +124,34 @@ it('decrypts an encrypted entry that is only "overridden" by a name loaded from 
     $exporter = new Exporter(new Vault($this->dir), $keys, environment: $repository, loadedFromVault: ['S']);
     expect(json_decode($exporter->render('production', null, [], 'json'), true))->toBe(['S' => 'secret']);
 });
+
+it('decrypts an encrypted entry that a selected plain entry references', function (): void {
+    ($this->write)('APP_TOKEN='.KeyPair::seal('production', 'APP_TOKEN', 'tok', $this->pair->publicKey())."\nAPP_URL=\"https://\${HOST}\"\nHOST=".KeyPair::seal('production', 'HOST', 'example.test', $this->pair->publicKey())."\n");
+
+    expect(json_decode(($this->export)(['APP_TOKEN' => 'env-tok'], ['APP_']), true))
+        ->toBe(['APP_URL' => 'https://example.test', 'APP_TOKEN' => 'env-tok']);
+});
+
+it('follows plain references transitively to an encrypted entry', function (): void {
+    ($this->write)("APP_A=\"\${B}\"\nB=\"\${C}\"\nC=".KeyPair::seal('production', 'C', 'deep', $this->pair->publicKey())."\n");
+    $noKey = new Exporter(new Vault($this->dir), new KeyResolver($this->dir, fn (): ?string => null));
+
+    expect(fn () => $noKey->render('production', null, ['APP_'], 'json'))->toThrow(VaultException::class)
+        ->and(json_decode(($this->export)([], ['APP_']), true))->toBe(['APP_A' => 'deep']);
+});
+
+it('needs no key when the selected plain entries depend on nothing encrypted', function (): void {
+    ($this->write)("APP_A=\"\${B}\"\nB=plain\nS=".KeyPair::seal('production', 'S', 'x', $this->pair->publicKey())."\n");
+    $noKey = new Exporter(new Vault($this->dir), new KeyResolver($this->dir, fn (): ?string => null));
+
+    expect(json_decode($noKey->render('production', null, ['APP_'], 'json'), true))->toBe(['APP_A' => 'plain']);
+});
+
+it('needs no key for a reference to an encrypted name the environment overrides', function (): void {
+    ($this->write)("APP_A=\"\${S}\"\nS=".KeyPair::seal('production', 'S', 'x', $this->pair->publicKey())."\n");
+    $repository = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
+    $repository->set('S', 'env-s');
+    $noKey = new Exporter(new Vault($this->dir), new KeyResolver($this->dir, fn (): ?string => null), environment: $repository);
+
+    expect(json_decode($noKey->render('production', null, ['APP_'], 'json'), true))->toBe(['APP_A' => 'env-s']);
+});

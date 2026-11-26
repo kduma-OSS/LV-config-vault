@@ -118,6 +118,7 @@ Rules:
 | `VAULT_DECRYPTION_KEY` | generic key, used only if it matches `{env}.public.key` |
 | `VAULT_SKIP_ENCRYPTED=1` | plain values only |
 | `VAULT_FORCE=1` | load the vault with `APP_ENV=testing` |
+| `VAULT_LOADED` | set by the boot itself (comma-separated names loaded from a vault); lets child processes tell vault values from real overrides, do not set it |
 
 `{ENV}` is the environment name upper-cased with `-` replaced by `_` (`web-1` becomes `WEB_1`).
 
@@ -196,7 +197,7 @@ Shows the effective keys, their value fingerprint (see Value format), their sour
 ### `vault:export {env} [--variant=] [--only=*] [--format=dotenv|json] [--output=]`
 
 Prints the merged `.env` with **resolved** values (interpolated and decrypted) as literals. A `${VAR}` reference to a variable outside the vault is resolved against the real environment and `.env` (the command boots with them), exactly like the application does at boot;
-values defined there win over the vault, also for names the vault has too (the exported value is the one the application sees). Only names of vault entries are exported, never the rest of the environment. Values the running application loaded from the vault at boot (e.g. `Artisan::call('vault:export')` from a worker) are not treated as environment overrides. For debugging and comparisons.
+values defined there win over the vault, also for names the vault has too (the exported value is the one the application sees). Only names of vault entries are exported, never the rest of the environment. Values the running application loaded from the vault at boot (e.g. `Artisan::call('vault:export')` from a worker) are not treated as environment overrides, also in a child process (`php artisan vault:export` run by the worker), thanks to the `VAULT_LOADED` marker the boot sets. For debugging and comparisons.
 
 - `--only=<prefix>` (repeatable) exports only matching names, e.g. `--only=VITE_ --only=MIX_`; the private key is needed only if a matching entry is encrypted. `--format=json` prints one JSON object (used by the Vite plugin).
 - Without `--output` it prints plain text to stdout.

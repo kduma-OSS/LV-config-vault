@@ -260,3 +260,48 @@ it('still lets a real environment value set before boot override the vault in th
         expect(json_decode((string) file_get_contents($this->out), true))->toEqual(['APP_NAME' => 'Default', 'DB_HOST' => 'real-host', 'DB_URL' => 'real-host']);
     });
 });
+
+it('marks the names a worker loaded from the vault in the environment for child processes', function (): void {
+    file_put_contents(vaultTestDir().'/production.env', "DB_HOST=prod-host\nDB_PORT=5432\n");
+
+    try {
+        vaultTestAsWorker('production', ['DB_HOST', 'DB_PORT'], function (): void {
+            $names = explode(',', (string) getenv('VAULT_LOADED'));
+
+            expect($names)->toContain('DB_HOST', 'DB_PORT')
+                ->and(explode(',', $_SERVER['VAULT_LOADED']))->toBe($names);
+        });
+
+        expect(getenv('VAULT_LOADED'))->toBeFalse()->and($_SERVER)->not->toHaveKey('VAULT_LOADED');
+    } finally {
+        VaultBootstrapper::forgetLoadedNames();
+    }
+});
+
+it('does not take values inherited from a parent that loaded a vault for overrides', function (): void {
+    $prod = vaultTestKeys('production');
+    file_put_contents(vaultTestDir().'/production.env', "DB_HOST=prod-host\nDB_PASSWORD=".KeyPair::seal('production', 'DB_PASSWORD', 'prod-pw', $prod->publicKey())."\n");
+    file_put_contents(vaultTestDir().'/staging.env', "DB_HOST=staging-host\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'staging-pw', $this->pair->publicKey())."\n");
+
+    // what a child process sees: the parent's values and marker, but an empty static list
+    VaultBootstrapper::forgetLoadedNames();
+    $names = ['DB_HOST', 'DB_PASSWORD', 'VAULT_LOADED'];
+
+    try {
+        foreach (['DB_HOST' => 'prod-host', 'DB_PASSWORD' => 'prod-pw', 'VAULT_LOADED' => 'DB_PASSWORD,DB_HOST'] as $name => $value) {
+            $_SERVER[$name] = $_ENV[$name] = $value;
+            putenv($name.'='.$value);
+        }
+
+        $this->artisan('vault:export', ['env' => 'staging', '--format' => 'json', '--output' => $this->out])->assertSuccessful();
+
+        expect(json_decode((string) file_get_contents($this->out), true))
+            ->toEqual(['APP_NAME' => 'Default', 'DB_HOST' => 'staging-host', 'DB_PASSWORD' => 'staging-pw']);
+    } finally {
+        foreach ($names as $name) {
+            Env::getRepository()->clear($name);
+            unset($_ENV[$name], $_SERVER[$name]);
+            putenv($name);
+        }
+    }
+});

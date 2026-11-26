@@ -71,13 +71,31 @@ final readonly class Exporter
         $repository = $builder->addReader($scratch)->addWriter($scratch)->make();
         $matches = static fn (string $name): bool => $only === [] || array_any($only, static fn (string $prefix): bool => str_starts_with($name, $prefix));
 
-        // with a prefix filter the private key is needed only when a selected entry is encrypted
+        // The private key is needed only when an encrypted entry is reachable from a selected one, directly or
+        // through ${VAR} references. Encrypted values never interpolate, so only plain entries are followed;
+        // names the environment overrides or the vault lacks end the walk.
         $entries = $this->vault->entries($env, $variant);
         $overridden = fn (VaultEntry $entry): bool => $this->environment?->has($entry->name) === true;
-        $needsKey = array_any(
-            $entries,
-            fn (VaultEntry $entry): bool => $entry->encrypted && $matches($entry->name) && ! $overridden($entry),
-        );
+        $queue = array_filter($entries, fn (VaultEntry $entry): bool => $matches($entry->name) && ! $overridden($entry));
+        $seen = [];
+        $needsKey = false;
+
+        while ($queue !== [] && ! $needsKey) {
+            $entry = array_shift($queue);
+            $seen[$entry->name] = true;
+
+            if ($entry->encrypted) {
+                $needsKey = true;
+
+                continue;
+            }
+
+            foreach ($entry->references() as $reference) {
+                if (isset($entries[$reference]) && ! isset($seen[$reference]) && ! $overridden($entries[$reference])) {
+                    $queue[$reference] = $entries[$reference];
+                }
+            }
+        }
 
         $lines = [];
         $expected = [];
