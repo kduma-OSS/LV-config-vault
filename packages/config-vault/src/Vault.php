@@ -86,7 +86,10 @@ final readonly class Vault
             }
 
             if (($problem = PublicReferences::allowProblem($name)) !== null) {
-                $problems[] = sprintf('Vault: %s line %d: %s: %s', self::PUBLIC_REFERENCES_FILE, $index + 1, $name, $problem);
+                // the line itself only when it is a name: anything else could carry a value (NAME=secret) or unsafe bytes
+                $problems[] = self::isValidVariableName($name)
+                    ? sprintf('Vault: %s line %d: %s: %s', self::PUBLIC_REFERENCES_FILE, $index + 1, $name, $problem)
+                    : sprintf('Vault: %s line %d: %s (one exact name per line)', self::PUBLIC_REFERENCES_FILE, $index + 1, $problem);
             } else {
                 $names[$name] = true;
             }

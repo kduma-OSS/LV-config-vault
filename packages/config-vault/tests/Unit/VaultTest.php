@@ -285,10 +285,24 @@ it('reports invalid vault/public-references lines as problems instead of throwin
     expect($vault->publicReferences())->toBe(['OK_NAME'])
         ->and($vault->check())->toBe([
             'Vault: public-references line 3: APP_KEY: a key can never be public',
-            'Vault: public-references line 4: APP_*: wildcards are not supported, list exact names',
-            'Vault: public-references line 5: not valid: not a valid variable name',
+            'Vault: public-references line 4: wildcards are not supported, list exact names (one exact name per line)',
+            'Vault: public-references line 5: not a valid variable name (one exact name per line)',
         ])
         ->and(fn () => $vault->check(null, ['APP_KEY']))->toThrow(VaultException::class, '--allow-ref=APP_KEY');
+});
+
+it('never echoes an invalid vault/public-references line (it could carry a value or unsafe bytes)', function (): void {
+    file_put_contents($this->dir.'/production.env', "A=1\n");
+    (new Vault($this->dir))->ensureGitignore();
+    file_put_contents($this->dir.'/public-references', "CI_TOKEN=s3cr3t-value\nBAD\xff\x1b[31mNAME\n");
+    $problems = (new Vault($this->dir))->check();
+
+    expect($problems)->toBe([
+        'Vault: public-references line 1: not a valid variable name (one exact name per line)',
+        'Vault: public-references line 2: not a valid variable name (one exact name per line)',
+    ])
+        ->and(implode("\n", $problems))->not->toContain('s3cr3t')
+        ->and(json_encode($problems, JSON_THROW_ON_ERROR))->toBeString();
 });
 
 it('lists environments and variants from valid files only', function (): void {
