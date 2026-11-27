@@ -106,12 +106,13 @@ jobs:
         env:
           REGISTRY_URL: ${{ vars.REGISTRY_URL }}
         run: echo "url=${REGISTRY_URL%/}" >> "$GITHUB_OUTPUT"
-      # the staged directory is not the tag's package directory and has no tag of its own: explicit version, no tag-prefix
+      # The staged package is not a committed directory (sreg would `git archive HEAD:<path>` it), so the zip built by
+      # bin/build-cli-package is published byte for byte; its composer.json has no version, so `version` sets it.
       - uses: kduma-OSS/serverless-registry-action/publish@v1
         with:
           ecosystem: composer
           registry: ${{ steps.registry.outputs.url }}
-          path: build/composer-package
+          archive: build/composer-package.zip
           version: ${{ steps.version.outputs.version }}
       - name: GitHub Release
         env:

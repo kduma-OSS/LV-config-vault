@@ -95,14 +95,20 @@ jobs:
           CONFIG_VAULT_PHAR: ${{ github.workspace }}/build/composer-package/bin/config-vault
         run: vendor/bin/pest tests/Feature/PharTest.php --fail-on-warning --fail-on-risky --fail-on-deprecation
 
-      - name: Install the package into a fresh project and run it
+      - name: The published archive holds the staged package at its root
+        run: |
+          test "$(unzip -Z1 build/composer-package.zip | LC_ALL=C sort | tr '\n' ' ')" = "LICENSE.md README.md bin/config-vault composer.json "
+          unzip -Z build/composer-package.zip bin/config-vault | grep -q '^-rwx'
+
+      - name: Install the published archive into a fresh project and run it
         run: |
           project=$(mktemp -d)
           cd "$project"
           composer init --no-interaction --name=ci/smoke --stability=dev
           composer config prefer-stable true
-          composer config repositories.cli --json "{\"type\": \"path\", \"url\": \"$GITHUB_WORKSPACE/build/composer-package\", \"options\": {\"symlink\": false}}"
-          composer require --no-interaction --no-progress "kduma/config-vault-cli:@dev"
+          manifest=$(unzip -p "$GITHUB_WORKSPACE/build/composer-package.zip" composer.json | jq -c --arg zip "$GITHUB_WORKSPACE/build/composer-package.zip" '. + {version: "0.0.0", dist: {type: "zip", url: ("file://" + $zip)}}')
+          composer config repositories.cli --json "{\"type\": \"package\", \"package\": $manifest}"
+          composer require --no-interaction --no-progress "kduma/config-vault-cli:0.0.0"
           vendor/bin/config-vault --version
           vendor/bin/config-vault keys dev
           vendor/bin/config-vault set dev FOO bar --plain
@@ -110,15 +116,16 @@ jobs:
           vendor/bin/config-vault check
           test "$(vendor/bin/config-vault list --raw | cut -d' ' -f1 | tr '\n' ' ')" = "check completion edit export help keys list remove set show tui "
 
-      - name: Install the package next to laravel/framework
+      - name: Install the published archive next to laravel/framework
         run: |
           project=$(mktemp -d)
           cd "$project"
           composer init --no-interaction --name=ci/smoke-laravel --stability=dev
           composer config prefer-stable true
           composer require --no-interaction --no-progress "laravel/framework:^12"
-          composer config repositories.cli --json "{\"type\": \"path\", \"url\": \"$GITHUB_WORKSPACE/build/composer-package\", \"options\": {\"symlink\": false}}"
-          composer require --no-interaction --no-progress "kduma/config-vault-cli:@dev"
+          manifest=$(unzip -p "$GITHUB_WORKSPACE/build/composer-package.zip" composer.json | jq -c --arg zip "$GITHUB_WORKSPACE/build/composer-package.zip" '. + {version: "0.0.0", dist: {type: "zip", url: ("file://" + $zip)}}')
+          composer config repositories.cli --json "{\"type\": \"package\", \"package\": $manifest}"
+          composer require --no-interaction --no-progress "kduma/config-vault-cli:0.0.0"
           vendor/bin/config-vault --version
 
   node:

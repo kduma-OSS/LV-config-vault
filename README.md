@@ -91,8 +91,9 @@ What happens:
    workflows, hence the explicit dispatch.
 7. `release.yml` publishes the package with [`kduma-OSS/serverless-registry-action/publish@v1`](https://opensource.duma.sh/systems/serverless-registry/github-actions)
    (version from the tag, `path`/`workspace`, `tag-prefix`) and creates the GitHub Release with the tag annotation as the notes.
-   The `config-vault-cli` job instead builds the PHAR (`bin/build-cli-package`), smoke-tests it and publishes the staged `build/composer-package`
-   with an explicit `version` from the tag (no `tag-prefix`: the directory is not the tag's package directory).
+   The `config-vault-cli` job instead builds the PHAR (`bin/build-cli-package`), smoke-tests it and publishes the zip of the staged package
+   (`build/composer-package.zip`) byte for byte with the action's `archive` input and an explicit `version` from the tag (the staged directory is
+   not committed, so it cannot be published with `path`, which packages committed files with `git archive`).
    A hand-pushed tag `git push origin <package>-vX.Y.Z` triggers the same workflow. Re-running is safe (`skip-existing`; the Release is created once).
 
 **First release:** done for the three published packages (now at `0.0.2`, the base for the next bump). `config-vault-cli` has no tag yet: with `bump=patch` its first release is `0.0.1`, `minor` gives `0.1.0`.
