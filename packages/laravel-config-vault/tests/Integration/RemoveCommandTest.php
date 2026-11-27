@@ -8,11 +8,11 @@ beforeEach(fn () => vaultTestSetup());
 afterEach(fn () => vaultTestTeardown());
 
 it('removes a key and keeps the rest of the file', function (): void {
-    file_put_contents(vaultTestDir().'/staging.env', "# keep\nA=1\nB=2\n");
+    file_put_contents(vaultTestDir().'/staging.env', "# keep\n\nA=1\nB=2\n");
 
     $this->artisan('vault:remove', ['env' => 'staging', 'key' => 'A'])->assertSuccessful();
 
-    expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe("# keep\nB=2\n");
+    expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe("# keep\n\nB=2\n");
 });
 
 it('removes from a variant layer', function (): void {
@@ -44,4 +44,12 @@ it('refuses to remove a key inside a multi-line quoted value and leaves the file
 
 it('fails for an unknown environment', function (): void {
     $this->artisan('vault:remove', ['env' => 'nope', 'key' => 'A'])->expectsOutputToContain('unknown environment "nope"')->assertFailed();
+});
+
+it('removes the comment lines directly above the entry and keeps the others', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "# header\n\n# about A\n# more\nA=1 # inline\nB=2 # keep\n");
+
+    $this->artisan('vault:remove', ['env' => 'staging', 'key' => 'A'])->assertSuccessful();
+
+    expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe("# header\n\nB=2 # keep\n");
 });

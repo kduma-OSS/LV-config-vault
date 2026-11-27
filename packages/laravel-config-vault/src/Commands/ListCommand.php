@@ -30,7 +30,7 @@ class ListCommand extends VaultCommand
         $altered = false;
 
         $this->table(
-            ['Key', 'Value', 'Fingerprint', 'Type', 'Layer', 'Overridden by env'],
+            ['Key', 'Value', 'Fingerprint', 'Type', 'Layer', 'Overridden by env', 'Comment'],
             array_map(
                 function (ListedEntry $entry) use (&$altered): array {
                     $mark = OutputSafe::replaced($entry->value) > 0;
@@ -43,6 +43,7 @@ class ListCommand extends VaultCommand
                         ($entry->encrypted ? 'encrypted' : 'plain').($mark ? ' (?)' : ''),
                         OutputSafe::message($entry->layer),
                         $entry->overriddenByEnvironment ? 'yes' : '',
+                        OutputSafe::message(TuiCommand::truncate(str_replace("\n", ' ⏎ ', $entry->comment ?? ''), 60)),
                     ];
                 },
                 $entries,

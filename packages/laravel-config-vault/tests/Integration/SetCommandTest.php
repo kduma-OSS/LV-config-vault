@@ -184,3 +184,39 @@ it('refuses to encrypt a VITE_ or MIX_ value but stores it plain', function (): 
     $this->artisan('vault:set', ['env' => 'staging', 'key' => 'MIX_TOKEN', 'value' => 'x'])->assertFailed();
     $this->artisan('vault:set', ['env' => 'staging', 'key' => 'VITE_TITLE', 'value' => 'x', '--plain' => true])->assertSuccessful();
 });
+
+it('writes --comment as an inline comment', function (): void {
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'APP_NAME', 'value' => 'My App', '--plain' => true, '--create' => true, '--comment' => 'The name'])
+        ->expectsOutputToContain('Comment set.')
+        ->assertSuccessful();
+
+    expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe("APP_NAME=\"My App\" # The name\n");
+});
+
+it('removes the comment with an empty --comment', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "# above\nAPP_NAME=x # inline\n");
+
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'APP_NAME', 'value' => 'y', '--plain' => true, '--comment' => ''])
+        ->expectsOutputToContain('Comment removed.')
+        ->assertSuccessful();
+
+    expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe("APP_NAME=y\n");
+});
+
+it('rejects an invalid comment before asking for the value and without echoing it', function (): void {
+    $text = "bad \x01 secret-looking";
+
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'APP_NAME', '--plain' => true, '--create' => true, '--comment' => $text])
+        ->doesntExpectOutputToContain('secret-looking')
+        ->assertFailed(); // an unexpected prompt would fail the test
+
+    expect(is_file(vaultTestDir().'/staging.env'))->toBeFalse();
+});
+
+it('keeps the existing comment when the value changes without --comment', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "# above\nAPP_NAME=old # inline\n");
+
+    $this->artisan('vault:set', ['env' => 'staging', 'key' => 'APP_NAME', 'value' => 'new', '--plain' => true])->assertSuccessful();
+
+    expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe("# above\nAPP_NAME=new # inline\n");
+});

@@ -45,8 +45,12 @@ Layers are merged, lowest priority first: `default.env` < `{env}.env` < `{env}.{
   a `.decrypt.key.age` file may be committed, it is useless without the age identity.
 - Environment and variant names may contain `A-Za-z0-9_-` only (`default` is not an environment).
 - Files use dotenv syntax (parsed by phpdotenv); `VaultFileEditor` preserves comments and unrelated lines when it edits them.
-- A comment of the form `# == Name ==` starts a **section**: the entries below it (until the next header) belong to it. Comment lines directly above an
-  entry (no blank line between) are that entry's comments. Both are only structure for editors, the loader ignores them.
+- A comment of the form `# == Name ==` starts a **section**: the entries below it (until the next header) belong to it. A variable's **comment** is the
+  comment lines directly above it (no blank line between) followed by the trailing inline comment of its line (`APP_NAME="DJPromo.pl" # App name`),
+  joined by `\n`, each without its `#` and one optional space (`LayerEntry::comment()`). It is per layer file. phpdotenv decides what an inline comment is:
+  `A="a # b"` is a value, but `A=abc#def` is the value `abc` with the comment `def`. Sections and comments are only structure for editors, the loader ignores them.
+  Removing a variable (`vault:remove`, the editor, the TUI) or clearing its comment deletes the whole comment block directly above it, so keep file headers,
+  section notes and commented-out lines separated from the next entry by a blank line.
 - Row order (used by editors and `VaultMatrix`): the names of `default.env` in file order, then the names not seen yet in order of first appearance,
   going through `{env}.env` and its variants, environment after environment. A row takes its section and comments from the first layer that defines it.
 
@@ -156,13 +160,15 @@ Several identity files can be concatenated for `age -d -i` (one per YubiKey).
 $writer = new VaultWriter($vault);
 $writer->prepare('production', 'MAIL_PASSWORD', plain: false, variant: null);
 $result = $writer->set('production', 'MAIL_PASSWORD', 's3cret', plain: false, variant: null); // SetResult: path, overlaps
+$writer->set('production', 'MAIL_PASSWORD', 's3cret', plain: false, variant: null, comment: 'SMTP password'); // keeps the comment unless one is given
+$writer->comment('production', 'MAIL_PASSWORD', null, 'SMTP password'); // comment only (string: the layer file); null or '' removes it
 ```
 
 **`VaultLister`**: rows with layer, fingerprint (of the ciphertext or of the plain value), and "overridden by the real environment".
 
 ```php
 foreach ((new VaultLister($vault, $keys))->list('production', null, reveal: false, environment: $repository) as $row) {
-    // ListedEntry: name, value ('******' for encrypted unless revealed), fingerprint, encrypted, layer, overriddenByEnvironment
+    // ListedEntry: name, value ('******' for encrypted unless revealed), fingerprint, encrypted, layer, overriddenByEnvironment, comment
 }
 ```
 
@@ -215,7 +221,9 @@ The core never references framework paths: the forbidden directories (web root, 
 
 ```php
 $doc = LayerDocument::read($vault->layerPath('production', null));   // a missing file is an empty document; ::parse($file, $content) for strings
-$doc->entries();    // list<LayerEntry>: name, value, expression, section, comments, line
+$doc->entries();    // list<LayerEntry>: name, value, expression, section, comments, line, inlineComment
+$doc->entry('A');   // ?LayerEntry: the last occurrence, as dotenv sees it
+$doc->entry('A')->comment(); // ?string: comment lines above and inline, joined by "\n" (commentLines(), commentStyle(): above|inline|mixed|null)
 $doc->sections();   // list<string>
 $doc->etag();       // sha256 of the content, to detect concurrent changes
 $doc->editable();   // false (with reason(), never a value) for invalid dotenv, unknown lines, multi-line values, repeated section names
@@ -234,7 +242,9 @@ $editor->apply($path, [
     new SetValue('MAIL_HOST', 'smtp.example.com', ValueMode::Literal, Position::inSection('Mail')), // existing key: replaced in place, position ignored
     new SetValue('APP_URL', '${SCHEME}://example.com', ValueMode::Expression),
     new SetValue('SECRET', $ciphertext, ValueMode::Ciphertext),                                       // must be a valid vault:v1 value
-    new RemoveKey('OLD'),                                                                              // comments above it stay
+    new RemoveKey('OLD'),                                                                              // comment lines above it stay
+    new RemoveKey('OLD2', withComments: true),                                                         // also the comment lines directly above it
+    new SetComment('APP_NAME', 'App name'),                                                            // null or '' removes the comment
     new AddSection('Mail', before: 'App'),                                                             // "# == Mail =="; appended at the end without $before
     new RemoveSection('Unused'),                                                                       // only without entries
 ]);
@@ -243,13 +253,19 @@ $editor->apply($path, [
 `Position`: `end()` (default), `start()` (before the first entry, with its comments, or section header), `inSection($name)` (after its last entry),
 `after($key)`. Unknown sections or keys are an error.
 
+`SetComment($key, ?string $comment)` changes the comment of a defined key (the last occurrence when it is repeated); the value, a ciphertext included,
+is not touched and no private key is needed. Style is kept: a comment that is only above the entry stays above it; otherwise one line goes inline
+(`KEY=value # text`) and several lines go above the entry as `# ` lines. The same text is a no-op. `CommentText` (`prepare()` normalises and validates
+the text) allows valid UTF-8 without control characters, at most 20 lines, 500 characters per line and 2000 in total, and no line that looks like
+a section header. Error messages never contain the text.
+
 **`VaultMatrix`** (`KDuma\ConfigVault\Matrix`): names x layers for a spreadsheet-like editor, built without any private key.
 
 ```php
 $matrix = VaultMatrix::build($vault);
 $matrix->columns();                       // default, then each environment followed by its variants: id, env, variant, file, exists, etag, editable, reason
 $matrix->rows();                          // MatrixRow: name, section, comments, in the row order described above
-$cell = $matrix->cell('MAIL_HOST', 'production.web');   // MatrixCell: state (plain|encrypted|inherited|missing), value, expression, kid, fingerprint, inheritedFrom, binary
+$cell = $matrix->cell('MAIL_HOST', 'production.web');   // MatrixCell: state (plain|encrypted|inherited|missing), value, expression, kid, fingerprint, inheritedFrom, binary, comment
 json_encode($matrix->toArray());
 ```
 
@@ -272,6 +288,9 @@ exit(Editor::run(new Vault('vault'), new EditorOptions(port: 0, idleSeconds: 900
 ```
 
 The commands `vault:edit` (Laravel package) and `edit` (CLI) wrap it. The static UI lives in `resources/editor/` (plain HTML/JS/CSS, no build step, no CDN).
+
+Comments are shown under the value of each cell (of the layer's own entry; inherited cells show the comment of the layer they come from). The 💬 button of a
+cell edits its comment; a new variable or a cell without its own value can take a comment with its value. A comment is public text: it is never encrypted.
 
 ### Security model
 
@@ -316,7 +335,8 @@ the commands pass `--reveal` / `--key-ttl=MIN` through). Without `reveal` the ro
 ### CSV export
 
 `GET /api/export.csv` (always available, read-only) downloads the matrix as `vault.csv` (`text/csv; charset=utf-8`, RFC 4180 quoting, CRLF, UTF-8 without BOM): the header is
-`section,name,<column ids...>`; a cell is the plain value, `not UTF-8 fp=<fp>` (a plain value that is not valid UTF-8), `encrypted kid=<kid> fp=<fp>`, `inherited from <column>` or empty. Fields starting with `=`, `+`, `-`, `@`, TAB or CR get a
+`section,name,` followed, for every column, by `<id>,<id> comment`; a cell is the plain value, `not UTF-8 fp=<fp>` (a plain value that is not valid UTF-8), `encrypted kid=<kid> fp=<fp>`, `inherited from <column>` or empty.
+The comment column holds the comment of the column's own entry (lines above and inline, joined by `\n`); inherited and missing cells are empty there. Fields starting with `=`, `+`, `-`, `@`, TAB or CR get a
 leading `'` (spreadsheet formula injection). Secrets are never included, not even with reveal.
 
 ### API
@@ -333,11 +353,13 @@ All JSON is UTF-8. `GET /`, `/app.js`, `/app.css` are the UI; anything else unkn
 | `GET /api/ping` | keep-alive: empty `204`; counts as activity. The UI calls it every 60 s while changes are queued (and the tab is visible) and warns when the server stops answering |
 | `POST /api/quit` | `{}` and the server stops |
 
-A change is `{op: "set", column, name, value, mode: "literal"|"expression"|"secret", section?, after?}`, `{op: "remove", column, name}`, `{op: "add-section", column, name, before?}` or `{op: "remove-section", column, name}` (empty sections only, else 422); `column` is `default`, `{env}` or `{env}.{variant}`. Each column in the matrix carries `sections`: a list of `{name, entries, keys}` for the sections declared in that column's file, where `keys` are the variable names in the section and `entries` their count (a section is removable when it reaches 0).
+A change is `{op: "set", column, name, value, mode: "literal"|"expression"|"secret", section?, after?}`, `{op: "remove", column, name}`, `{op: "comment", column, name, comment: string|null}` (`null` or empty removes the comment; public text, normalised and validated as in `CommentText`), `{op: "add-section", column, name, before?}` or `{op: "remove-section", column, name}` (empty sections only, else 422); `column` is `default`, `{env}` or `{env}.{variant}`.
+A comment needs the key defined in that layer file, or set in the same save; within one file the comment edits run after its set and remove edits. Removing and commenting the same key in one save is rejected. Each column in the matrix carries `sections`: a list of `{name, entries, keys}` for the sections declared in that column's file, where `keys` are the variable names in the section and `entries` their count (a section is removable when it reaches 0).
 In the diff of a preview, bytes that are not valid UTF-8 are shown as U+FFFD (display only). A new key without `section`/`after` is placed outside every section: after the last entry above the first section header, or (when the file has only sections) before the first header.
 
 ## Security notes
 
+- Comments are stored in plain text in the layer files, also next to encrypted values (`A=vault:v1:... # text`), and they appear in the editor, the CSV export and `vault:list`. Never put secrets in them.
 - The private key never goes into the repository in plain form (`*.decrypt.key` is git-ignored; wrap it with age if it must be stored).
 - Do not pass secrets as command arguments (shell history, process list); `KeyResolver` runs the key command through a shell, the command should fetch the key, not contain it.
 - The sealed box gives confidentiality for anyone with the public key, not authenticity: whoever can push to the repository can replace a value. Review changes of `vault/` like code.

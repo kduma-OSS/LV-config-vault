@@ -89,3 +89,35 @@ it('judges secrets by the public prefixes of vault/config.json', function (): vo
     file_put_contents($this->dir.'/config.json', '{"public": {"prefixes": ["VITE_"]}}');
     expect($secret('MIX_X'))->toHaveCount(1);
 });
+
+it('parses comment changes: text, null to remove, normalised, in any column', function (): void {
+    $set = ChangeSet::parse([
+        ['op' => 'comment', 'column' => 'default', 'name' => 'A', 'comment' => "  hello\r\nworld  "],
+        ['op' => 'comment', 'column' => 'production.web', 'name' => 'A', 'comment' => null],
+        ['op' => 'comment', 'column' => 'staging', 'name' => 'A', 'comment' => ''],
+    ], $this->vault);
+    [$first, $second, $third] = $set->all();
+
+    expect($first->op)->toBe(Change::COMMENT)
+        ->and($first->comment)->toBe("hello\nworld")
+        ->and($first->file)->toBe('default.env')
+        ->and($second->comment)->toBeNull()
+        ->and($second->file)->toBe('production.web.env')
+        ->and($third->comment)->toBeNull();
+});
+
+it('rejects invalid comment changes without repeating the comment', function (array $item): void {
+    try {
+        ChangeSet::parse([['op' => 'comment', 'column' => 'default', 'name' => 'A', ...$item]], $this->vault);
+        $this->fail('expected an exception');
+    } catch (VaultException $e) {
+        expect($e->getMessage())->not->toContain('TOPSECRET');
+    }
+})->with([
+    'missing' => [[]],
+    'not a string' => [['comment' => 5]],
+    'section header' => [['comment' => '== TOPSECRET ==']],
+    'control character' => [['comment' => "TOPSECRET\x01"]],
+    'too many lines' => [['comment' => str_repeat("TOPSECRET\n", 25)]],
+    'unknown field' => [['comment' => 'x', 'value' => 'TOPSECRET']],
+]);

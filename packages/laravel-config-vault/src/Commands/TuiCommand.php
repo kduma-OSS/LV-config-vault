@@ -9,6 +9,7 @@ use KDuma\ConfigVault\Editor\ChangeSet;
 use KDuma\ConfigVault\Editor\SaveConflict;
 use KDuma\ConfigVault\Editor\SavePlan;
 use KDuma\ConfigVault\Editor\SaveRejected;
+use KDuma\ConfigVault\Layer\CommentText;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Matrix\CellState;
 use KDuma\ConfigVault\Matrix\Matrix;
@@ -30,6 +31,7 @@ use function Laravel\Prompts\search;
 use function Laravel\Prompts\select;
 use function Laravel\Prompts\table;
 use function Laravel\Prompts\text;
+use function Laravel\Prompts\textarea;
 use function Laravel\Prompts\warning;
 
 /**
@@ -47,7 +49,7 @@ class TuiCommand extends VaultCommand
 
     private Matrix $matrix;
 
-    /** @var list<array<string, string>> the pending changes, in the shape of the web editor's JSON (secret values included, in memory only) */
+    /** @var list<array<string, string|null>> the pending changes, in the shape of the web editor's JSON (secret values included, in memory only; a comment change has a null "comment" to remove it) */
     private array $queue = [];
 
     /** Column ids shown in the table. */
@@ -290,7 +292,7 @@ class TuiCommand extends VaultCommand
         return null;
     }
 
-    /** @return ?array<string, string> */
+    /** @return ?array<string, string|null> */
     private function pending(string $column, string $name): ?array
     {
         foreach ($this->queue as $change) {
@@ -302,20 +304,34 @@ class TuiCommand extends VaultCommand
         return null;
     }
 
-    /** @param  array<string, string>  $change */
-    private function enqueue(array $change): void
+    /** @return ?array<string, string|null> the queued comment change of the cell (its "comment" is null when it removes the comment) */
+    private function pendingComment(string $column, string $name): ?array
     {
-        foreach ($this->queue as $i => $existing) {
-            $sameVariable = in_array($existing['op'], ['set', 'remove'], true) && in_array($change['op'], ['set', 'remove'], true)
-                && $existing['column'] === $change['column'] && $existing['name'] === $change['name'];
-
-            if ($sameVariable || ($existing['op'] === $change['op'] && $existing['column'] === $change['column'] && $existing['name'] === $change['name'])) {
-                $this->wipe($i);
-                array_splice($this->queue, $i, 1);
-                break;
+        foreach ($this->queue as $change) {
+            if ($change['op'] === 'comment' && $change['column'] === $column && $change['name'] === $name) {
+                return $change;
             }
         }
 
+        return null;
+    }
+
+    /** @param  array<string, string|null>  $change */
+    private function enqueue(array $change): void
+    {
+        foreach ($this->queue as $i => $existing) {
+            $sameCell = ($existing['column'] ?? null) === $change['column'] && ($existing['name'] ?? null) === $change['name'];
+            $sameVariable = $sameCell && in_array($existing['op'], ['set', 'remove'], true) && in_array($change['op'], ['set', 'remove'], true);
+            $sameKind = $sameCell && $existing['op'] === $change['op'];
+            $commentOfRemoved = $sameCell && $change['op'] === 'remove' && $existing['op'] === 'comment'; // a removed entry takes its comment along
+
+            if ($sameVariable || $sameKind || $commentOfRemoved) {
+                $this->wipe($i);
+                unset($this->queue[$i]);
+            }
+        }
+
+        $this->queue = array_values($this->queue);
         $this->queue[] = $change;
     }
 
@@ -494,6 +510,8 @@ class TuiCommand extends VaultCommand
         }
 
         $cell = $this->cell($name, $column);
+        $commentMark = $this->pendingComment($column, $name) !== null ? ' *' : '';
+        $width = max(1, $width - strlen($commentMark));
 
         $text = match ($cell?->state) {
             CellState::Plain => $cell->binary ? '(not UTF-8)' : (($cell->value ?? '') === '' ? '(empty)' : $cell->value),
@@ -502,7 +520,7 @@ class TuiCommand extends VaultCommand
             default => '',
         };
 
-        return $this->clip($text, $width);
+        return $this->clip($text, $width).$commentMark;
     }
 
     /** Display-only: no control characters, no console formatting tags, at most $width columns. */
@@ -609,8 +627,16 @@ class TuiCommand extends VaultCommand
             return;
         }
 
-        if ($this->pending($column->id, $name) !== null) {
+        $this->noteComment($name, $column, $cell);
+
+        $pendingValue = $this->pending($column->id, $name);
+
+        if ($pendingValue !== null) {
             $options['undo'] = 'Undo the pending change';
+        }
+
+        if ($this->pendingComment($column->id, $name) !== null) {
+            $options['undo-comment'] = 'Undo the pending comment change';
         }
 
         $options['value'] = $state === CellState::Plain ? 'Change the plain value' : 'Set a plain value';
@@ -629,18 +655,117 @@ class TuiCommand extends VaultCommand
             $options['reveal'] = $revealIn === $column->id ? 'Reveal the secret (shown once)' : 'Reveal the secret in '.$revealIn.' (shown once)';
         }
 
+        if ($this->canComment($name, $column, $cell)) {
+            $hasComment = $this->currentComment($name, $column, $cell) !== null;
+            $options['comment'] = $hasComment ? 'Change the comment' : 'Add a comment';
+
+            if ($hasComment) {
+                $options['uncomment'] = 'Remove the comment';
+            }
+        }
+
         $options['back'] = 'Back';
 
         $action = select($name.' in '.$column->id, $options);
 
         match ($action) {
             'undo' => $this->undo($column->id, $name),
+            'undo-comment' => $this->undoComment($column->id, $name),
+            'comment' => $this->askComment($name, $column, $cell),
+            'uncomment' => $this->enqueue(['op' => 'comment', 'column' => $column->id, 'name' => $name, 'comment' => null]),
             'value' => $this->askPlain($name, $column, $cell),
             'secret' => $this->askSecret($name, $column, $cell),
             'remove' => $this->enqueue(['op' => 'remove', 'column' => $column->id, 'name' => $name]),
             'reveal' => $this->reveal((string) $revealIn, $name),
             default => null,
         };
+    }
+
+    /** A comment can go on a variable the layer file defines (or is about to define), unless the entry is being removed. */
+    private function canComment(string $name, MatrixColumn $column, ?MatrixCell $cell): bool
+    {
+        $pending = $this->pending($column->id, $name);
+
+        if ($pending !== null) {
+            return $pending['op'] === 'set';
+        }
+
+        return in_array($cell?->state, [CellState::Plain, CellState::Encrypted], true);
+    }
+
+    /** The comment the entry has in this layer file once the queue is applied (null: none). */
+    private function currentComment(string $name, MatrixColumn $column, ?MatrixCell $cell): ?string
+    {
+        $queued = $this->pendingComment($column->id, $name);
+
+        if ($queued !== null) {
+            return $queued['comment'];
+        }
+
+        return in_array($cell?->state, [CellState::Plain, CellState::Encrypted], true) ? $cell->comment : null;
+    }
+
+    private function noteComment(string $name, MatrixColumn $column, ?MatrixCell $cell): void
+    {
+        $queued = $this->pendingComment($column->id, $name);
+
+        if ($queued !== null) {
+            note($queued['comment'] === null ? 'Comment: will be removed (pending).' : 'Comment (pending): '.OutputSafe::message($queued['comment']));
+
+            return;
+        }
+
+        if ($cell?->comment === null) {
+            return;
+        }
+
+        $from = $cell->state === CellState::Inherited && $cell->inheritedFrom !== null && $cell->inheritedFrom !== $column->id ? ' (from '.OutputSafe::message($cell->inheritedFrom).')' : '';
+        note('Comment'.$from.': '.OutputSafe::message($cell->comment));
+    }
+
+    private function askComment(string $name, MatrixColumn $column, ?MatrixCell $cell): void
+    {
+        $default = $this->currentComment($name, $column, $cell) ?? '';
+        $hint = 'Public text, never put secrets here. Up to '.CommentText::MAX_LINES.' lines.';
+
+        if (OutputSafe::isUnsafe($default)) {
+            // Prompts renders a default through the console formatter: replace only the unsafe characters.
+            $safe = str_replace('<', '?', OutputSafe::clean(mb_scrub($default)));
+
+            if ($safe !== $default) {
+                note('The field differs from the stored comment (unsafe characters shown as "?"); saving it replaces the stored text. Current comment: '.OutputSafe::message($default));
+            }
+            $default = $safe;
+        }
+
+        $comment = textarea(
+            'Comment on '.$name.' in '.$column->id,
+            default: $default,
+            required: 'Enter a comment, or use "Remove the comment".',
+            validate: static function (string $v): ?string {
+                try {
+                    CommentText::prepare($v);
+                } catch (VaultException $e) {
+                    return OutputSafe::message($e->getMessage());
+                }
+
+                return null;
+            },
+            hint: $hint,
+        );
+
+        $this->enqueue(['op' => 'comment', 'column' => $column->id, 'name' => $name, 'comment' => CommentText::prepare($comment)]);
+    }
+
+    private function undoComment(string $column, string $name): void
+    {
+        foreach ($this->queue as $i => $change) {
+            if ($change['op'] === 'comment' && $change['column'] === $column && $change['name'] === $name) {
+                array_splice($this->queue, $i, 1);
+
+                return;
+            }
+        }
     }
 
     private function revealColumn(MatrixColumn $column, ?MatrixCell $cell): ?string
@@ -660,15 +785,26 @@ class TuiCommand extends VaultCommand
     {
         foreach ($this->queue as $i => $change) {
             if (in_array($change['op'], ['set', 'remove'], true) && $change['column'] === $column && $change['name'] === $name) {
-                $this->wipe($i);
-                array_splice($this->queue, $i, 1);
+                $this->dropAt($i);
 
                 return;
             }
         }
     }
 
-    /** @param  array<string, string>  $change */
+    /** Takes a change out of the queue; undoing the set of a variable the layer does not define also drops its pending comment (there would be nothing to comment on). */
+    private function dropAt(int $index): void
+    {
+        $change = $this->queue[$index];
+        $this->wipe($index);
+        array_splice($this->queue, $index, 1);
+
+        if ($change['op'] === 'set' && ! in_array($this->cell((string) $change['name'], (string) $change['column'])?->state, [CellState::Plain, CellState::Encrypted], true)) {
+            $this->undoComment((string) $change['column'], (string) $change['name']);
+        }
+    }
+
+    /** @param  array<string, string|null>  $change */
     private function changeLabel(array $change): string
     {
         return match ($change['op']) {
@@ -676,6 +812,7 @@ class TuiCommand extends VaultCommand
             'remove' => 'Remove '.$change['name'].' from '.$change['column'],
             'add-section' => 'Add section '.$change['name'].' in '.$change['column'],
             'remove-section' => 'Remove section '.$change['name'].' from '.$change['column'],
+            'comment' => ($change['comment'] === null ? 'Remove the comment on ' : 'Comment on ').$change['name'].' in '.$change['column'],
             default => $change['op'],
         };
     }
@@ -698,9 +835,7 @@ class TuiCommand extends VaultCommand
         $picked = (string) select('Undo which change', $options, scroll: 10);
 
         if ($picked !== 'back') {
-            $i = (int) substr($picked, 1);
-            $this->wipe($i);
-            array_splice($this->queue, $i, 1);
+            $this->dropAt((int) substr($picked, 1));
         }
     }
 
@@ -843,6 +978,7 @@ class TuiCommand extends VaultCommand
         if ($kind === 'secret') {
             $value = password('Secret for '.$name.' in '.$column->id, hint: 'Hidden; encrypted with the public key of '.$column->env, required: true);
             $this->queueSet($name, $column, null, $value, 'secret', $section);
+            $this->askOptionalComment($name, $column);
 
             return;
         }
@@ -850,6 +986,30 @@ class TuiCommand extends VaultCommand
         $value = text('Value of '.$name.' in '.$column->id, validate: static fn (string $v): ?string => Vault::isEncrypted($v) ? 'A plain value cannot start with "vault:" (that prefix marks encrypted values).' : null);
         $mode = str_contains($value, '${') ? (string) select('Treat the value as', ['literal' => 'Literal text', 'expression' => 'Expression (${VAR} is expanded when loaded)']) : 'literal';
         $this->queueSet($name, $column, null, $value, $mode, $section);
+        $this->askOptionalComment($name, $column);
+    }
+
+    /** The optional comment of a variable that is being added; empty means none. */
+    private function askOptionalComment(string $name, MatrixColumn $column): void
+    {
+        $comment = text(
+            'Comment on '.$name.' in '.$column->id.' (optional)',
+            hint: 'Public text, never put secrets here; leave empty for none',
+            validate: static function (string $v): ?string {
+                try {
+                    CommentText::prepare($v);
+                } catch (VaultException $e) {
+                    return OutputSafe::message($e->getMessage());
+                }
+
+                return null;
+            },
+        );
+        $text = CommentText::prepare($comment);
+
+        if ($text !== null) {
+            $this->enqueue(['op' => 'comment', 'column' => $column->id, 'name' => $name, 'comment' => $text]);
+        }
     }
 
     private function askSectionName(): string
@@ -948,7 +1108,7 @@ class TuiCommand extends VaultCommand
 
     // ---------- review and save ----------
 
-    /** @return array{0: array<string, ?string>, 1: list<array<string, string>>} */
+    /** @return array{0: array<string, ?string>, 1: list<array<string, string|null>>} */
     private function payload(): array
     {
         $etags = [];

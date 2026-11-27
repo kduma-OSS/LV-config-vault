@@ -14,7 +14,7 @@ The vault fills the environment right after `.env` is loaded, so `env()` in `con
 - Private key from an env var, from a command (age, YubiKey, 1Password, ...) or from a file.
 - Preflight command (`vault:check --decrypt`) for deploys, key rotation, export for debugging.
 
-The same commands (`keys`, `set`, `remove`, `show`, `export`, `check`) are also available standalone, without a Laravel application, from the [`kduma/config-vault-cli`](../config-vault-cli/README.md) PHAR.
+The same commands (`keys`, `set`, `comment`, `remove`, `show`, `export`, `check`) are also available standalone, without a Laravel application, from the [`kduma/config-vault-cli`](../config-vault-cli/README.md) PHAR.
 
 Requirements: PHP 8.5+, `ext-sodium`, Laravel 12 components. The package depends on `illuminate/console`, `illuminate/contracts` and `illuminate/support`
 (not on `laravel/framework`), so it can be used from other applications built on them. Only `ConfigVault::register()` and `VaultBootstrapper` need
@@ -160,7 +160,7 @@ Working in `local` does not touch the YubiKey as `local` has its own key file.
 
 The commands only parse arguments, prompt and print; the work is done by the core services (`KeyManager`, `VaultWriter`, `VaultLister`, `Exporter`, `Vault`).
 
-Commands print key names, never values (except `vault:export` and `vault:list --reveal`). `list`, `export` and `remove` refuse an unknown environment.
+Commands print key names, never values (except `vault:export` and `vault:list --reveal`). `list`, `export`, `remove` and `comment` refuse an unknown environment.
 
 ### `vault:keys {env} [--rotate] [--force] [--wrap-age=*] [--show] [--rewrap]`
 
@@ -180,7 +180,7 @@ Generates the key pair of an environment.
   Writes are sequential, not atomic: private key, layers, public key. The old private key is copied to `{env}.decrypt.key.bak` and removed on success. If a write fails midway the command tells
   how to recover (`git checkout -- vault/` and restore the key from `.bak`).
 
-### `vault:set {env} {KEY} [{value}] [--variant=] [--plain] [--create] [--allow-empty]`
+### `vault:set {env} {KEY} [{value}] [--variant=] [--plain] [--create] [--allow-empty] [--comment=]`
 
 Adds or changes a value, encrypted by default.
 
@@ -193,17 +193,29 @@ php artisan vault:set production APP_NAME "My App" --plain
 - Encrypting needs only `{env}.public.key` (a missing one is reported before asking for the value).
 - `--plain` creates `{env}.env` only for a known environment; a new one needs `--create`.
 - Empty values are rejected without `--allow-empty`. A value passed as an argument ends up in shell history, prefer the prompt or stdin.
+- `--comment=TEXT` sets the variable's comment in the same write (public text, never put secrets in it). An empty `--comment=` removes the comment; omitted, the existing comment is kept.
 - After writing, tells whether the value overrides or is overridden by another layer.
 
 ### `vault:remove {env} {KEY} [--variant=]`
 
-Removes an entry from a layer keeping the rest of the file. Refuses (and changes nothing) when the file was edited in a way the parser cannot preserve (e.g. multi-line values).
+Removes an entry from a layer keeping the rest of the file, together with the comment lines directly above it (the inline comment goes with its line). Refuses (and changes nothing) when the file was edited in a way the parser cannot preserve (e.g. multi-line values).
 
 ### `vault:list {env} [--variant=] [--reveal]`
 
 With `--reveal`, when the key comes from a key command (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`) and is not resolved yet, one line "Resolving the private key for {env}… the terminal or YubiKey may ask for a PIN or touch." is printed first. `vault:tui --reveal` prints the same line before its first reveal.
 
-Shows the effective keys, their value fingerprint (see Value format), their source layer and an "Overridden by env" column (already defined in the environment or `.env`, so the vault will not override it). `--reveal` decrypts (needs the key).
+Shows the effective keys, their value fingerprint (see Value format), their source layer, an "Overridden by env" column (already defined in the environment or `.env`, so the vault will not override it) and a "Comment" column (the comment of that layer, lines joined by ⏎, truncated). `--reveal` decrypts (needs the key).
+
+### `vault:comment {env} {KEY} [{comment}] [--variant=]`
+
+Sets, changes or removes the comment of a defined variable in one layer. The value is not touched (a ciphertext included) and no private key is needed.
+An omitted or empty `{comment}` removes the comment. Style is kept: a comment that is only above the variable stays above it, otherwise one line goes inline (`KEY=value # text`) and several lines go above it.
+Comment text is public, never put secrets in it; it is validated like the core `CommentText` (valid UTF-8, no control characters, at most 20 lines of 500 characters and 2000 in total).
+
+```bash
+php artisan vault:comment production MAIL_HOST "SMTP relay of the mailer"
+php artisan vault:comment production MAIL_HOST                  # no text: removes the comment
+```
 
 ### `vault:export {env} [--variant=] [--only=*] [--format=dotenv|json] [--public] [--strict] [--allow-ref=*] [--output=]`
 
@@ -268,7 +280,7 @@ It listens on `127.0.0.1` only. By default it never shows the plaintext of a sec
 
 ### `vault:tui [--reveal]`
 
-A terminal UI on the same model as the web editor (needs an interactive terminal; it refuses to start without one). It shows the matrix of variables x layers as a table (by default `default` plus one environment and its variants; "Columns..." switches the environment), grouped by section: plain values (truncated), `🔒 <kid> <fingerprint>` for encrypted ones, `↑ <layer>` for inherited ones, empty for missing ones. Changes (`*`) are queued in memory: edit a variable (plain value as literal or `${...}` expression, secret through a hidden prompt, remove), add a variable (name, section, layer), add or remove sections, filter "missing in...", then "Review & save" prints the diffs and the problems of the result, asks for confirmation and writes atomically (same rules as the web editor: a file that changed on disk meanwhile is a conflict, nothing is written and the queue is kept; problems the vault did not have before block the save). Ctrl+C steps back to the menu. New secrets are encrypted with the public key only and live in memory until saved or discarded; plaintext secrets are never printed.
+A terminal UI on the same model as the web editor (needs an interactive terminal; it refuses to start without one). It shows the matrix of variables x layers as a table (by default `default` plus one environment and its variants; "Columns..." switches the environment), grouped by section: plain values (truncated), `🔒 <kid> <fingerprint>` for encrypted ones, `↑ <layer>` for inherited ones, empty for missing ones. Changes (`*`) are queued in memory: edit a variable (plain value as literal or `${...}` expression, secret through a hidden prompt, remove), comment it (add, change or remove the comment; a pending comment change is marked `*` on its cell), add a variable (name, section, layer, optional comment), add or remove sections, filter "missing in...", then "Review & save" prints the diffs and the problems of the result, asks for confirmation and writes atomically (same rules as the web editor: a file that changed on disk meanwhile is a conflict, nothing is written and the queue is kept; problems the vault did not have before block the save). Ctrl+C steps back to the menu. New secrets are encrypted with the public key only and live in memory until saved or discarded; plaintext secrets are never printed.
 
 `--reveal` adds a "Reveal" action for single encrypted cells (inherited ones are revealed in the layer that defines them): the value is printed once, never queued or kept, and the private key (found like everywhere else, including key commands) is dropped from memory when the command ends. Without `--reveal` no private key is ever looked up. Values are shown for display only: control characters are replaced and `<`/`>` are shown as typographic quotes in the table.
 

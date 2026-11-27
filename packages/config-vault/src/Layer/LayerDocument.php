@@ -4,9 +4,6 @@ declare(strict_types=1);
 
 namespace KDuma\ConfigVault\Layer;
 
-use Dotenv\Exception\InvalidFileException;
-use Dotenv\Parser\Entry;
-use Dotenv\Parser\Parser;
 use KDuma\ConfigVault\VaultException;
 
 /**
@@ -49,7 +46,7 @@ final readonly class LayerDocument
 
             if ($trimmed === '') {
                 $kind = LineKind::Blank;
-            } elseif (preg_match(self::SECTION, $trimmed, $m) === 1) {
+            } elseif (self::isSectionHeader($trimmed, $m)) {
                 $kind = LineKind::Section;
                 $name = $m[1];
                 $section = $name;
@@ -72,7 +69,7 @@ final readonly class LayerDocument
             $lines[] = new LayerLine($text, $kind, $name, $section);
         }
 
-        $parsed = self::signatures($content);
+        $parsed = InlineComment::signatures($content);
         $entries = [];
 
         if ($parsed !== null && count($parsed) === count($entryLines)) {
@@ -84,7 +81,10 @@ final readonly class LayerDocument
                     array_unshift($comments, rtrim($lines[$c]->text, "\r\n"));
                 }
 
-                $entries[] = new LayerEntry($key, $chars, $vars !== [], $lines[$index]->section, $comments, $index);
+                [, $suffix] = InlineComment::split(rtrim($lines[$index]->text, "\r\n"));
+                $inline = $suffix === null ? null : InlineComment::text($suffix);
+
+                $entries[] = new LayerEntry($key, $chars, $vars !== [], $lines[$index]->section, $comments, $index, $inline === '' ? null : $inline);
             }
         }
 
@@ -96,6 +96,16 @@ final readonly class LayerDocument
         };
 
         return new self($file, $content, $lines, $entries, $sections, $reason);
+    }
+
+    /**
+     * Whether a line (without its ending) is a section header "# == Name ==".
+     *
+     * @param  array<int, string>  $matches
+     */
+    public static function isSectionHeader(string $line, ?array &$matches = null): bool
+    {
+        return preg_match(self::SECTION, trim($line), $matches) === 1;
     }
 
     /** A missing file is an empty document. */
@@ -136,6 +146,12 @@ final readonly class LayerDocument
         return $this->entries;
     }
 
+    /** The entry of a name as dotenv sees it: the last one when it is repeated (null: not defined or the entries are not known, see editable()). */
+    public function entry(string $name): ?LayerEntry
+    {
+        return array_find(array_reverse($this->entries), static fn (LayerEntry $entry): bool => $entry->name === $name);
+    }
+
     /** @return list<string> in order of appearance */
     public function sections(): array
     {
@@ -170,29 +186,11 @@ final readonly class LayerDocument
         return "\n";
     }
 
-    /**
-     * @return list<array{0: string, 1: string, 2: list<int>}>|null [name, characters, interpolation positions] of every entry, null when it does not parse
-     */
-    private static function signatures(#[\SensitiveParameter] string $content): ?array
-    {
-        try {
-            $entries = (new Parser)->parse($content);
-        } catch (InvalidFileException) {
-            return null;
-        }
-
-        return array_map(static fn (Entry $entry): array => [
-            $entry->getName(),
-            $entry->getValue()->map(static fn ($v): string => $v->getChars())->getOrElse(''),
-            $entry->getValue()->map(static fn ($v): array => array_values($v->getVars()))->getOrElse([]),
-        ], $entries);
-    }
-
     /** @param  list<LayerLine>  $lines */
     private static function entryLinesParseAlone(array $lines): bool
     {
         foreach ($lines as $line) {
-            if ($line->kind === LineKind::Entry && count(self::signatures($line->text) ?? []) !== 1) {
+            if ($line->kind === LineKind::Entry && count(InlineComment::signatures($line->text) ?? []) !== 1) {
                 return false;
             }
         }
@@ -215,7 +213,7 @@ final readonly class LayerDocument
                 continue;
             }
 
-            $parsed = self::signatures($line->text);
+            $parsed = InlineComment::signatures($line->text);
 
             if ($parsed === null || count($parsed) !== 1) {
                 return false;

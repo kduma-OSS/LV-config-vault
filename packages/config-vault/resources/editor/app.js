@@ -14,7 +14,7 @@
     problems: [],
     queue: [],
     newRows: [], // {name, section}
-    editing: null, // {col, name, kind: 'plain'|'secret'}
+    editing: null, // {col, name, kind: 'plain'|'secret'|'comment'}
     filter: '',
     missingIn: '',
     reveal: false,
@@ -75,7 +75,7 @@
     $('overlay').hidden = false;
     const dlg = $('modal');
     if (dlg.open) dlg.close();
-    for (const control of document.querySelectorAll('button, input, select')) control.disabled = true;
+    for (const control of document.querySelectorAll('button, input, select, textarea')) control.disabled = true;
   }
 
   async function api(path, body, extra = {}) {
@@ -133,8 +133,8 @@
   }
 
   function allRows() {
-    const rows = state.matrix.rows.map((r) => ({ name: r.name, section: r.section, comments: r.comments || [], cells: r.cells, isNew: false }));
-    for (const r of state.newRows) rows.push({ name: r.name, section: r.section, comments: [], cells: {}, isNew: true });
+    const rows = state.matrix.rows.map((r) => ({ name: r.name, section: r.section, cells: r.cells, isNew: false }));
+    for (const r of state.newRows) rows.push({ name: r.name, section: r.section, cells: {}, isNew: true });
     return rows;
   }
 
@@ -168,8 +168,31 @@
     return state.queue.find((c) => isVarOp(c) && c.column === col && c.name === name) || null;
   }
 
+  const pendingCommentFor = (col, name) => state.queue.find((c) => c.op === 'comment' && c.column === col && c.name === name) || null;
+
+  function commentOf(cell) { return cell && typeof cell.comment === 'string' ? cell.comment : ''; }
+
+  // the stored own comment of a cell (what a pending comment is compared with)
+  function baseComment(col, row) {
+    const cell = row.cells[col.id];
+    return cell && (cell.state === 'plain' || cell.state === 'encrypted') ? commentOf(cell) : '';
+  }
+
+  function definedHere(colId, name) {
+    const row = state.matrix.rows.find((r) => r.name === name);
+    const cell = row && row.cells[colId];
+    return !!cell && (cell.state === 'plain' || cell.state === 'encrypted');
+  }
+
+  // a comment needs a variable in the same layer: drop the pending comment when its variable goes away
+  function dropComment(col, name) {
+    const i = state.queue.findIndex((c) => c.op === 'comment' && c.column === col && c.name === name);
+    if (i >= 0) state.queue.splice(i, 1);
+  }
+
   function enqueue(change) {
     touched();
+    if (change.op === 'remove') dropComment(change.column, change.name);
     const existing = state.queue.findIndex((c) => c.op === change.op && c.column === change.column && c.name === change.name || (isVarOp(c) && isVarOp(change) && c.column === change.column && c.name === change.name));
     if (existing >= 0) {
       wipe(state.queue[existing]);
@@ -181,19 +204,39 @@
     render();
   }
 
-  function queueSet(col, row, value, mode) {
+  // same as CommentText::normalise on the server
+  function normaliseComment(text) {
+    if (text === null || text === undefined) return '';
+    return text.replace(/\r\n/g, '\n').replace(/\t/g, ' ').split('\n').map((l) => l.replace(/\s+$/, '')).join('\n').trim();
+  }
+
+  function queueComment(col, row, raw) {
+    const text = normaliseComment(raw);
+    const pc = pendingCommentFor(col.id, row.name);
+    if (text === normaliseComment(baseComment(col, row))) {
+      state.editing = null;
+      if (pc) undo(pc.id); else render();
+      return;
+    }
+    enqueue({ id: ++seq, op: 'comment', column: col.id, name: row.name, comment: text });
+  }
+
+  function queueSet(col, row, value, mode, comment) {
     const cell = row.cells[col.id];
     const change = { id: ++seq, op: 'set', column: col.id, name: row.name, value, mode };
     if ((!cell || cell.state === 'missing' || cell.state === 'inherited') && row.section) change.section = row.section;
     enqueue(change);
+    if (comment) enqueue({ id: ++seq, op: 'comment', column: col.id, name: row.name, comment });
   }
 
   function undo(id) {
     touched();
     const i = state.queue.findIndex((c) => c.id === id);
     if (i >= 0) {
-      wipe(state.queue[i]);
+      const gone = state.queue[i];
+      wipe(gone);
       state.queue.splice(i, 1);
+      if (gone.op === 'set' && !definedHere(gone.column, gone.name)) dropComment(gone.column, gone.name);
     }
     render();
   }
@@ -220,6 +263,7 @@
       if (c.op === 'add-section' || c.op === 'remove-section') {
         if (c.before) out.before = c.before;
       }
+      if (c.op === 'comment') out.comment = c.comment;
       if (c.op === 'set') {
         out.value = c.value;
         out.mode = c.mode;
@@ -368,6 +412,7 @@
       const cell = row.cells[col.id];
       const i = state.queue.findIndex((c) => isVarOp(c) && c.column === col.id && c.name === row.name);
       if (i >= 0) { wipe(state.queue[i]); state.queue.splice(i, 1); n++; }
+      dropComment(col.id, row.name);
       if (!cell || (cell.state !== 'plain' && cell.state !== 'encrypted')) continue;
       if (!col.editable) { skipped.push(colLabel(col)); continue; }
       state.queue.push({ id: ++seq, op: 'remove', column: col.id, name: row.name });
@@ -485,7 +530,7 @@
 
   function renderRow(row) {
     const tr = el('tr');
-    const name = el('th', { scope: 'row', class: 'name' + (row.isNew ? ' is-new' : ''), title: row.comments.length ? row.comments.join('\n') : row.name, text: row.name });
+    const name = el('th', { scope: 'row', class: 'name' + (row.isNew ? ' is-new' : ''), title: row.name, text: row.name });
     if (row.isNew && !state.queue.some((c) => c.name === row.name)) {
       name.append(el('button', {
         class: 'link rm-new', type: 'button', text: '✕', title: 'Remove this new row', 'aria-label': 'Remove new row ' + row.name,
@@ -512,7 +557,42 @@
     return el('button', { class: 'link', type: 'button', text, title, 'aria-label': label || title, on: { click: fn } });
   }
 
+  const isEditing = (col, row) => !!state.editing && state.editing.col === col.id && state.editing.name === row.name;
+
   function renderCell(col, row) {
+    const td = renderCellBody(col, row);
+    if (isEditing(col, row)) return td;
+    const pc = pendingCommentFor(col.id, row.name);
+    if (pc) td.classList.add('pending');
+    const node = commentNode(col, row, pc);
+    if (node) td.append(node);
+    return td;
+  }
+
+  function commentNode(col, row, pc) {
+    const cell = row.cells[col.id] || { state: 'missing' };
+    const pend = pendingFor(col.id, row.name);
+    const label = row.name + ' in ' + colLabel(col);
+    if (pc) {
+      const empty = pc.comment === '';
+      return el('div', { class: 'cell-comment-row' }, [
+        el('div', { class: 'cell-comment pending-comment' + (empty ? ' removed' : ''), title: empty ? 'The comment will be removed' : pc.comment, text: empty ? '(comment removed)' : pc.comment }),
+        el('span', { class: 'badge pend', text: 'pending' }),
+        btn('undo', 'Undo this comment change', () => undo(pc.id), 'Undo comment change of ' + label),
+      ]);
+    }
+    if (pend && pend.op === 'remove') return null;
+    const text = commentOf(cell);
+    if (text === '') return null;
+    if (cell.state === 'inherited') {
+      if (pend) return null;
+      return el('div', { class: 'cell-comment inherited-comment', title: 'Comment from ' + (cell.inheritedFrom || '?'), text });
+    }
+    if (cell.state === 'plain' || cell.state === 'encrypted') return el('div', { class: 'cell-comment', title: text, text });
+    return null;
+  }
+
+  function renderCellBody(col, row) {
     const cell = row.cells[col.id] || { state: 'missing' };
     const pend = pendingFor(col.id, row.name);
     const td = el('td', { class: 'cell-td' });
@@ -526,7 +606,8 @@
     const canSecret = canEdit && col.id !== 'default';
 
     if (editing) {
-      box.append(editing.kind === 'secret' ? secretEditor(col, row, label) : plainEditor(col, row, cell, label));
+      if (editing.kind === 'comment') box.append(commentEditor(col, row, label));
+      else box.append(editing.kind === 'secret' ? secretEditor(col, row, cell, label) : plainEditor(col, row, cell, label));
       return td;
     }
 
@@ -540,6 +621,7 @@
         if (pend.mode === 'expression') box.append(el('span', { class: 'badge expr', text: 'expr' }));
       }
       box.append(el('span', { class: 'badge pend', text: 'pending' }), btn('undo', 'Undo this change', () => undo(pend.id), 'Undo change to ' + label));
+      if (canEdit && pend.op === 'set') box.append(el('span', { class: 'actions' }, [commentButton(col, row, label)]));
       return td;
     }
 
@@ -560,7 +642,7 @@
         const b = fpBadge(cell.fingerprint);
         if (b) box.append(b);
         if (canEdit) {
-          const acts = el('span', { class: 'actions' });
+          const acts = el('span', { class: 'actions' }, [commentButton(col, row, label)]);
           if (canSecret) acts.append(btn('🔒', 'Replace with a secret', () => startEdit(col, row, 'secret'), 'Replace ' + label + ' with a secret'));
           acts.append(btn('✕', 'Remove from this layer', () => enqueue({ id: ++seq, op: 'remove', column: col.id, name: row.name }), 'Remove ' + label));
           box.append(acts);
@@ -576,11 +658,14 @@
         const rb = shown ? null : revealButton(col.id, col.id, row.name, label);
         if (shown) box.append(shown);
         if (rb) box.append(rb);
-        if (canSecret) {
-          const acts = el('span', { class: 'actions' }, [
-            btn('replace secret', 'Replace secret', () => startEdit(col, row, 'secret'), 'Replace secret ' + label),
-            btn('✕', 'Remove from this layer', () => enqueue({ id: ++seq, op: 'remove', column: col.id, name: row.name }), 'Remove ' + label),
-          ]);
+        if (canEdit) {
+          const acts = el('span', { class: 'actions' }, [commentButton(col, row, label)]);
+          if (canSecret) {
+            acts.append(
+              btn('replace secret', 'Replace secret', () => startEdit(col, row, 'secret'), 'Replace secret ' + label),
+              btn('✕', 'Remove from this layer', () => enqueue({ id: ++seq, op: 'remove', column: col.id, name: row.name }), 'Remove ' + label),
+            );
+          }
           box.append(acts);
         }
         break;
@@ -621,6 +706,38 @@
     return td;
   }
 
+  function commentButton(col, row, label) {
+    return btn('💬', 'Edit comment', () => startEdit(col, row, 'comment'), 'Edit comment of ' + label);
+  }
+
+  // optional comment field of the value editors (new variables / cells without an own value)
+  function commentField(label, onCommit, onCancel) {
+    const area = el('textarea', { class: 'comment-input', rows: '2', maxlength: '2000', placeholder: 'comment (optional)', 'aria-label': 'Comment for ' + label, spellcheck: 'false' });
+    area.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); onCommit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
+    });
+    return area;
+  }
+
+  function commentEditor(col, row, label) {
+    const pc = pendingCommentFor(col.id, row.name);
+    const area = el('textarea', { class: 'comment-input', rows: '3', maxlength: '2000', placeholder: 'comment (empty removes it)', 'aria-label': 'Comment of ' + label, spellcheck: 'false' });
+    area.value = pc ? pc.comment : baseComment(col, row);
+    const save = () => queueComment(col, row, area.value);
+    const cancel = () => { state.editing = null; render(); };
+    area.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }
+      else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+    });
+    focusTarget = area;
+    return el('div', { class: 'editor', role: 'group', 'aria-label': 'Comment of ' + label }, [
+      area,
+      btn('OK', 'Save comment (Ctrl/Cmd+Enter)', save, 'Save comment of ' + label),
+      btn('cancel', 'Cancel (Escape)', cancel, 'Cancel editing comment of ' + label),
+    ]);
+  }
+
   function plainEditor(col, row, cell, label) {
     const origin = cell.state === 'inherited' && cell.inheritedFrom && row.cells[cell.inheritedFrom] && row.cells[cell.inheritedFrom].state === 'plain' ? row.cells[cell.inheritedFrom] : null;
     const initial = cell.state === 'plain' ? (cell.value ?? '') : cell.state === 'inherited' && cell.inheritedFrom && row.cells[cell.inheritedFrom] && row.cells[cell.inheritedFrom].state === 'plain' ? (row.cells[cell.inheritedFrom].value ?? '') : '';
@@ -632,19 +749,22 @@
     const syncExpr = () => { exprLabel.hidden = !input.value.includes('${'); };
     syncExpr();
     input.addEventListener('input', syncExpr);
+    const cancel = () => { state.editing = null; render(); };
+    const withComment = cell.state !== 'plain';
+    let area = null;
     const save = () => {
       const value = input.value;
       const mode = exprBox.checked && value.includes('${') ? 'expression' : 'literal';
       if (cell.state === 'plain' && value === (cell.value ?? '') && mode === (cell.expression ? 'expression' : 'literal')) { state.editing = null; render(); return; }
-      queueSet(col, row, value, mode);
+      queueSet(col, row, value, mode, area ? area.value : '');
     };
-    const cancel = () => { state.editing = null; render(); };
+    if (withComment) area = commentField(label, save, cancel);
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); save(); }
       else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
     });
     focusTarget = input;
-    return el('div', { class: 'editor' }, [input, exprLabel, btn('save', 'Save (Enter)', save, 'Save value of ' + label), btn('cancel', 'Cancel (Escape)', cancel, 'Cancel editing ' + label)]);
+    return el('div', { class: 'editor' }, [input, exprLabel, btn('save', 'Save (Enter)', save, 'Save value of ' + label), btn('cancel', 'Cancel (Escape)', cancel, 'Cancel editing ' + label), area]);
   }
 
   // Secrets are masked with CSS (text-security) instead of type=password, so password managers
@@ -652,7 +772,7 @@
   // Browsers without text-security fall back to type=password: masking matters more than the prompt.
   const textSecurity = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('-webkit-text-security', 'disc');
 
-  function secretEditor(col, row, label) {
+  function secretEditor(col, row, cell, label) {
     const rnd = Math.random().toString(36).slice(2, 10);
     const input = el('input', {
       type: textSecurity ? 'text' : 'password',
@@ -680,24 +800,27 @@
       toggle.setAttribute('aria-label', masked ? 'Show secret value' : 'Hide secret value');
       input.focus();
     });
+    const cancel = () => { input.value = ''; state.editing = null; render(); };
+    let area = null;
     const save = () => {
       if (input.value === '') { toast('A secret cannot be empty.', true); return; }
       const value = input.value;
       input.value = '';
-      queueSet(col, row, value, 'secret');
+      queueSet(col, row, value, 'secret', area ? area.value : '');
     };
-    const cancel = () => { input.value = ''; state.editing = null; render(); };
+    if (cell.state !== 'plain' && cell.state !== 'encrypted') area = commentField(label, save, cancel);
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); save(); }
       else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
     });
     focusTarget = input;
     // a plain div, not a form: nothing here can look like a login form or be submitted
-    return el('div', { class: 'editor', role: 'group', 'aria-label': 'New secret for ' + label }, [el('span', { text: '🔒' }), input, toggle, btn('save', 'Save (Enter)', save, 'Save secret for ' + label), btn('cancel', 'Cancel (Escape)', cancel, 'Cancel editing ' + label)]);
+    return el('div', { class: 'editor', role: 'group', 'aria-label': 'New secret for ' + label }, [el('span', { text: '🔒' }), input, toggle, btn('save', 'Save (Enter)', save, 'Save secret for ' + label), btn('cancel', 'Cancel (Escape)', cancel, 'Cancel editing ' + label), area]);
   }
 
   function describe(change) {
     if (change.op === 'remove') return 'remove';
+    if (change.op === 'comment') return 'comment';
     if (change.op === 'add-section') return 'add section';
     if (change.op === 'remove-section') return 'remove section';
     if (change.mode === 'secret') return 'set secret';
@@ -720,10 +843,15 @@
         el('div', {}, [el('span', { class: 'q-name', text: c.name }), ' ', el('span', { class: 'q-col', text: '· ' + c.column + ' · ' + describe(c) })]),
       ]);
       if (c.op === 'add-section' || c.op === 'remove-section') what.firstChild.firstChild.textContent = 'section ' + c.name;
+      if (c.op === 'comment') {
+        what.firstChild.firstChild.textContent = 'comment on ' + c.name;
+        what.firstChild.lastChild.textContent = 'in ' + c.column;
+        what.append(el('div', { class: 'q-val', text: c.comment === '' ? '(comment removed)' : '(comment changed)' }));
+      }
       if (c.op === 'set') {
         what.append(el('div', { class: 'q-val', text: c.mode === 'secret' ? '•••• (new secret)' : (c.value === '' ? '(empty)' : c.value) }));
       }
-      return el('li', {}, [what, el('button', { type: 'button', text: 'Undo', 'aria-label': 'Undo ' + describe(c) + ' ' + c.name + ' in ' + c.column, on: { click: () => undo(c.id) } })]);
+      return el('li', {}, [what, el('button', { type: 'button', text: 'Undo', 'aria-label': 'Undo ' + (c.op === 'comment' ? 'comment on ' : describe(c) + ' ') + c.name + ' in ' + c.column, on: { click: () => undo(c.id) } })]);
     }));
   }
 

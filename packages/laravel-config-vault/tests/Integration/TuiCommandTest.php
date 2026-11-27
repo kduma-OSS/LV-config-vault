@@ -136,12 +136,13 @@ it('adds a variable in a new section', function (): void {
         ->expectsQuestion('Section name', 'Cache')
         ->expectsQuestion('Kind of value', 'plain')
         ->expectsQuestion('Value of CACHE_TTL in staging', '60')
+        ->expectsQuestion('Comment on CACHE_TTL in staging (optional)', 'Cache TTL')
         ->expectsQuestion('Action', 'review')
         ->expectsConfirmation('Save these changes?', 'yes')
         ->expectsQuestion('Action', 'quit')
         ->assertSuccessful();
 
-    expect(file_get_contents(vaultTestDir().'/staging.env'))->toMatch('/# == Cache ==\nCACHE_TTL=60\n/');
+    expect(file_get_contents(vaultTestDir().'/staging.env'))->toMatch('/# == Cache ==\nCACHE_TTL=60 # Cache TTL\n/');
 });
 
 it('keeps the pending changes and writes nothing when a file changed on disk', function (): void {
@@ -273,6 +274,7 @@ it('has no reveal action without --reveal and prints no plaintext', function ():
             'value' => 'Set a plain value',
             'secret' => 'Replace the secret',
             'remove' => 'Remove from this layer',
+            'comment' => 'Add a comment',
             'back' => 'Back',
         ])
         ->expectsQuestion('Action', 'quit')
@@ -390,11 +392,13 @@ it('offers a queued add-section in "Add a variable" for the chosen column only',
         ->expectsChoice('Section', 'none', ['none' => '(no section)', 'new' => 'New section...', 's0' => 'Mail', 's1' => 'Queue'])
         ->expectsQuestion('Kind of value', 'plain')
         ->expectsQuestion('Value of JOB_TTL in staging', '5')
+        ->expectsQuestion('Comment on JOB_TTL in staging (optional)', '')
         ->expectsQuestion('Action', 'add')
         ->expectsQuestion('Name of the new variable', 'OTHER_TTL')
         ->expectsQuestion('Column', 'default')
         ->expectsChoice('Section', 'none', ['none' => '(no section)', 'new' => 'New section...', 's0' => 'App'])
         ->expectsQuestion('Value of OTHER_TTL in default', '5')
+        ->expectsQuestion('Comment on OTHER_TTL in default (optional)', '')
         ->expectsQuestion('Action', 'quit')
         ->expectsConfirmation('Discard 3 pending change(s) and quit?', 'yes')
         ->assertSuccessful();
@@ -468,11 +472,13 @@ it('offers a saved empty section for its own column only', function (): void {
         ->expectsChoice('Section', 'none', ['none' => '(no section)', 'new' => 'New section...', 's0' => 'Mail', 's1' => 'Empty'])
         ->expectsQuestion('Kind of value', 'plain')
         ->expectsQuestion('Value of JOB_TTL in staging', '5')
+        ->expectsQuestion('Comment on JOB_TTL in staging (optional)', '')
         ->expectsQuestion('Action', 'add')
         ->expectsQuestion('Name of the new variable', 'OTHER_TTL')
         ->expectsQuestion('Column', 'default')
         ->expectsChoice('Section', 'none', ['none' => '(no section)', 'new' => 'New section...', 's0' => 'App'])
         ->expectsQuestion('Value of OTHER_TTL in default', '5')
+        ->expectsQuestion('Comment on OTHER_TTL in default (optional)', '')
         ->expectsQuestion('Action', 'quit')
         ->expectsConfirmation('Discard 2 pending change(s) and quit?', 'yes')
         ->assertSuccessful();
@@ -676,4 +682,95 @@ it('notes that a key command is running before the first reveal', function (): v
     } finally {
         Env::getRepository()->clear('VAULT_DECRYPTION_KEY_COMMAND_STAGING');
     }
+});
+
+it('adds, changes and removes comments through the editor and saves them', function (): void {
+    tuiSeed();
+    file_put_contents(vaultTestDir().'/staging.env', "# == Mail ==\nMAIL_HOST=smtp.example.com # old\nMAIL_PORT=25\n");
+
+    $this->artisan('vault:tui')
+        ->expectsQuestion('Action', 'edit')
+        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST', 'MAIL_PORT'])
+        ->expectsQuestion('Column', 'staging')
+        ->expectsOutputToContain('Comment: old')
+        ->expectsQuestion('MAIL_HOST in staging', 'comment')
+        ->expectsQuestion('Comment on MAIL_HOST in staging', 'SMTP server')
+        ->expectsQuestion('Action', 'edit')
+        ->expectsSearch('Variable', 'MAIL_PORT', 'MAIL', ['MAIL_HOST', 'MAIL_PORT'])
+        ->expectsQuestion('Column', 'staging')
+        ->expectsQuestion('MAIL_PORT in staging', 'comment')
+        ->expectsQuestion('Comment on MAIL_PORT in staging', 'Port')
+        ->expectsQuestion('Action', 'review')
+        ->expectsConfirmation('Save these changes?', 'yes')
+        ->expectsQuestion('Action', 'quit')
+        ->assertSuccessful();
+
+    expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe("# == Mail ==\nMAIL_HOST=smtp.example.com # SMTP server\nMAIL_PORT=25 # Port\n");
+});
+
+it('starts the comment field from a sanitised default when the stored comment has unsafe characters', function (): void {
+    tuiSeed();
+    file_put_contents(vaultTestDir().'/staging.env', "MAIL_HOST=smtp.example.com # use <b>x</b>\n");
+
+    $this->artisan('vault:tui')
+        ->expectsQuestion('Action', 'edit')
+        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST'])
+        ->expectsQuestion('Column', 'staging')
+        ->expectsQuestion('MAIL_HOST in staging', 'comment')
+        ->expectsOutputToContain('The field differs from the stored comment')
+        ->expectsQuestion('Comment on MAIL_HOST in staging', 'plain')
+        ->expectsQuestion('Action', 'review')
+        ->expectsConfirmation('Save these changes?', 'yes')
+        ->expectsQuestion('Action', 'quit')
+        ->assertSuccessful();
+
+    expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe("MAIL_HOST=smtp.example.com # plain\n");
+});
+
+it('removes a comment through the editor', function (): void {
+    tuiSeed();
+    file_put_contents(vaultTestDir().'/staging.env', "# above\nMAIL_HOST=smtp.example.com # old\n");
+
+    $this->artisan('vault:tui')
+        ->expectsQuestion('Action', 'edit')
+        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST'])
+        ->expectsQuestion('Column', 'staging')
+        ->expectsQuestion('MAIL_HOST in staging', 'uncomment')
+        ->expectsQuestion('Action', 'review')
+        ->expectsConfirmation('Save these changes?', 'yes')
+        ->expectsQuestion('Action', 'quit')
+        ->assertSuccessful();
+
+    expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe("MAIL_HOST=smtp.example.com\n");
+});
+
+it('drops a pending comment when the variable is queued for removal', function (): void {
+    tuiSeed();
+
+    $this->artisan('vault:tui')
+        ->expectsQuestion('Action', 'edit')
+        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST'])
+        ->expectsQuestion('Column', 'staging')
+        ->expectsQuestion('MAIL_HOST in staging', 'comment')
+        ->expectsQuestion('Comment on MAIL_HOST in staging', 'tell-nobody')
+        ->expectsQuestion('Action', 'undo')
+        ->expectsQuestion('Undo which change', 'back')
+        ->expectsQuestion('Action', 'edit')
+        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST'])
+        ->expectsQuestion('Column', 'staging')
+        ->expectsOutputToContain('Comment (pending): tell-nobody')
+        ->expectsQuestion('MAIL_HOST in staging', 'remove')
+        ->expectsQuestion('Action', 'review')
+        ->expectsConfirmation('Save these changes?', 'yes')
+        ->expectsQuestion('Action', 'quit')
+        ->assertSuccessful();
+
+    expect(file_get_contents(vaultTestDir().'/staging.env'))->not->toContain('MAIL_HOST')->not->toContain('tell-nobody');
+});
+
+it('labels a comment change without its text', function (): void {
+    $label = new ReflectionMethod(VaultTestTuiCommand::class, 'changeLabel');
+
+    expect($label->invoke(new VaultTestTuiCommand, ['op' => 'comment', 'column' => 'staging', 'name' => 'MAIL_HOST', 'comment' => 'tell-nobody']))->toBe('Comment on MAIL_HOST in staging')
+        ->and($label->invoke(new VaultTestTuiCommand, ['op' => 'comment', 'column' => 'staging', 'name' => 'MAIL_HOST', 'comment' => null]))->toBe('Remove the comment on MAIL_HOST in staging');
 });

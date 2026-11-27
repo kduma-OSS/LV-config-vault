@@ -7,6 +7,8 @@ namespace KDuma\ConfigVault;
 use Dotenv\Exception\InvalidFileException;
 use Dotenv\Parser\Parser;
 use KDuma\ConfigVault\Layer\AddSection;
+use KDuma\ConfigVault\Layer\CommentText;
+use KDuma\ConfigVault\Layer\InlineComment;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\LayerEdit;
 use KDuma\ConfigVault\Layer\LineKind;
@@ -14,6 +16,7 @@ use KDuma\ConfigVault\Layer\Position;
 use KDuma\ConfigVault\Layer\PositionKind;
 use KDuma\ConfigVault\Layer\RemoveKey;
 use KDuma\ConfigVault\Layer\RemoveSection;
+use KDuma\ConfigVault\Layer\SetComment;
 use KDuma\ConfigVault\Layer\SetValue;
 use KDuma\ConfigVault\Layer\ValueMode;
 
@@ -155,6 +158,7 @@ final class VaultFileEditor
 
             match (true) {
                 $edit instanceof SetValue => $this->applySet($current, $lines, $expected, $edit, $ending),
+                $edit instanceof SetComment => $this->applySetComment($current, $lines, $edit, $ending),
                 $edit instanceof RemoveKey => $this->applyRemoveKey($current, $lines, $expected, $edit),
                 $edit instanceof AddSection => $this->applyAddSection($current, $lines, $edit, $ending),
                 $edit instanceof RemoveSection => $this->applyRemoveSection($current, $lines, $edit),
@@ -249,9 +253,62 @@ final class VaultFileEditor
 
         foreach ($indexes as $index) {
             unset($lines[$index]);
+
+            for ($above = $index - 1; $edit->withComments && $above >= 0 && $doc->lines()[$above]->kind === LineKind::Comment; $above--) {
+                unset($lines[$above]);
+            }
         }
         $lines = array_values($lines);
         unset($expected[$edit->key]);
+    }
+
+    /**
+     * @param  array<int, string>  $lines
+     *
+     * @param-out array<int, string>  $lines
+     */
+    private function applySetComment(LayerDocument $doc, array &$lines, SetComment $edit, string $ending): void
+    {
+        $key = $edit->key;
+        $file = $doc->file();
+        $this->assertKey($key);
+        $comment = CommentText::prepare($edit->comment);
+        $entry = $doc->entry($key);
+
+        if ($entry === null) {
+            throw VaultException::invalidFile($file, sprintf('%s is not defined', $key));
+        }
+
+        if (CommentText::normalise($entry->comment()) === $comment) {
+            return; // nothing to change, the text stays as it was written
+        }
+
+        $index = $entry->line;
+        $above = $index;
+
+        while ($above > 0 && $doc->lines()[$above - 1]->kind === LineKind::Comment) {
+            $above--;
+        }
+
+        $inline = $comment !== null && ! str_contains($comment, "\n") && $entry->commentStyle() !== 'above';
+        $lineEnding = $this->ending($lines[$index]);
+        [$head] = InlineComment::split(substr($lines[$index], 0, strlen($lines[$index]) - strlen($lineEnding)));
+
+        $lines[$index] = ($inline ? rtrim($head).' # '.$comment : $head).$lineEnding;
+        $new = [];
+
+        if ($comment !== null && ! $inline) {
+            foreach (explode("\n", $comment) as $text) {
+                $new[] = CommentText::render($text).$ending;
+            }
+        }
+        array_splice($lines, $above, $index - $above + 1, [...$new, $lines[$index]]);
+
+        $after = LayerDocument::parse($file, implode('', $lines))->entry($key);
+
+        if ($after === null || CommentText::normalise($after->comment()) !== $comment) {
+            throw VaultException::invalidFile($file, sprintf('the comment of %s does not survive a dotenv round trip', $key));
+        }
     }
 
     /**
@@ -339,53 +396,9 @@ final class VaultFileEditor
         $ending = $this->ending($line);
         $body = substr($line, 0, strlen($line) - strlen($ending));
         $prefix = preg_match('/^\s*(export\s+)?/', $body, $m) === 1 ? $m[0] : '';
-        $suffix = '';
+        [, $suffix] = InlineComment::split($body);
 
-        $whole = $this->lineSignature($body);
-
-        if ($whole !== null) {
-            $offset = 0;
-
-            // every "#" is a candidate (also one glued to a closing quote, A="x"#c); the parse check rejects one inside the value
-            while (preg_match('/#/', $body, $m, PREG_OFFSET_CAPTURE, $offset) === 1) {
-                $at = $m[0][1];
-                $offset = $at + 1;
-
-                if ($this->lineSignature(substr($body, 0, $at)) === $whole) {
-                    // include all whitespace before the "#"
-                    $start = $at;
-
-                    while ($start > 0 && ctype_space($body[$start - 1]) && $start > strlen($prefix)) {
-                        $start--;
-                    }
-                    $suffix = substr($body, $start);
-
-                    break;
-                }
-            }
-        }
-
-        return $prefix.$key.'='.$formatted.$suffix.$ending;
-    }
-
-    /** @return ?array{0: string, 1: string, 2: list<int>} name, characters, interpolation positions of a single entry */
-    private function lineSignature(#[\SensitiveParameter] string $text): ?array
-    {
-        try {
-            $entries = (new Parser)->parse($text);
-        } catch (InvalidFileException) {
-            return null;
-        }
-
-        if (count($entries) !== 1) {
-            return null;
-        }
-
-        return [
-            $entries[0]->getName(),
-            $entries[0]->getValue()->map(static fn ($v): string => $v->getChars())->getOrElse(''),
-            $entries[0]->getValue()->map(static fn ($v): array => array_values($v->getVars()))->getOrElse([]),
-        ];
+        return $prefix.$key.'='.$formatted.($suffix ?? '').$ending;
     }
 
     /** @return list<int> indexes of the entry lines of the key */

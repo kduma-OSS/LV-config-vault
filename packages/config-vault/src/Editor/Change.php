@@ -11,6 +11,8 @@ final readonly class Change
 
     public const string REMOVE = 'remove';
 
+    public const string COMMENT = 'comment';
+
     public const string ADD_SECTION = 'add-section';
 
     public const string REMOVE_SECTION = 'remove-section';
@@ -22,11 +24,12 @@ final readonly class Change
     public const string SECRET = 'secret';
 
     /**
-     * @param  string  $op  one of the operation constants (self::SET, self::REMOVE, self::ADD_SECTION, self::REMOVE_SECTION)
+     * @param  string  $op  one of the operation constants (self::SET, self::REMOVE, self::COMMENT, self::ADD_SECTION, self::REMOVE_SECTION)
      * @param  string  $name  variable name, or the section name for the section operations
      * @param  string  $file  base name of the layer file the change goes to
      * @param  ?string  $env  null for default.env
      * @param  string  $mode  self::LITERAL|EXPRESSION|SECRET (set only)
+     * @param  ?string  $comment  normalised comment text, null removes the comment (comment only)
      */
     public function __construct(
         public string $op,
@@ -40,5 +43,6 @@ final readonly class Change
         public ?string $section = null,
         public ?string $after = null,
         public ?string $before = null,
+        public ?string $comment = null,
     ) {}
 }

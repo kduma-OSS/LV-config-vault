@@ -12,7 +12,7 @@ it('lists exactly the vault commands', function () {
     );
 
     expect($result->exitCode)->toBe(0)
-        ->and($names)->toBe(['check', 'completion', 'edit', 'export', 'help', 'keys', 'list', 'remove', 'set', 'show', 'tui']);
+        ->and($names)->toBe(['check', 'comment', 'completion', 'edit', 'export', 'help', 'keys', 'list', 'remove', 'set', 'show', 'tui']);
 });
 
 it('has no vault: commands', function () {
@@ -61,6 +61,23 @@ it('sets plain and encrypted values (value from stdin) and shows them masked', f
     expect($result->exitCode)->toBe(0)
         ->and($result->output)->toContain('FOO', 'bar', 'SECRET', '******')
         ->and($result->output)->not->toContain('s3cret-value');
+});
+
+it('sets a comment with set --comment, changes it with comment, and show lists it', function () {
+    $project = seededProject();
+
+    expect($project->run(['set', 'dev', 'FOO', 'baz', '--plain', '--comment=The foo'])->exitCode)->toBe(0);
+    expect($project->read('vault/dev.env'))->toContain('FOO=baz # The foo');
+
+    $shown = $project->run(['show', 'dev']);
+    expect($shown->exitCode)->toBe(0)->and($shown->output)->toContain('Comment', 'The foo');
+
+    expect($project->run(['comment', 'dev', 'SECRET', 'API token'])->exitCode)->toBe(0);
+    expect($project->read('vault/dev.env'))->toContain('# API token');
+
+    expect($project->run(['comment', 'dev', 'FOO'])->exitCode)->toBe(0);
+    expect($project->read('vault/dev.env'))->not->toContain('The foo');
+    expect($project->run(['comment', 'dev', 'MISSING', 'x'])->exitCode)->not->toBe(0);
 });
 
 it('reveals encrypted values with the key from vault/{env}.decrypt.key', function () {

@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 namespace KDuma\LaravelConfigVault\Commands;
 
+use KDuma\ConfigVault\Layer\CommentText;
+
 use function Laravel\Prompts\password;
 use function Laravel\Prompts\text;
 
 class SetCommand extends VaultCommand
 {
     #[\Override]
-    protected $signature = 'vault:set {env : Environment name} {key : Variable name (A-Z, 0-9, _)} {value? : Value (prefer stdin or the prompt, an argument lands in shell history)} {--variant= : Server variant layer} {--plain : Store the value unencrypted (as a literal, no ${VAR} references)} {--create : With --plain, allow creating a new environment} {--allow-empty : Accept an empty value}';
+    protected $signature = 'vault:set {env : Environment name} {key : Variable name (A-Z, 0-9, _)} {value? : Value (prefer stdin or the prompt, an argument lands in shell history)} {--variant= : Server variant layer} {--plain : Store the value unencrypted (as a literal, no ${VAR} references)} {--create : With --plain, allow creating a new environment} {--allow-empty : Accept an empty value} {--comment= : Comment on the variable (public text, never put secrets in it; empty removes the comment, omitted keeps it)}';
 
     #[\Override]
     protected $description = 'Set a value in the config vault (encrypted with the public key unless --plain)';
@@ -22,6 +24,12 @@ class SetCommand extends VaultCommand
         $name = (string) $this->argument('key');
         $plain = (bool) $this->option('plain');
         $writer = $this->writer();
+        $comment = $this->option('comment');
+        $comment = is_string($comment) ? $comment : null;
+
+        if ($comment !== null) {
+            CommentText::prepare($comment); // fail before asking for the value (the message never contains the text)
+        }
 
         $writer->prepare($env, $name, $plain, $this->variantOption(), (bool) $this->option('create')); // fail before asking for the value
 
@@ -33,9 +41,13 @@ class SetCommand extends VaultCommand
             return self::FAILURE;
         }
 
-        $result = $writer->set($env, $name, $value, $plain, $this->variantOption(), (bool) $this->option('create'));
+        $result = $writer->set($env, $name, $value, $plain, $this->variantOption(), (bool) $this->option('create'), comment: $comment);
 
         $this->components->info(sprintf('%s %s in %s.', $name, $plain ? 'set (plain)' : 'set (encrypted)', basename($result->path)));
+
+        if ($comment !== null) {
+            $this->components->info(CommentText::prepare($comment) === null ? 'Comment removed.' : 'Comment set.');
+        }
 
         foreach ($result->overlaps as $overlap) {
             $this->components->twoColumnDetail($overlap['kind'] === 'overrides' ? 'Overrides the value from' : 'Shadowed by the value in', $overlap['file']);

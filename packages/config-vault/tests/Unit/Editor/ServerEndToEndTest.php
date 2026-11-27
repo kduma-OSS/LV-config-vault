@@ -378,3 +378,23 @@ it('prints nothing but the start lines and the final line', function (): void {
     expect(explode("\n", trim($this->process->getOutput())))->toHaveCount(3)
         ->and($this->process->getErrorOutput())->toBe('');
 });
+
+it('serves comments and saves a comment change through the real application', function (): void {
+    file_put_contents($this->dir.'/default.env', "# above\nA=1 # inline\n");
+    [$this->process, $port, $token] = startEditorServer($this->dir, 30, ['app=real']);
+    [, $headers] = httpRequest($port, 'GET', '/?token='.$token);
+    $cookie = explode(';', $headers['set-cookie'])[0];
+    [, , $body] = httpRequest($port, 'GET', '/api/matrix', ['Cookie' => $cookie]);
+    $matrix = json_decode($body, true);
+    $json = ['Cookie' => $cookie, 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $matrix['csrf'], 'Origin' => 'http://127.0.0.1:'.$port];
+    expect($matrix['matrix']['rows'][0]['cells']['default']['comment'])->toBe("above\ninline");
+
+    $etag = $matrix['matrix']['columns'][0]['etag'];
+    $changes = [['op' => 'comment', 'column' => 'default', 'name' => 'A', 'comment' => 'changed']];
+    [$status] = httpRequest($port, 'POST', '/api/save', $json, json_encode(['etags' => ['default.env' => $etag], 'changes' => $changes]));
+
+    expect($status)->toBe(200)
+        ->and(file_get_contents($this->dir.'/default.env'))->toBe("A=1 # changed\n");
+    $this->process->stop(1);
+    array_map('unlink', array_filter(glob($this->dir.'/{,.}*', GLOB_BRACE) ?: [], 'is_file'));
+});

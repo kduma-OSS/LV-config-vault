@@ -289,3 +289,151 @@ it('keeps an inline comment glued to the closing quote', function (): void {
 
     expect(file_get_contents($this->file))->toBe("A=\"new v\"#c\nB=n # real\nC=z#y\n"); // phpdotenv: an unquoted value ends at "#"
 });
+
+use KDuma\ConfigVault\Layer\CommentText;
+use KDuma\ConfigVault\Layer\InlineComment;
+use KDuma\ConfigVault\Layer\SetComment;
+
+it('splits an inline comment off a line', function (string $line, string $head, ?string $text): void {
+    [$before, $suffix] = InlineComment::split($line);
+
+    expect($before)->toBe($head)
+        ->and($suffix === null ? null : InlineComment::text($suffix))->toBe($text);
+})->with([
+    ['A=1   # note', 'A=1', 'note'],
+    ['A="x"#c', 'A="x"', 'c'],
+    ['export A="a # b" # c', 'export A="a # b"', 'c'],
+    ['A=abc#def', 'A=abc', 'def'], // dotenv ends an unquoted value at a "#"
+    ['A="abc#def"', 'A="abc#def"', null],
+    ['A="a # b"', 'A="a # b"', null],
+    ['A=1', 'A=1', null],
+]);
+
+it('applies SetComment: every branch of the keep-style rule', function (string $before, ?string $comment, string $after): void {
+    expect(($this->render)($before, [new SetComment('A', $comment)]))->toBe($after);
+})->with([
+    'new single line goes inline' => ["A=1\n", 'note', "A=1 # note\n"],
+    'new multi line goes above' => ["A=1\n", "one\ntwo", "# one\n# two\nA=1\n"],
+    'blank line in a comment' => ["A=1\n", "one\n\ntwo", "# one\n#\n# two\nA=1\n"],
+    'above stays above (single line)' => ["# old\nA=1\n", 'new', "# new\nA=1\n"],
+    'above stays above (multi line)' => ["# old\nA=1\n", "a\nb", "# a\n# b\nA=1\n"],
+    'inline stays inline' => ["A=\"x\" #old\n", 'new', "A=\"x\" # new\n"],
+    'inline becomes lines when multi line' => ["A=1 # old\n", "a\nb", "# a\n# b\nA=1\n"],
+    'mixed becomes one inline line' => ["# above\nA=1 # inline\n", 'one', "A=1 # one\n"],
+    'mixed becomes lines' => ["# above\nA=1 # inline\n", "a\nb", "# a\n# b\nA=1\n"],
+    'removing drops the lines above' => ["# old\n# older\nA=1\nB=2\n", null, "A=1\nB=2\n"],
+    'removing drops the inline comment' => ["A=\"x\"  # old\nB=2\n", '', "A=\"x\"\nB=2\n"],
+    'removing drops both' => ["# above\nA=1 # inline\n", null, "A=1\n"],
+    'a comment elsewhere is left alone' => ["# top\n\n# own\nA=1\n", 'x', "# top\n\n# x\nA=1\n"],
+    'export prefix and indentation' => ["  export A=1\n", 'note', "  export A=1 # note\n"],
+    'tabs and trailing blanks are normalised' => ["A=1\n", "a\tb  \n", "A=1 # a b\n"],
+    'last line without a line ending' => ['A=1', 'note', 'A=1 # note'],
+    'multi line on a last line without ending' => ['A=1', "a\nb", "# a\n# b\nA=1"],
+]);
+
+it('treats the same comment text as a byte for byte no-op', function (string $content, ?string $comment): void {
+    expect(($this->render)($content, [new SetComment('A', $comment)]))->toBe($content);
+})->with([
+    'glued inline text' => ["A=\"DJPromo.pl\" #Nazwa aplikacji\n", 'Nazwa aplikacji'],
+    'lines above' => ["#one\n#   two\nA=1\n", "one\n  two"],
+    'mixed' => ["# one\nA=1 #two\n", "one\ntwo"],
+    'no comment' => ["A=1\n", null],
+    'no comment, empty text' => ["A=1\n", '  '],
+    'duplicates are not touched' => ["A=1\n# c\nA=2\n", 'c'],
+]);
+
+it('sets a comment on the last of duplicated lines and keeps the effective value', function (): void {
+    $out = ($this->render)("A=1\n# c\nA=2\nB=3\n", [new SetComment('A', 'new')]);
+
+    expect($out)->toBe("A=1\n# new\nA=2\nB=3\n");
+
+    $out = ($this->render)("A=1\nA=2 # c\n", [new SetComment('A', null)]);
+
+    expect($out)->toBe("A=1\nA=2\n");
+});
+
+it('keeps CRLF files CRLF when a comment is set', function (): void {
+    expect(($this->render)("A=1\r\nB=2\r\n", [new SetComment('B', "a\nb"), new SetComment('A', 'x')]))->toBe("A=1 # x\r\n# a\r\n# b\r\nB=2\r\n")
+        ->and(($this->render)("# old\r\nA=1\r\n", [new SetComment('A', null)]))->toBe("A=1\r\n");
+});
+
+it('leaves the value, also a ciphertext, byte for byte when its comment changes', function (): void {
+    $cipher = KeyPair::seal('production', 'A', 'secret', KeyPair::generate()->publicKey());
+    $out = ($this->render)("A={$cipher} # old\nB=2\n", [new SetComment('A', 'new')]);
+
+    expect($out)->toBe("A={$cipher} # new\nB=2\n");
+
+    $out = ($this->render)("A={$cipher}\n", [new SetComment('A', "a\nb")]);
+
+    expect($out)->toBe("# a\n# b\nA={$cipher}\n");
+});
+
+it('adds a key and its comment in one go, in either order of the file edits', function (): void {
+    $out = ($this->render)("# == Sec ==\nA=1\n", [new SetValue('B', 'two words'), new SetComment('B', 'note')]);
+
+    expect($out)->toBe("# == Sec ==\nA=1\nB=\"two words\" # note\n");
+});
+
+it('keeps the inline comment when only the value is set', function (): void {
+    expect(($this->render)("A=\"x\" #Nazwa aplikacji\n", [new SetValue('A', 'y')]))->toBe("A=y #Nazwa aplikacji\n");
+});
+
+it('refuses a comment on an undefined key and on an invalid key name', function (): void {
+    expect(fn () => ($this->render)("A=1\n", [new SetComment('B', 'x')]))->toThrow(VaultException::class, 'B is not defined')
+        ->and(fn () => ($this->render)("A=1\n", [new SetComment('b b', 'x')]))->toThrow(VaultException::class);
+});
+
+it('refuses an invalid comment without repeating it', function (string $comment): void {
+    try {
+        ($this->render)("A=1\n", [new SetComment('A', $comment)]);
+        $this->fail('expected an exception');
+    } catch (VaultException $e) {
+        expect($e->getMessage())->not->toContain('TOPSECRET');
+    }
+})->with([
+    'section header' => ["TOPSECRET\n== x =="],
+    'section header alone' => ['== TOPSECRET =='],
+    'control character' => ["TOPSECRET\x07"],
+    'lone carriage return' => ["TOPSECRET\rx"],
+    'zero-width space' => ["TOPSECRET\u{200B}x"],
+    'bidi override' => ["TOPSECRET\u{202E}x"],
+    'BOM' => ["\u{FEFF}TOPSECRET"],
+    'line separator' => ["TOPSECRET\u{2028}x"],
+    'paragraph separator' => ["TOPSECRET\u{2029}x"],
+    'invalid UTF-8' => ["TOPSECRET\xC3\x28"],
+    'too many lines' => [str_repeat("TOPSECRET\n", 21)],
+    'line too long' => [str_repeat('TOPSECRET', 60)],
+    'too long overall' => [implode("\n", array_fill(0, 10, str_repeat('T', 300)))],
+]);
+
+it('accepts comments at the limits', function (): void {
+    expect(CommentText::prepare(str_repeat('x', 500)))->toBe(str_repeat('x', 500))
+        ->and(CommentText::prepare(implode("\n", array_fill(0, 20, 'x'))))->not->toBeNull()
+        ->and(CommentText::prepare("  \n\t "))->toBeNull()
+        ->and(CommentText::prepare(null))->toBeNull()
+        ->and(CommentText::prepare("żółć\r\nnext"))->toBe("żółć\nnext");
+});
+
+it('treats a comment that only differs in whitespace as a no-op', function (string $content): void {
+    expect(($this->render)($content, [new SetComment('A', 'x')]))->toBe($content);
+})->with([
+    'extra space after the hash' => ["#   x\nA=1\n"],
+    'trailing spaces' => ["# x   \nA=1\n"],
+    'inline with extra spaces' => ["A=1 #   x\n"],
+]);
+
+it('does not write anything when a comment edit is refused after others', function (): void {
+    file_put_contents($this->file, "A=1\n");
+
+    expect(fn () => $this->editor->apply($this->file, [new SetValue('A', '2'), new SetComment('A', '== x ==')]))->toThrow(VaultException::class)
+        ->and(file_get_contents($this->file))->toBe("A=1\n");
+});
+
+it('removes the comment lines above a key only when asked to', function (): void {
+    $content = "# keep me\nX=1\n\n# above A\n# more\nA=1\nB=2 # inline\n";
+
+    expect(($this->render)($content, [new RemoveKey('A')]))->toBe("# keep me\nX=1\n\n# above A\n# more\nB=2 # inline\n")
+        ->and(($this->render)($content, [new RemoveKey('A', withComments: true)]))->toBe("# keep me\nX=1\n\nB=2 # inline\n")
+        ->and(($this->render)($content, [new RemoveKey('B', withComments: true)]))->toBe("# keep me\nX=1\n\n# above A\n# more\nA=1\n")
+        ->and(($this->render)("# a\nA=1\n# b\nA=2\n", [new RemoveKey('A', true)]))->toBe('');
+});
