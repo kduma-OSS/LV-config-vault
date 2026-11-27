@@ -231,7 +231,7 @@ it('lints public chains per variant set, so a later variant cannot mask an earli
     (new Vault($this->dir))->ensureGitignore();
 
     expect((new Vault($this->dir))->check())->toBe([
-        'Vault: VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle (VITE_*/MIX_* are inlined at build time) [production/web]; do not reference secrets from public names.',
+        'Vault: VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle [production/web]',
     ]);
 });
 
@@ -245,6 +245,16 @@ it('reports a public chain of the base environment once, without a variant', fun
     (new Vault($this->dir))->ensureGitignore();
 
     expect((new Vault($this->dir))->check())->toBe([
-        'Vault: VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle (VITE_*/MIX_* are inlined at build time) [production]; do not reference secrets from public names.',
+        'Vault: VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle [production]',
     ]);
+});
+
+it('flags an unlisted public reference and accepts it when allowed, validating the list', function (): void {
+    file_put_contents($this->dir.'/production.env', "VITE_NAME=\"\${APP_NAME}\"\nAPP_NAME=x\nVITE_B=\"\${VITE_NAME}\"\n");
+    (new Vault($this->dir))->ensureGitignore();
+    $vault = new Vault($this->dir);
+
+    expect($vault->check())->toBe(['Vault: VITE_NAME -> APP_NAME is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=APP_NAME if it is meant to be public [production]'])
+        ->and($vault->check(null, ['APP_NAME']))->toBe([])
+        ->and(fn () => $vault->check(null, ['APP_KEY']))->toThrow(VaultException::class, '--allow-ref=APP_KEY: a key can never be public');
 });

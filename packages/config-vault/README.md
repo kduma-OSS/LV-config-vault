@@ -158,11 +158,13 @@ $exporter = new Exporter($vault, $keys, environment: $repository); // environmen
 $dotenv = $exporter->render('production', null, only: ['VITE_'], format: 'dotenv');
 $path = Exporter::resolveOutputPath('out.env', forbiddenDirectories: [$publicDir]); // must exist, must not be inside a forbidden directory
 
-// public mode (output for a JS bundle): never decrypts, throws VaultException when a selected entry is encrypted
-// or references an encrypted one through ${VAR}, even if the environment overrides it
-$json = $exporter->render('production', null, only: ['VITE_'], format: 'json', public: true);
-$exporter->publicViolations('production', null, ['VITE_']); // list<string>, e.g. 'VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle'
-$exporter->publicWarnings('production', null, ['VITE_']);   // list<string>, e.g. 'MIX_LABEL references CI_TOKEN from the environment; its value will be public'
+// public mode (output for a JS bundle): never decrypts. Strict: throws VaultException unless every selected entry
+// is plain and references (${VAR}, transitively) only names that are exported too or listed in $allowedReferences;
+// keys (APP_KEY, VAULT_DECRYPTION_KEY*) and encrypted entries never pass, listed or not. Decided on names only.
+$json = $exporter->render('production', null, only: ['VITE_'], format: 'json', public: true, allowedReferences: ['APP_NAME']);
+$exporter->publicViolations('production', null, ['VITE_'], ['APP_NAME']); // list<string>, e.g. 'VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle'
+$exporter->publicOverrides('production', null, ['VITE_']);                // list<string>: selected names whose value comes from the environment
+// $vault->check($env, allowedReferences: ['APP_NAME']) applies the same rule to every VITE_*/MIX_* entry; the lists must match
 $exporter->write($path, $dotenv);                                                    // atomic, mode 0600
 ```
 

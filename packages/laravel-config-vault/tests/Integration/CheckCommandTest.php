@@ -117,8 +117,16 @@ it('fails on a public name that references an encrypted entry, directly or throu
     $pair = vaultTestKeys('staging');
     file_put_contents(vaultTestDir().'/staging.env', "VITE_DSN=\"https://\${DB_URL}\"\nDB_URL=\"\${DB_PASSWORD}@x\"\nMIX_OK=\"\${PLAIN}\"\nPLAIN=1\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'x', $pair->publicKey())."\n");
 
-    $this->artisan('vault:check')->expectsOutputToContain('VITE_DSN -> DB_URL -> DB_PASSWORD (encrypted) would be public in the bundle')->assertFailed();
+    $this->artisan('vault:check', ['--allow-ref' => ['DB_URL', 'PLAIN']])->expectsOutputToContain('VITE_DSN -> DB_URL -> DB_PASSWORD (encrypted) would be public in the bundle')->assertFailed();
 
     file_put_contents(vaultTestDir().'/staging.env', "VITE_DSN=\"\${PLAIN}\"\nPLAIN=1\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'x', $pair->publicKey())."\n");
-    $this->artisan('vault:check')->assertSuccessful();
+    $this->artisan('vault:check', ['--allow-ref' => ['PLAIN']])->assertSuccessful();
+});
+
+it('fails on a public reference that is neither exported nor allowed, unless --allow-ref lists it', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_NAME=\"\${APP_NAME}\"\n");
+
+    $this->artisan('vault:check')->expectsOutputToContain('--allow-ref=APP_NAME')->assertFailed();
+    $this->artisan('vault:check', ['--allow-ref' => ['APP_NAME']])->assertSuccessful();
+    $this->artisan('vault:check', ['--allow-ref' => ['APP_KEY']])->expectsOutputToContain('a key can never be public')->assertFailed();
 });

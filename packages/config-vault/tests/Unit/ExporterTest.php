@@ -194,7 +194,7 @@ describe('public mode', function (): void {
     it('names the whole chain through plain entries and reports every offender', function (): void {
         ($this->write)("VITE_A=\"\${B}\"\nB=\"\${C}\"\nC=".($this->seal)('C', 'x')."\nMIX_Z=\"\${C}\"\n");
 
-        $violations = ($this->pub)()->publicViolations('production', null, ['VITE_', 'MIX_']);
+        $violations = ($this->pub)()->publicViolations('production', null, ['VITE_', 'MIX_'], ['B']);
 
         expect($violations)->toBe([
             'VITE_A -> B -> C (encrypted) would be public in the bundle',
@@ -202,28 +202,79 @@ describe('public mode', function (): void {
         ]);
     });
 
-    it('never decrypts and exports plain values, warning about environment-only references', function (): void {
+    it('never decrypts and exports plain values; an environment-only name must be allowed', function (): void {
         ($this->write)("MIX_LABEL=\"\${CI_TOKEN}\"\nVITE_X=1\nS=".($this->seal)('S', 'x')."\n");
         $exporter = ($this->pub)(['CI_TOKEN' => 'tok', 'UNRELATED' => 'u']);
 
-        expect(json_decode($exporter->render('production', null, ['MIX_', 'VITE_'], 'json', true), true))->toBe(['MIX_LABEL' => 'tok', 'VITE_X' => '1'])
-            ->and($exporter->publicWarnings('production', null, ['MIX_', 'VITE_']))->toBe(['MIX_LABEL references CI_TOKEN from the environment; its value will be public']);
+        expect(fn () => $exporter->render('production', null, ['MIX_', 'VITE_'], 'json', true))
+            ->toThrow(VaultException::class, 'MIX_LABEL -> CI_TOKEN is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=CI_TOKEN if it is meant to be public')
+            ->and(json_decode($exporter->render('production', null, ['MIX_', 'VITE_'], 'json', true, ['CI_TOKEN']), true))->toBe(['MIX_LABEL' => 'tok', 'VITE_X' => '1']);
     });
 
-    it('warns about a plain vault reference the environment overrides, also transitively, but not about one it leaves alone', function (): void {
-        ($this->write)("VITE_A=\"\${B}\"\nB=\"\${C}\"\nC=c\nVITE_D=\"\${E}\"\nE=e\n");
+    it('decides on names: an undefined unlisted name is a violation too', function (): void {
+        ($this->write)("VITE_A=\"\${NOPE}\"\n");
 
-        expect(($this->pub)(['C' => 'env-c'])->publicWarnings('production', null, ['VITE_']))
-            ->toBe(['VITE_A references C (via B) from the environment; its value will be public'])
-            ->and(($this->pub)()->publicWarnings('production', null, ['VITE_']))->toBe([]);
+        expect(($this->pub)()->publicViolations('production', null, ['VITE_']))->toBe(['VITE_A -> NOPE is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=NOPE if it is meant to be public'])
+            ->and(($this->pub)()->publicViolations('production', null, ['VITE_'], ['NOPE']))->toBe([]);
     });
 
-    it('ignores names the environment holds only because the vault was loaded, and does not warn about overridden selected names', function (): void {
+    it('allows a reference to another exported entry', function (): void {
+        ($this->write)("VITE_A=\"\${VITE_B}\"\nVITE_B=b\n");
+
+        expect(($this->pub)()->publicViolations('production', null, ['VITE_']))->toBe([]);
+    });
+
+    it('does not let a listed name cover what it references itself, nor an encrypted one', function (): void {
+        ($this->write)("VITE_A=\"\${APP_URL}\"\nAPP_URL=\"\${HOST}\"\nVITE_B=\"\${S}\"\nS=".($this->seal)('S', 'x')."\n");
+        $exporter = ($this->pub)(['S' => 'env-s']);
+
+        expect($exporter->publicViolations('production', null, ['VITE_'], ['APP_URL', 'S']))->toBe([
+            'VITE_A -> APP_URL -> HOST is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=HOST if it is meant to be public',
+            'VITE_B -> S (encrypted) would be public in the bundle',
+        ])
+            ->and($exporter->publicViolations('production', null, ['VITE_'], ['APP_URL', 'HOST', 'S']))->toBe(['VITE_B -> S (encrypted) would be public in the bundle']);
+    });
+
+    it('does not walk through a listed name the environment overrides', function (): void {
+        ($this->write)("VITE_A=\"\${APP_URL}\"\nAPP_URL=\"\${HOST}\"\n");
+
+        expect(($this->pub)(['APP_URL' => 'u'])->publicViolations('production', null, ['VITE_'], ['APP_URL']))->toBe([]);
+    });
+
+    it('never allows keys, as list entry or as reference', function (): void {
+        ($this->write)("VITE_A=\"\${APP_KEY}\"\nVITE_B=\"\${VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION}\"\n");
+
+        expect(($this->pub)()->publicViolations('production', null, ['VITE_']))->toContain(
+            'VITE_A -> APP_KEY is a key and can never be public',
+            'VITE_B -> VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION is a key and can never be public',
+        )
+            ->and(fn () => ($this->pub)()->publicViolations('production', null, ['VITE_'], ['VAULT_DECRYPTION_KEY_X']))->toThrow(VaultException::class, '--allow-ref=VAULT_DECRYPTION_KEY_X: a key can never be public')
+            ->and(fn () => ($this->pub)()->render('production', null, ['VITE_'], 'json', true, ['APP_KEY']))->toThrow(VaultException::class, '--allow-ref=APP_KEY: a key can never be public')
+            ->and(fn () => ($this->pub)()->publicViolations('production', null, ['VITE_'], ['APP_*']))->toThrow(VaultException::class, 'wildcards')
+            ->and(fn () => ($this->pub)()->publicViolations('production', null, ['VITE_'], ['app']))->toThrow(VaultException::class, 'not a valid variable name');
+    });
+
+    it('terminates on reference cycles', function (): void {
+        ($this->write)("VITE_A=\"\${B}\"\nB=\"\${C}\"\nC=\"\${B}\"\n");
+
+        expect(($this->pub)()->publicViolations('production', null, ['VITE_'], ['B', 'C']))->toBe([]);
+    });
+
+    it('lists selected names whose value comes from the environment and does not walk their vault value', function (): void {
+        ($this->write)("VITE_A=\"\${B}\"\nVITE_O=\"\${UNLISTED}\"\nB=vault-b\n");
+        $exporter = ($this->pub)(['VITE_O' => 'env-o', 'B' => 'env-b'], ['VITE_']);
+
+        expect($exporter->publicOverrides('production', null, ['VITE_']))->toBe(['VITE_O'])
+            ->and($exporter->publicViolations('production', null, ['VITE_'], ['B']))->toBe([])
+            ->and(json_decode($exporter->render('production', null, ['VITE_'], 'json', true, ['B']), true))->toBe(['VITE_A' => 'env-b', 'VITE_O' => 'env-o']);
+    });
+
+    it('ignores names the environment holds only because the vault was loaded', function (): void {
         ($this->write)("VITE_A=\"\${B}\"\nB=vault-b\nVITE_O=vault-o\n");
-        $exporter = ($this->pub)(['B' => 'loaded-b', 'VITE_O' => 'env-o'], ['VITE_'], ['B']);
+        $exporter = ($this->pub)(['B' => 'loaded-b', 'VITE_O' => 'env-o'], ['VITE_'], ['B', 'VITE_O']);
 
-        expect(json_decode($exporter->render('production', null, ['VITE_'], 'json', true), true))->toBe(['VITE_A' => 'vault-b', 'VITE_O' => 'env-o'])
-            ->and($exporter->publicWarnings('production', null, ['VITE_']))->toBe([]);
+        expect(json_decode($exporter->render('production', null, ['VITE_'], 'json', true, ['B']), true))->toEqual(['VITE_A' => 'vault-b', 'VITE_O' => 'vault-o'])
+            ->and($exporter->publicOverrides('production', null, ['VITE_']))->toBe([]);
     });
 
     it('leaves the default mode unchanged', function (): void {

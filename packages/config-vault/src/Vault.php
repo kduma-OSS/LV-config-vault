@@ -247,10 +247,18 @@ final readonly class Vault
      * Problems found without any private key: unreadable layers, encrypted values in default.env,
      * ciphertexts of another key than the current {env}.public.key, bad file names.
      *
+     * Public names are checked against {@see PublicReferences}: what they reference through ${VAR} has to be exported
+     * itself or listed in $allowedReferences (the same list the public export is given).
+     *
+     * @param  list<string>  $allowedReferences  exact names a public entry may reference without being public itself
      * @return list<string>
+     *
+     * @throws VaultException on an invalid allow list
      */
-    public function check(?string $env = null): array
+    public function check(?string $env = null, array $allowedReferences = []): array
     {
+        PublicReferences::assertAllowList($allowedReferences);
+
         if ($env !== null) {
             $this->assertLoadable($env, null);
         }
@@ -327,21 +335,23 @@ final readonly class Vault
             }
         }
 
-        return [...$problems, ...$this->publicChainProblems(array_values($sets))];
+        return [...$problems, ...$this->publicChainProblems(array_values($sets), $allowedReferences)];
     }
 
     /**
-     * Plain entries with a public name that reference an encrypted entry through ${VAR} (transitively through plain
-     * entries): the secret would be inlined into the JS bundle as soon as they are exported.
+     * Public references of every effective layer set, judged by {@see PublicReferences} like the public export does
+     * (selected = every entry with a public name, no environment view).
      *
-     * Every effective layer set is evaluated on its own, like {@see self::entries()} merges it: the environment alone,
-     * then each of its variants, so a later variant cannot mask a chain of an earlier one. A chain that already shows
-     * in the environment's own set is reported once, without a variant; variant sets add only what is new to them.
+     * Every set is evaluated on its own, like {@see self::entries()} merges it: the environment alone, then each of its
+     * variants, so a later variant cannot mask a chain of an earlier one. A problem that already shows in the
+     * environment's own set is reported once, without a variant; variant sets add only what is new to them.
+     * Encrypted public names are reported per layer file by check() itself.
      *
      * @param  list<array{0: string, 1: ?string}>  $sets  environment and variant of every existing layer set
+     * @param  list<string>  $allowedReferences
      * @return list<string>
      */
-    private function publicChainProblems(array $sets): array
+    private function publicChainProblems(array $sets, array $allowedReferences): array
     {
         $problems = [];
         $reported = [];
@@ -354,40 +364,12 @@ final readonly class Vault
             }
 
             $label = $env === null ? '' : sprintf(' [%s]', $variant === null ? $env : $env.'/'.$variant);
+            $public = array_values(array_filter(array_map(strval(...), array_keys($entries)), self::isPublicName(...)));
 
-            foreach ($entries as $name => $entry) {
-                $name = (string) $name;
-
-                if ($entry->encrypted || ! self::isPublicName($name)) {
-                    continue;
-                }
-
-                $seen = [$name => true];
-                $queue = [[$name]];
-
-                while ($queue !== []) {
-                    $chain = array_shift($queue);
-
-                    foreach (($entries[end($chain)] ?? null)?->references() ?? [] as $reference) {
-                        if (isset($seen[$reference]) || ! isset($entries[$reference])) {
-                            continue;
-                        }
-
-                        $seen[$reference] = true;
-
-                        if ($entries[$reference]->encrypted) {
-                            $path = implode(' -> ', $chain).' -> '.$reference;
-
-                            if (! isset($reported[$env.'|'.$path])) {
-                                $reported[$env.'|'.$path] = true;
-                                $problems[] = sprintf('Vault: %s (encrypted) would be public in the bundle (VITE_*/MIX_* are inlined at build time)%s; do not reference secrets from public names.', $path, $label);
-                            }
-
-                            break 2; // the first chain per entry is enough
-                        }
-
-                        $queue[] = [...$chain, $reference];
-                    }
+            foreach (PublicReferences::inspect($entries, $public, $allowedReferences, null, false)['violations'] as $violation) {
+                if (! isset($reported[$env.'|'.$violation])) {
+                    $reported[$env.'|'.$violation] = true;
+                    $problems[] = sprintf('Vault: %s%s', $violation, $label);
                 }
             }
         }
