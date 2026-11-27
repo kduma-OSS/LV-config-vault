@@ -47,6 +47,7 @@ Every package is versioned and released separately; releases are cut with the **
 | --- | --- |
 | `config-vault-v0.0.1` | `kduma/config-vault` 0.0.1 (Composer) |
 | `laravel-config-vault-v0.0.1` | `kduma/laravel-config-vault` 0.0.1 (Composer) |
+| `config-vault-cli-v0.0.1` | `kduma/config-vault-cli` 0.0.1 (Composer, contains only the PHAR; first release pending) |
 | `vite-plugin-config-vault-v0.0.1` | `@kduma/vite-plugin-config-vault` 0.0.1 (npm) |
 
 ### Cutting a release
@@ -55,7 +56,7 @@ Actions -> **Prepare release** -> Run workflow (on `main`), inputs:
 
 | Input | Meaning |
 | --- | --- |
-| `package` | `all` (default) or one of the three packages |
+| `package` | `all` (default) or one of the four packages |
 | `bump` | `patch`, `minor` or `major`, applied to the last tag of each released package |
 | `reason` | required; description used as the tag annotation and the GitHub Release notes |
 | `force` | release packages even without changes since their last tag (default: they are skipped) |
@@ -64,26 +65,37 @@ Actions -> **Prepare release** -> Run workflow (on `main`), inputs:
 What happens:
 
 1. The tests (`tests.yml`, reused as a called workflow) must pass.
-2. For each selected package (order: `config-vault`, `laravel-config-vault`, `vite-plugin-config-vault`) the last `<package>-vX.Y.Z` tag is found
+2. For each selected package (order: `config-vault`, `laravel-config-vault`, `config-vault-cli`, `vite-plugin-config-vault`; dependencies first) the last `<package>-vX.Y.Z` tag is found
    (none means base `0.0.0`) and the files changed under `packages/<package>/` since it are checked; `tests/` and `*.test.mjs` do not count.
    Unchanged packages are skipped unless `force`. The next version is the bump of the last one.
 3. Version files are updated: `version` in the npm `package.json` and `package-lock.json`, and the `versions` map and the `require-dev`
-   constraints of the path repositories in the root `composer.json` (then `composer.lock` is refreshed). Composer packages have no `version`
-   in their `composer.json`; the version comes from the tag.
-4. Whenever `laravel-config-vault` is released, its `kduma/config-vault` constraint gets as lower bound the core version it is built against: the new
-   `config-vault` version when released in the same run, otherwise the last `config-vault` tag. The form is `~0.0.2` for 0.0.x (Composer reads
-   `^0.0.2` as that patch only), `^0.1.0` for 0.x, `^1.0.0` for 1.x and up; the plan shows it as `(requires ...)`.
-   If a new `config-vault` version is outside the current constraint, `laravel-config-vault` is released too, with the same bump. Releasing
-   `laravel-config-vault` while `config-vault` has unreleased changes (and is not released in the same run) aborts, also in a dry run: use `package` = `all`.
+   constraints of the path repositories in the root `composer.json` (then `composer.lock` is refreshed). The `versions` maps of the path
+   repositories in `packages/*/composer.json` that list a released package (the CLI's, for `config-vault` and `laravel-config-vault`) are set
+   to its released version, always; the `composer.lock` next to each changed manifest is refreshed too. Composer packages have no `version`
+   in their `composer.json`; the version comes from the tag. `config-vault-cli` has no version file at all (tag only) and no entry in the root `composer.json`.
+4. Dependencies (`laravel-config-vault` -> `config-vault`; `config-vault-cli` -> `config-vault` and `laravel-config-vault`), for every
+   dependent/dependency pair:
+   - Whenever a dependent is released, its `kduma/<dependency>` constraint gets as lower bound the dependency version it is built against: the new
+     version when the dependency is released in the same run, otherwise its last tag. The form is `~0.0.2` for 0.0.x (Composer reads
+     `^0.0.2` as that patch only), `^0.1.0` for 0.x, `^1.0.0` for 1.x and up; the plan shows it as `(requires config-vault ~0.0.2)`.
+   - If a new version of a dependency is outside the dependent's current constraint, the dependent is released too, with the same bump,
+     even when it was not selected.
+   - Releasing a dependent while a dependency has unreleased changes (and is not released in the same run) aborts, after the plan is printed
+     and also in a dry run; all such dependencies are listed. Use `package` = `all`, so they are released together.
+   - `config-vault-cli` ships a PHAR with the code of both packages, so it is released whenever either of them is, whatever the constraints say
+     (`release (... (bundles config-vault v0.0.3))` in the plan). The same refusal applies: the PHAR embeds the current code, so it cannot be
+     released while either package has unreleased changes outside the run. Releasing only `config-vault-cli` (its own changes, the others unchanged) creates just the tag.
 5. One commit `Release <package> vX.Y.Z, ...` by `github-actions[bot]` goes to `main` (only when a version file changed),
    then annotated tags (message: the reason and `git log --oneline` of the package since its previous tag), all in one atomic push.
 6. For every tag, in the order above, `gh workflow run release.yml --ref <tag>` is started. Tags pushed with `GITHUB_TOKEN` do not trigger
    workflows, hence the explicit dispatch.
 7. `release.yml` publishes the package with [`kduma-OSS/serverless-registry-action/publish@v1`](https://opensource.duma.sh/systems/serverless-registry/github-actions)
    (version from the tag, `path`/`workspace`, `tag-prefix`) and creates the GitHub Release with the tag annotation as the notes.
+   The `config-vault-cli` job instead builds the PHAR (`bin/build-cli-package`), smoke-tests it and publishes the staged `build/composer-package`
+   with an explicit `version` from the tag (no `tag-prefix`: the directory is not the tag's package directory).
    A hand-pushed tag `git push origin <package>-vX.Y.Z` triggers the same workflow. Re-running is safe (`skip-existing`; the Release is created once).
 
-**First release:** done, all three packages are at `0.0.1` (the base for the next bump; `bump=patch` gives `0.0.2`, `minor` gives `0.1.0`).
+**First release:** done for the three published packages (now at `0.0.2`, the base for the next bump). `config-vault-cli` has no tag yet: with `bump=patch` its first release is `0.0.1`, `minor` gives `0.1.0`.
 
 Registry versions are immutable, so a published version cannot be redone: release the next one. `main` must accept pushes from `github-actions[bot]`
 (no required PR for it), otherwise the push of the release commit fails and nothing is tagged. Two release runs never overlap (`concurrency`). The run also refuses when `main` moved while the tests ran (`local branch differs from origin/main`): just re-run the workflow.
