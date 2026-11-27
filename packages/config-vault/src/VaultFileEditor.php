@@ -6,6 +6,16 @@ namespace KDuma\ConfigVault;
 
 use Dotenv\Exception\InvalidFileException;
 use Dotenv\Parser\Parser;
+use KDuma\ConfigVault\Layer\AddSection;
+use KDuma\ConfigVault\Layer\LayerDocument;
+use KDuma\ConfigVault\Layer\LayerEdit;
+use KDuma\ConfigVault\Layer\LineKind;
+use KDuma\ConfigVault\Layer\Position;
+use KDuma\ConfigVault\Layer\PositionKind;
+use KDuma\ConfigVault\Layer\RemoveKey;
+use KDuma\ConfigVault\Layer\RemoveSection;
+use KDuma\ConfigVault\Layer\SetValue;
+use KDuma\ConfigVault\Layer\ValueMode;
 
 /**
  * Line-preserving editor of a single dotenv file. Every change is verified with the dotenv parser
@@ -87,7 +97,391 @@ final class VaultFileEditor
     }
 
     /**
-     * @param  list<string>  $lines
+     * Same as format(), but "$" is not escaped: "${VAR}" interpolates when the vault is loaded (an expression).
+     * Refused: line breaks, a "vault:" prefix and anything that does not parse back to the same characters.
+     */
+    public function formatExpression(#[\SensitiveParameter] string $value): string
+    {
+        if (str_contains($value, "\n") || str_contains($value, "\r")) {
+            throw new VaultException('Vault: an expression must not contain line breaks.');
+        }
+
+        if (Vault::isEncrypted($value)) {
+            throw new VaultException('Vault: an expression must not start with "vault:" (that prefix marks encrypted values).');
+        }
+
+        $formatted = '"'.strtr($value, [
+            '\\' => '\\\\',
+            '"' => '\\"',
+            "\t" => '\\t',
+            "\v" => '\\v',
+            "\f" => '\\f',
+        ]).'"';
+
+        try {
+            $entries = (new Parser)->parse('KEY='.$formatted);
+        } catch (InvalidFileException) {
+            throw new VaultException('Vault: the expression does not survive a dotenv round trip.');
+        }
+
+        if (count($entries) !== 1 || $entries[0]->getValue()->map(static fn ($v): string => $v->getChars())->getOrElse('') !== $value) {
+            throw new VaultException('Vault: the expression does not survive a dotenv round trip.');
+        }
+
+        return $formatted;
+    }
+
+    /**
+     * The file content after the edits (applied in order), nothing is written. Refused for files that are not editable
+     * structurally (see LayerDocument::editable()).
+     *
+     * @param  list<LayerEdit>  $edits
+     */
+    public function renderEdits(string $path, #[\SensitiveParameter] array $edits): string
+    {
+        $document = LayerDocument::read($path);
+        $file = basename($path);
+
+        if (! $document->editable()) {
+            throw VaultException::invalidFile($file, (string) $document->reason());
+        }
+
+        $ending = $document->lineEnding();
+        $expected = $this->signatures($path, $document->content());
+        $lines = array_map(static fn ($line): string => $line->text, $document->lines());
+
+        foreach ($edits as $edit) {
+            $current = LayerDocument::parse($file, implode('', $lines));
+
+            match (true) {
+                $edit instanceof SetValue => $this->applySet($current, $lines, $expected, $edit, $ending),
+                $edit instanceof RemoveKey => $this->applyRemoveKey($current, $lines, $expected, $edit),
+                $edit instanceof AddSection => $this->applyAddSection($current, $lines, $edit, $ending),
+                $edit instanceof RemoveSection => $this->applyRemoveSection($current, $lines, $edit),
+                default => throw new VaultException(sprintf('Vault: unsupported edit %s.', $edit::class)),
+            };
+        }
+
+        $content = implode('', $lines);
+        $this->assertEntries($path, $content, $expected);
+
+        return $content;
+    }
+
+    /** @param  list<LayerEdit>  $edits */
+    public function apply(string $path, #[\SensitiveParameter] array $edits): void
+    {
+        AtomicFile::write($path, $this->renderEdits($path, $edits));
+    }
+
+    /**
+     * @param  array<int, string>  $lines
+     * @param  array<string, array{0: string, 1: list<int>}>  $expected
+     *
+     * @param-out array<int, string>  $lines
+     */
+    private function applySet(LayerDocument $doc, array &$lines, array &$expected, SetValue $edit, string $ending): void
+    {
+        $key = $edit->key;
+        $file = $doc->file();
+        $this->assertKey($key);
+
+        if ($edit->mode === ValueMode::Ciphertext && KeyPair::ciphertextKeyId($edit->value) === null) {
+            throw VaultException::invalidFile($file, sprintf('the value of %s is not a valid vault:v1 ciphertext', $key));
+        }
+
+        if ($edit->mode === ValueMode::Literal && Vault::isEncrypted($edit->value)) {
+            throw VaultException::invalidFile($file, sprintf('the value of %s must not start with "vault:" unless it is a ciphertext', $key));
+        }
+
+        $formatted = match ($edit->mode) {
+            ValueMode::Literal => $this->format($edit->value),
+            ValueMode::Expression => $this->formatExpression($edit->value),
+            ValueMode::Ciphertext => $edit->value,
+        };
+        $newLine = $key.'='.$formatted;
+        $existing = $this->keyLines($doc, $key);
+
+        if ($existing !== []) {
+            $first = array_shift($existing);
+            $lines[$first] = $this->replacedLine($lines[$first], $key, $formatted);
+
+            foreach ($existing as $index) { // later duplicates are dropped, the last one would win otherwise
+                unset($lines[$index]);
+            }
+            $lines = array_values($lines);
+        } else {
+            [$index, $section] = $this->insertionPoint($doc, $edit->position ?? Position::end());
+            $this->insertLines($lines, $index, [$newLine.$ending], $ending);
+
+            if ($edit->position?->kind === PositionKind::Start && $this->startsWithSection($doc, $index)) {
+                $this->insertLines($lines, $index + 1, [$ending], $ending); // keep the section header visually apart
+            }
+
+            $after = LayerDocument::parse($file, implode('', $lines));
+            $landed = $after->lines()[$index] ?? null;
+
+            if ($landed === null || $landed->kind !== LineKind::Entry || $landed->name !== $key || $landed->section !== $section) {
+                throw VaultException::invalidFile($file, sprintf('%s did not land in the requested place', $key));
+            }
+        }
+
+        $expected[$key] = match ($edit->mode) {
+            ValueMode::Expression => $this->signatures($file, $key.'='.$formatted)[$key],
+            default => [$edit->value, []],
+        };
+    }
+
+    /**
+     * @param  array<int, string>  $lines
+     * @param  array<string, array{0: string, 1: list<int>}>  $expected
+     *
+     * @param-out array<int, string>  $lines
+     */
+    private function applyRemoveKey(LayerDocument $doc, array &$lines, array &$expected, RemoveKey $edit): void
+    {
+        $this->assertKey($edit->key);
+        $indexes = $this->keyLines($doc, $edit->key);
+
+        if ($indexes === []) {
+            throw VaultException::invalidFile($doc->file(), sprintf('%s is not defined', $edit->key));
+        }
+
+        foreach ($indexes as $index) {
+            unset($lines[$index]);
+        }
+        $lines = array_values($lines);
+        unset($expected[$edit->key]);
+    }
+
+    /**
+     * @param  array<int, string>  $lines
+     *
+     * @param-out array<int, string>  $lines
+     */
+    private function applyAddSection(LayerDocument $doc, array &$lines, AddSection $edit, string $ending): void
+    {
+        $name = trim($edit->name);
+        $file = $doc->file();
+
+        if ($name === '' || preg_match('/[\r\n]/', $name) === 1 || str_contains($name, '==')) {
+            throw VaultException::invalidName('section', $name);
+        }
+
+        if (in_array($name, $doc->sections(), true)) {
+            throw VaultException::invalidFile($file, sprintf('section "%s" already exists', $name));
+        }
+
+        $header = '# == '.$name.' =='.$ending;
+
+        if ($edit->before === null) {
+            $last = array_last($doc->lines());
+            $new = $last !== null && $last->kind !== LineKind::Blank ? [$ending, $header] : [$header];
+            $this->insertLines($lines, count($lines), $new, $ending);
+        } else {
+            $index = $this->withComments($doc, $this->sectionLine($doc, $edit->before));
+            $this->insertLines($lines, $index, [$header, $ending], $ending);
+        }
+
+        if (! in_array($name, LayerDocument::parse($file, implode('', $lines))->sections(), true)) {
+            throw VaultException::invalidName('section', $name);
+        }
+    }
+
+    /**
+     * @param  array<int, string>  $lines
+     *
+     * @param-out array<int, string>  $lines
+     */
+    private function applyRemoveSection(LayerDocument $doc, array &$lines, RemoveSection $edit): void
+    {
+        $index = $this->sectionLine($doc, $edit->name);
+
+        if (array_any($doc->entries(), static fn ($entry): bool => $entry->section === $edit->name)) {
+            throw VaultException::invalidFile($doc->file(), sprintf('section "%s" still has entries', $edit->name));
+        }
+
+        unset($lines[$index]);
+
+        if ($index > 0 && $doc->lines()[$index - 1]->kind === LineKind::Blank) {
+            unset($lines[$index - 1]);
+        }
+        $lines = array_values($lines);
+    }
+
+    /** Moves an index up over the comment lines directly above it (they belong to the line at the index). */
+    private function withComments(LayerDocument $doc, int $index): int
+    {
+        while ($index > 0 && $doc->lines()[$index - 1]->kind === LineKind::Comment) {
+            $index--;
+        }
+
+        return $index;
+    }
+
+    /** Whether the first non-comment line at or after the index is a section header. */
+    private function startsWithSection(LayerDocument $doc, int $index): bool
+    {
+        $lines = $doc->lines();
+
+        while (isset($lines[$index]) && $lines[$index]->kind === LineKind::Comment) {
+            $index++;
+        }
+
+        return isset($lines[$index]) && $lines[$index]->kind === LineKind::Section;
+    }
+
+    /**
+     * The line with a new value: indentation, the export prefix and a trailing inline comment of the original are kept.
+     */
+    private function replacedLine(#[\SensitiveParameter] string $line, string $key, #[\SensitiveParameter] string $formatted): string
+    {
+        $ending = $this->ending($line);
+        $body = substr($line, 0, strlen($line) - strlen($ending));
+        $prefix = preg_match('/^\s*(export\s+)?/', $body, $m) === 1 ? $m[0] : '';
+        $suffix = '';
+
+        $whole = $this->lineSignature($body);
+
+        if ($whole !== null) {
+            $offset = 0;
+
+            // every "#" is a candidate (also one glued to a closing quote, A="x"#c); the parse check rejects one inside the value
+            while (preg_match('/#/', $body, $m, PREG_OFFSET_CAPTURE, $offset) === 1) {
+                $at = $m[0][1];
+                $offset = $at + 1;
+
+                if ($this->lineSignature(substr($body, 0, $at)) === $whole) {
+                    // include all whitespace before the "#"
+                    $start = $at;
+
+                    while ($start > 0 && ctype_space($body[$start - 1]) && $start > strlen($prefix)) {
+                        $start--;
+                    }
+                    $suffix = substr($body, $start);
+
+                    break;
+                }
+            }
+        }
+
+        return $prefix.$key.'='.$formatted.$suffix.$ending;
+    }
+
+    /** @return ?array{0: string, 1: string, 2: list<int>} name, characters, interpolation positions of a single entry */
+    private function lineSignature(#[\SensitiveParameter] string $text): ?array
+    {
+        try {
+            $entries = (new Parser)->parse($text);
+        } catch (InvalidFileException) {
+            return null;
+        }
+
+        if (count($entries) !== 1) {
+            return null;
+        }
+
+        return [
+            $entries[0]->getName(),
+            $entries[0]->getValue()->map(static fn ($v): string => $v->getChars())->getOrElse(''),
+            $entries[0]->getValue()->map(static fn ($v): array => array_values($v->getVars()))->getOrElse([]),
+        ];
+    }
+
+    /** @return list<int> indexes of the entry lines of the key */
+    private function keyLines(LayerDocument $doc, string $key): array
+    {
+        $indexes = [];
+
+        foreach ($doc->lines() as $index => $line) {
+            if ($line->kind === LineKind::Entry && $line->name === $key) {
+                $indexes[] = $index;
+            }
+        }
+
+        return $indexes;
+    }
+
+    private function sectionLine(LayerDocument $doc, string $name): int
+    {
+        foreach ($doc->lines() as $index => $line) {
+            if ($line->kind === LineKind::Section && $line->name === $name) {
+                return $index;
+            }
+        }
+
+        throw VaultException::invalidFile($doc->file(), sprintf('section "%s" does not exist', $name));
+    }
+
+    /**
+     * @return array{0: int, 1: ?string} line index to insert at, section the new line must be in
+     */
+    private function insertionPoint(LayerDocument $doc, Position $position): array
+    {
+        $lines = $doc->lines();
+        $end = count($lines);
+
+        switch ($position->kind) {
+            case PositionKind::End:
+                return [$end, $end === 0 ? null : $lines[$end - 1]->section];
+            case PositionKind::Start:
+                foreach ($lines as $index => $line) {
+                    if ($line->kind === LineKind::Section) {
+                        return [$this->withComments($doc, $index), null];
+                    }
+
+                    if ($line->kind === LineKind::Entry) {
+                        while ($index > 0 && $lines[$index - 1]->kind === LineKind::Comment) { // keep the comments with their entry
+                            $index--;
+                        }
+
+                        return [$index, null];
+                    }
+                }
+
+                return [$end, null];
+            case PositionKind::InSection:
+                $name = (string) $position->target;
+                $index = $this->sectionLine($doc, $name);
+
+                foreach ($lines as $i => $line) {
+                    if ($line->kind === LineKind::Entry && $line->section === $name) {
+                        $index = $i;
+                    }
+                }
+
+                return [$index + 1, $name];
+            case PositionKind::After:
+                $key = (string) $position->target;
+                $this->assertKey($key);
+                $indexes = $this->keyLines($doc, $key);
+
+                if ($indexes === []) {
+                    throw VaultException::invalidFile($doc->file(), sprintf('%s is not defined', $key));
+                }
+                $last = $indexes[array_key_last($indexes)];
+
+                return [$last + 1, $lines[$last]->section];
+        }
+    }
+
+    /**
+     * @param  array<int, string>  $lines
+     * @param  list<string>  $new
+     *
+     * @param-out array<int, string>  $lines
+     */
+    private function insertLines(array &$lines, int $index, array $new, string $ending): void
+    {
+        if ($index > 0 && $index === count($lines) && ! str_ends_with($lines[$index - 1], "\n") && ! str_ends_with($lines[$index - 1], "\r")) {
+            $lines[$index - 1] .= $ending;
+        }
+
+        array_splice($lines, $index, 0, $new);
+    }
+
+    /**
+     * @param  array<int, string>  $lines
      * @return list<string>
      */
     private function withValue(array $lines, string $key, #[\SensitiveParameter] string $value): array
@@ -164,7 +558,7 @@ final class VaultFileEditor
         try {
             $entries = (new Parser)->parse($content);
         } catch (InvalidFileException $e) {
-            throw VaultException::invalidFile(basename($path), $e->getMessage());
+            throw VaultException::dotenvSyntax(basename($path), $e);
         }
 
         $signatures = [];

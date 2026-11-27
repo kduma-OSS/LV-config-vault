@@ -21,8 +21,6 @@ use Symfony\Component\Process\Process;
  */
 final class KeyResolver
 {
-    private const int COMMAND_TIMEOUT = 120;
-
     /** @var \Closure(string): (string|null) */
     private readonly \Closure $envReader;
 
@@ -35,6 +33,7 @@ final class KeyResolver
     public function __construct(
         private readonly string $vaultDirectory,
         ?callable $envReader = null,
+        private readonly int $commandTimeout = 120,
     ) {
         $this->envReader = $envReader !== null
             ? \Closure::fromCallable($envReader)
@@ -68,6 +67,19 @@ final class KeyResolver
         }
 
         return $this->resolved[$env] = $this->find($env);
+    }
+
+    /** Drops the memoized key pairs of $env (null = all), so the next resolve() looks the key up again (key commands run again). */
+    public function forget(?string $env = null): void
+    {
+        if ($env === null) {
+            $this->resolved = [];
+            $this->ignoredGeneric = [];
+
+            return;
+        }
+
+        unset($this->resolved[$env], $this->ignoredGeneric[$env]);
     }
 
     /** True when VAULT_DECRYPTION_KEY is set but belongs to another key pair than the env's public key. */
@@ -153,7 +165,7 @@ final class KeyResolver
     private function runCommand(string $env, string $command, string $source): string
     {
         $process = Process::fromShellCommandline($command, dirname($this->vaultDirectory));
-        $process->setTimeout(self::COMMAND_TIMEOUT);
+        $process->setTimeout($this->commandTimeout);
 
         try {
             // stderr goes straight through so prompts (PIN, touch requests) stay visible
@@ -163,7 +175,7 @@ final class KeyResolver
                 }
             });
         } catch (ProcessTimedOutException) {
-            throw VaultException::keyCommandFailed($env, $source, null, 'timed out after '.self::COMMAND_TIMEOUT.'s');
+            throw VaultException::keyCommandFailed($env, $source, null, 'timed out after '.$this->commandTimeout.'s');
         }
 
         if (! $process->isSuccessful()) {

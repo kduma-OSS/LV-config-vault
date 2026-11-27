@@ -27,7 +27,7 @@ abstract class VaultCommand extends Command
         } catch (VaultException $e) {
             // one error block per line: Laravel's error component would join a multi-line message into one run-on line
             foreach (explode("\n", $e->getMessage()) as $line) {
-                $this->components->error($line);
+                $this->components->error(OutputSafe::message($line));
             }
 
             return self::FAILURE;

@@ -6,17 +6,20 @@
 #   bin/release --package all --bump minor --reason "First release" [--force] [--dry-run] [--yes]
 set -euo pipefail
 
-PACKAGES=(config-vault laravel-config-vault vite-plugin-config-vault)
-NPM_PACKAGE=vite-plugin-config-vault
-CORE=config-vault
-DEPENDENT=laravel-config-vault
+# Dependencies come before their dependents (asserted below). TYPE: composer (version from the tag, root composer.json
+# versions map), npm (package.json version), bundle (a Composer package shipping a build that embeds its DEPS: it is
+# released whenever one of them is, even if its constraints still hold).
+PACKAGES=(config-vault laravel-config-vault config-vault-cli vite-plugin-config-vault)
+declare -A TYPE=([config-vault]=composer [laravel-config-vault]=composer [config-vault-cli]=bundle [vite-plugin-config-vault]=npm)
+declare -A DEPS=([laravel-config-vault]="config-vault" [config-vault-cli]="config-vault laravel-config-vault")
 BRANCH=${RELEASE_BRANCH:-main}
 
 package=all bump='' reason='' force=0 dry_run=0 yes=0
 
 usage() {
     sed -n '3,6p' "$0" | sed 's/^# \{0,1\}//'
-    echo "  --package all|${PACKAGES[0]}|${PACKAGES[1]}|${PACKAGES[2]}   (default: all)"
+    local IFS='|'
+    echo "  --package all|${PACKAGES[*]}   (default: all)"
     echo "  --bump patch|minor|major   --reason TEXT   --force   --dry-run   --yes (required for a real run outside CI)"
 }
 die() { echo "release: $*" >&2; exit 1; }
@@ -47,10 +50,22 @@ cd "$(git rev-parse --show-toplevel)"
 current_branch=$(git symbolic-ref --short -q HEAD || true)
 ((dry_run)) || [[ $current_branch == "$BRANCH" ]] || die "must run on branch $BRANCH (on '${current_branch:-detached HEAD}')"
 git config --get-regexp '^remote\.origin\.url$' >/dev/null || die "remote origin is not configured"
+if ((!dry_run)); then # the release commit uses `git add -u` and pushes HEAD: nothing else may ride along
+    [[ -z $(git status --porcelain --untracked-files=no) ]] || die "working tree has uncommitted changes"
+    git fetch -q origin "$BRANCH" || die "cannot fetch origin/$BRANCH"
+    [[ $(git rev-parse HEAD) == "$(git rev-parse FETCH_HEAD)" ]] || die "local branch differs from origin/$BRANCH"
+fi
 
 # ---------------------------------------------------------------- helpers
 
-is_npm() { [[ $1 == "$NPM_PACKAGE" ]]; }
+for i in "${!PACKAGES[@]}"; do # dependencies must precede their dependents
+    [[ -n ${TYPE[${PACKAGES[$i]}]:-} ]] || die "no TYPE for ${PACKAGES[$i]}"
+    for d in ${DEPS[${PACKAGES[$i]}]:-}; do
+        for ((j = i; j < ${#PACKAGES[@]}; j++)); do
+            [[ ${PACKAGES[$j]} != "$d" ]] || die "PACKAGES order: $d must come before ${PACKAGES[$i]}"
+        done
+    done
+done
 
 last_version() { # highest X.Y.Z of tags <pkg>-vX.Y.Z, empty when none
     git tag -l "$1-v*" | sed -n "s/^$1-v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p" | sort -V | tail -n1
@@ -112,7 +127,8 @@ caret() { # version -> ^MAJOR (>=1) or ^0.MINOR
 jq_edit() { # file jq-args...: rewrite JSON in composer.json style (4 spaces)
     local file=$1 tmp; shift
     tmp=$(mktemp)
-    jq --indent 4 "$@" "$file" >"$tmp" && cat "$tmp" >"$file"
+    jq --indent 4 "$@" "$file" >"$tmp" || { rm -f "$tmp"; die "jq failed on $file; earlier version files may already be edited: restore them with git checkout -- ."; }
+    cat "$tmp" >"$file"
     rm -f "$tmp"
 }
 
@@ -121,7 +137,7 @@ jq_edit() { # file jq-args...: rewrite JSON in composer.json style (4 spaces)
 selected=()
 if [[ $package == all ]]; then selected=("${PACKAGES[@]}"); else selected=("$package"); fi
 
-declare -A prev next last_tag changed action
+declare -A prev next last_tag changed action floor # floor is keyed "<package>:<dependency>"
 needs_release() { [[ -n ${next[$1]:-} ]]; }
 
 for pkg in "${PACKAGES[@]}"; do
@@ -144,29 +160,50 @@ for pkg in "${PACKAGES[@]}"; do
         action[$pkg]="release"
         [[ ${changed[$pkg]} == no ]] && action[$pkg]="release (forced)"
     fi
+
+    # Dependencies come first, so their fate is known. A released dependency that the dependent's constraint does not
+    # allow releases the dependent too (same bump); a bundle is released with every dependency whatever the constraint says.
+    for d in ${DEPS[$pkg]:-}; do
+        needs_release "$d" || continue
+        file=packages/$pkg/composer.json
+        [[ -f $file ]] || die "$file not found"
+        c=$(jq -r --arg n "kduma/$d" '.require[$n] // empty' "$file")
+        [[ -n $c ]] || die "$file does not require kduma/$d"
+        if ! needs_release "$pkg" && { [[ ${TYPE[$pkg]} == bundle ]] || ! constraint_ok "$c" "${next[$d]}"; }; then
+            v=${prev[$pkg]}; [[ $v == none ]] && v=0.0.0
+            next[$pkg]=$(bump_version "$v" "$bump")
+            action[$pkg]="release"
+        fi
+    done
+
+    # Whenever a package is released its floor on each dependency is the version it is built against: the new one when
+    # the dependency is released in the same run, otherwise its last tag (the check below ensures it has no unreleased changes).
+    if needs_release "$pkg"; then
+        for d in ${DEPS[$pkg]:-}; do
+            dv=${next[$d]:-${prev[$d]}}
+            [[ $dv != none ]] || continue # unreleased dependency: refused below
+            floor[$pkg:$d]=$(lower_bound "$dv")
+            action[$pkg]+=" (requires $d ${floor[$pkg:$d]})"
+        done
+        if [[ ${TYPE[$pkg]} == bundle ]]; then
+            for d in ${DEPS[$pkg]:-}; do
+                ! needs_release "$d" || action[$pkg]+=" (bundles $d v${next[$d]})"
+            done
+        fi
+    fi
 done
 
-# The dependent is built against the new core: its lower bound becomes the new core version. It is released too when
-# the old constraint does not allow that version.
-new_constraint=''
-if needs_release "$CORE"; then
-    current_constraint=$(jq -r --arg n "kduma/$CORE" '.require[$n] // empty' "packages/$DEPENDENT/composer.json")
-    [[ -n $current_constraint ]] || die "packages/$DEPENDENT/composer.json does not require kduma/$CORE"
-    if ! needs_release "$DEPENDENT" && ! constraint_ok "$current_constraint" "${next[$CORE]}"; then
-        v=${prev[$DEPENDENT]}; [[ $v == none ]] && v=0.0.0
-        next[$DEPENDENT]=$(bump_version "$v" "$bump")
-        action[$DEPENDENT]="release"
-    fi
-elif needs_release "$DEPENDENT" && [[ ${changed[$CORE]} != no ]]; then
-    die "$DEPENDENT depends on unreleased changes of $CORE; release $CORE too (--package all)"
-fi
-# Whenever the dependent is released its floor is the core version it is built against: the new one when the core is
-# released in the same run, otherwise the last tagged one (the guard above ensures it has no unreleased changes).
-if needs_release "$DEPENDENT"; then
-    core_version=${next[$CORE]:-${prev[$CORE]}}
-    new_constraint=$(lower_bound "$core_version")
-    action[$DEPENDENT]+=" (requires $new_constraint)"
-fi
+# A package released against a dependency's last tag (or, for a bundle, embedding its HEAD) must not leave that
+# dependency's unreleased changes behind. Refused after the plan is printed, so a dry run shows what was planned and why.
+blocked=''
+for pkg in "${PACKAGES[@]}"; do
+    needs_release "$pkg" || continue
+    blockers=''
+    for d in ${DEPS[$pkg]:-}; do
+        if [[ ${changed[$d]} != no ]] && ! needs_release "$d"; then blockers+="${blockers:+, }$d"; fi
+    done
+    [[ -z $blockers ]] || blocked+="${blocked:+; }$pkg depends on $blockers"
+done
 
 summary=$'| Package | Previous | Next | Changed | Action |\n| --- | --- | --- | --- | --- |'
 for pkg in "${PACKAGES[@]}"; do
@@ -176,9 +213,14 @@ mode=''; ((dry_run)) && mode=' (dry run, nothing changed)'
 report=$'### Release plan'"$mode"$'\n\n'"Bump: $bump, reason: $reason"$'\n\n'"$summary"$'\n'
 echo "$report"
 [[ -z ${GITHUB_STEP_SUMMARY:-} ]] || echo "$report" >>"$GITHUB_STEP_SUMMARY"
+[[ -z $blocked ]] || die "dependencies with unreleased changes that are not part of this release ($blocked): use --package all (or release the dependencies together with it)"
 
 order=()
-for pkg in "${PACKAGES[@]}"; do needs_release "$pkg" && order+=("$pkg"); done
+for pkg in "${PACKAGES[@]}"; do
+    needs_release "$pkg" || continue
+    [[ ${TYPE[$pkg]} == npm || -f packages/$pkg/composer.json ]] || die "packages/$pkg/composer.json not found"
+    order+=("$pkg")
+done
 if ((${#order[@]} == 0)); then echo "Nothing to release."; exit 0; fi
 ((!dry_run)) || exit 0
 
@@ -203,27 +245,48 @@ done
 root=composer.json
 for pkg in "${order[@]}"; do
     v=${next[$pkg]}
-    if is_npm "$pkg"; then
-        # not `npm version`: it reformats package.json and runs an install
-        sed -i -E '0,/^  "version": ".*"/s//  "version": "'"$v"'"/' "packages/$pkg/package.json"
-        if [[ -f package-lock.json ]]; then
-            jq_edit package-lock.json --indent 2 --arg p "packages/$pkg" --arg v "$v" \
-                'if .packages[$p] then .packages[$p].version = $v else . end'
-        fi
-    else
-        jq_edit "$root" --arg n "kduma/$pkg" --arg v "$v" \
-            '(.repositories[]? | select(.options.versions? != null) | .options.versions[$n]) = $v'
-        c=$(jq -r --arg n "kduma/$pkg" '."require-dev"[$n] // empty' "$root")
-        if [[ -n $c ]] && ! constraint_ok "$c" "$v"; then
-            jq_edit "$root" --arg n "kduma/$pkg" --arg c "$(caret "$v")" '."require-dev"[$n] = $c'
-        fi
+    case ${TYPE[$pkg]} in
+        npm)
+            # not `npm version`: it reformats package.json and runs an install
+            sed -i -E '0,/^  "version": ".*"/s//  "version": "'"$v"'"/' "packages/$pkg/package.json"
+            if [[ -f package-lock.json ]]; then
+                jq_edit package-lock.json --indent 2 --arg p "packages/$pkg" --arg v "$v" \
+                    'if .packages[$p] then .packages[$p].version = $v else . end'
+            fi
+            ;;
+        composer)
+            jq_edit "$root" --arg n "kduma/$pkg" --arg v "$v" \
+                '(.repositories[]? | select(.options.versions? != null) | .options.versions[$n]) = $v'
+            c=$(jq -r --arg n "kduma/$pkg" '."require-dev"[$n] // empty' "$root")
+            if [[ -n $c ]] && ! constraint_ok "$c" "$v"; then
+                jq_edit "$root" --arg n "kduma/$pkg" --arg c "$(caret "$v")" '."require-dev"[$n] = $c'
+            fi
+            ;;
+        bundle) ;; # the version comes from the tag only
+    esac
+    if [[ ${TYPE[$pkg]} != npm ]]; then
+        # path repository version maps of other packages (e.g. the bundle's build) must match the released version
+        for file in packages/*/composer.json; do
+            if jq -e --arg n "kduma/$pkg" '[.repositories[]? | select(.options.versions? != null) | .options.versions | has($n)] | any' "$file" >/dev/null; then
+                jq_edit "$file" --arg n "kduma/$pkg" --arg v "$v" \
+                    '(.repositories[]? | select(.options.versions? != null) | .options.versions | select(has($n)))[$n] = $v'
+            fi
+        done
     fi
 done
-if [[ -n $new_constraint ]]; then
-    jq_edit "packages/$DEPENDENT/composer.json" --arg n "kduma/$CORE" --arg c "$new_constraint" '.require[$n] = $c'
-fi
-if [[ -f composer.lock && -z ${RELEASE_SKIP_LOCK:-} ]] && ! git diff --quiet -- "$root" && command -v composer >/dev/null; then
-    composer update 'kduma/*' --no-install --no-scripts --no-interaction --ignore-platform-reqs
+for key in "${!floor[@]}"; do
+    jq_edit "packages/${key%%:*}/composer.json" --arg n "kduma/${key#*:}" --arg c "${floor[$key]}" '.require[$n] = $c'
+done
+if command -v composer >/dev/null && [[ -z ${RELEASE_SKIP_LOCK:-} ]]; then
+    if [[ -f composer.lock ]] && ! git diff --quiet -- "$root"; then
+        composer update 'kduma/*' --no-install --no-scripts --no-interaction --ignore-platform-reqs
+    fi
+    for lock in packages/*/composer.lock; do
+        [[ -f $lock ]] || continue
+        dir=${lock%/composer.lock}
+        git diff --quiet -- "$dir/composer.json" ||
+            composer update 'kduma/*' --no-install --no-scripts --no-interaction --ignore-platform-reqs -d "$dir"
+    done
 fi
 
 # ---------------------------------------------------------------- commit, tag, push

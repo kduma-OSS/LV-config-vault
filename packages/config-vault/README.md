@@ -45,6 +45,10 @@ Layers are merged, lowest priority first: `default.env` < `{env}.env` < `{env}.{
   a `.decrypt.key.age` file may be committed, it is useless without the age identity.
 - Environment and variant names may contain `A-Za-z0-9_-` only (`default` is not an environment).
 - Files use dotenv syntax (parsed by phpdotenv); `VaultFileEditor` preserves comments and unrelated lines when it edits them.
+- A comment of the form `# == Name ==` starts a **section**: the entries below it (until the next header) belong to it. Comment lines directly above an
+  entry (no blank line between) are that entry's comments. Both are only structure for editors, the loader ignores them.
+- Row order (used by editors and `VaultMatrix`): the names of `default.env` in file order, then the names not seen yet in order of first appearance,
+  going through `{env}.env` and its variants, environment after environment. A row takes its section and comments from the first layer that defines it.
 
 ## Value format
 
@@ -68,6 +72,10 @@ MAIL_PASSWORD=vault:v1:3fa9c1d2:5e884898:Z2VuZXJhdGVkLWNpcGhlcnRleHQ...
   Caveat: it is a truncated unkeyed hash; anyone with the repository can guess low-entropy secrets offline against it. A false "same" has a chance of about 1 in 4 billion (32 bits).
 - Anything starting with `vault:` is a ciphertext; a malformed one is an error, never a literal. A plain value cannot start with `vault:`.
 - `${VAR}` interpolation works in plain values and across layers. Decrypted values are inserted literally.
+- Plain values are written as **literals** by default: `$` is escaped, so `${VAR}` stays text. An **expression** keeps `${VAR}` and interpolates when the vault
+  is loaded (`VaultFileEditor::formatExpression()`, `ValueMode::Expression`, `VaultWriter::set(..., expression: true)`; plain values only).
+  Expressions must be single-line, must not start with `vault:` and must survive a dotenv round trip. `LayerEntry::$expression` is true when the
+  dotenv parser records a `$` in the value (so also for a bare `$5`; only `${NAME}` is substituted).
 - Names starting with `VITE_` or `MIX_` are public in a JS bundle and must not be encrypted (`Vault::isPublicName()`, reported by `check()`).
 - Ciphertexts are not padded, so their length reveals the approximate length of the secret.
 
@@ -109,7 +117,11 @@ $vault->exists();                              // any layer or public key
 $vault->entries('production', 'web');          // array<string, VaultEntry>, merged, with the layer of each entry
 $vault->decrypt('production', $entries, $keys); // name => plaintext (the key is looked up only if something is encrypted)
 $vault->check('production');                   // list<string> problems, needs no private key
+$vault->environments();                        // list<string>: sorted names found in valid {env}.env, {env}.{variant}.env and {env}.public.key files
+$vault->variants('production');                // list<string>: sorted variants of {env}.{variant}.env
 ```
+
+Files with invalid names are ignored by `environments()` and `variants()`; `check()` reports them.
 
 **`VaultLoader`** (what an application boot does): loads the merged vault into a phpdotenv `RepositoryInterface`.
 Names already present in the repository win; plain values are interpolated (respecting dependencies between layers), decrypted ones stay literal.
@@ -170,8 +182,129 @@ $exporter->write($path, $dotenv);                                               
 
 The core never references framework paths: the forbidden directories (web root, public storage) are passed by the caller.
 
+**`LayerDocument`** (`KDuma\ConfigVault\Layer`): structural model of one layer file for editors. Lines are kept byte for byte (line endings included).
+
+```php
+$doc = LayerDocument::read($vault->layerPath('production', null));   // a missing file is an empty document; ::parse($file, $content) for strings
+$doc->entries();    // list<LayerEntry>: name, value, expression, section, comments, line
+$doc->sections();   // list<string>
+$doc->etag();       // sha256 of the content, to detect concurrent changes
+$doc->editable();   // false (with reason(), never a value) for invalid dotenv, unknown lines, multi-line values, repeated section names
+```
+
+Duplicate keys are allowed (the last one wins, `check()` reports them).
+
+**Structural edits**: `VaultFileEditor::renderEdits()` returns the new content, `apply()` writes it atomically. Edits apply in order, only to editable
+documents, inserted lines use the line ending of the file, and the result is verified with the dotenv parser (only the requested entries change).
+Replacing an existing key keeps its indentation, `export ` prefix and trailing inline comment (`A=1 # note` becomes `A=x # note`); the legacy
+`set()`/`render()` still replace the whole line. A literal value starting with `vault:` is refused. `Position::start()` and `AddSection(before:)`
+insert above the comment lines directly over a section header, so those comments stay with it.
+
+```php
+$editor->apply($path, [
+    new SetValue('MAIL_HOST', 'smtp.example.com', ValueMode::Literal, Position::inSection('Mail')), // existing key: replaced in place, position ignored
+    new SetValue('APP_URL', '${SCHEME}://example.com', ValueMode::Expression),
+    new SetValue('SECRET', $ciphertext, ValueMode::Ciphertext),                                       // must be a valid vault:v1 value
+    new RemoveKey('OLD'),                                                                              // comments above it stay
+    new AddSection('Mail', before: 'App'),                                                             // "# == Mail =="; appended at the end without $before
+    new RemoveSection('Unused'),                                                                       // only without entries
+]);
+```
+
+`Position`: `end()` (default), `start()` (before the first entry, with its comments, or section header), `inSection($name)` (after its last entry),
+`after($key)`. Unknown sections or keys are an error.
+
+**`VaultMatrix`** (`KDuma\ConfigVault\Matrix`): names x layers for a spreadsheet-like editor, built without any private key.
+
+```php
+$matrix = VaultMatrix::build($vault);
+$matrix->columns();                       // default, then each environment followed by its variants: id, env, variant, file, exists, etag, editable, reason
+$matrix->rows();                          // MatrixRow: name, section, comments, in the row order described above
+$cell = $matrix->cell('MAIL_HOST', 'production.web');   // MatrixCell: state (plain|encrypted|inherited|missing), value, expression, kid, fingerprint, inheritedFrom, binary
+json_encode($matrix->toArray());
+```
+
+Inheritance is `{env}.{variant}` -> `{env}` -> `default`. Only plain values are exposed (`value`); encrypted cells carry `kid` and `fingerprint` only, so the model
+cannot leak a secret. A plain value that is not valid UTF-8 has `value = null` and `binary = true` (the fingerprint is kept, inherited cells too); the editor shows it read-only and
+refuses (422) to set or remove such a key, so its bytes are never overwritten through the editor. A layer that cannot be read is a column with `editable = false` and a `reason`, and contributes no values.
+
 Also: `VaultFileEditor` (comment-preserving edits and the round-trip check), `AtomicFile` (write through a temp file with the final mode), `VaultException`
 (messages contain key names and paths, never values or keys).
+
+## Editor
+
+`KDuma\ConfigVault\Editor\Editor::run(Vault $vault, EditorOptions $options, callable $say, ?KeyResolver $keys = null): int` serves a local web editor (a spreadsheet of names x layers) until it is quit,
+idle or interrupted. It blocks the process and returns the exit code (0). `$say` receives the start URL and the final "stopped" line, nothing else is ever output.
+
+```php
+use KDuma\ConfigVault\Editor\{Editor, EditorOptions};
+
+exit(Editor::run(new Vault('vault'), new EditorOptions(port: 0, idleSeconds: 900), fn (string $line) => print $line."\n"));
+```
+
+The commands `vault:edit` (Laravel package) and `edit` (CLI) wrap it. The static UI lives in `resources/editor/` (plain HTML/JS/CSS, no build step, no CDN).
+
+### Security model
+
+- Listens on `127.0.0.1` only (never `0.0.0.0` or `::`), one process, `Connection: close`, at most 16 connections.
+- The `Host` header must be exactly `127.0.0.1:<port>` or `localhost:<port>` (421 otherwise: DNS rebinding). A present `Origin` must equal `http://<Host>` (403 otherwise; `null` too).
+- The start URL carries a one-time token (32 random bytes). `GET /?token=...` exchanges it for an `HttpOnly; SameSite=Strict` session cookie and invalidates it; the answer is the editor page itself (200) rather than a redirect, because browsers withhold `SameSite=Strict` cookies from a redirect that follows a cross-site navigation (e.g. the `--open` launcher file), and the page removes the token from the address bar. A wrong or used token gets 403 (a redirect to `/` if the browser already has the session).
+  Everything else needs the cookie (401).
+- `POST` needs `Content-Type: application/json` (415) and the `X-Vault-CSRF` header with the session's CSRF token (403).
+- Every response carries `Cache-Control: no-store`, a strict `Content-Security-Policy` (`default-src 'self'; frame-ancestors 'none'; ...`), `X-Content-Type-Options`, `Referrer-Policy: no-referrer`,
+  `X-Frame-Options: DENY` and the `Cross-Origin-*` policies. Only `GET` and `POST`; no `Transfer-Encoding`.
+- Limits: header block 16 KiB, body 1 MiB (decided from `Content-Length` before reading), 10 s to send a request. The server stops after 15 minutes (configurable) without an authenticated request,
+  on `POST /api/quit` and on SIGINT/SIGTERM. It never logs requests.
+- Secrets are write-only by default: no plaintext of an encrypted value and no private key is ever sent to the browser. A new secret travels once from the browser to the process, is encrypted there
+  with the public key of the environment and never echoed; the UI only shows `kid` and a fingerprint. Revealing is opt-in, see below.
+- Saving is a preview/save flow: changes are rendered per file (comments preserved), compared by etag with the files on disk (409 when they changed), and the result is validated with
+  `Vault::check()` on a temporary copy (without any private key; the checks before and after the edit see the same files, symbolic links to layer files are left out, `.gitignore` and `*.public.key` are read by content);
+  only problems introduced by the change block the save (422). A save is all-or-nothing across files: under an exclusive lock on `vault/.vault-lock` (gitignored by `.vault-*`, never deleted) the etags are checked
+  again, every file is staged in a temporary file and then renamed; when a rename fails the files already replaced are restored and the save fails with "nothing was saved". Concurrent saves are serialised by the lock,
+  the later one gets a 409. The UI saves exactly the changes that the shown preview was made from: any change of the queue after the preview closes it and requires a new preview.
+
+### Reveal (opt-in)
+
+`KDuma\ConfigVault\Editor\CellRevealer` (`new CellRevealer($vault, $keyResolver, ?$onReveal)`, `reveal(string $column, string $name): string`) is the single place that decrypts one cell; the web editor and the terminal UI (`vault:tui --reveal`) both use it. It accepts only a column of the matrix (never `default`), refuses a symbolic link, decrypts only the column's own encrypted entry (an inherited value must be revealed in the column that defines it) and its messages never contain values.
+
+`new EditorOptions(reveal: true, keyTtlSeconds: 300)` plus a `KeyResolver` passed to `Editor::run()` (`reveal` without one throws `InvalidArgumentException`;
+the commands pass `--reveal` / `--key-ttl=MIN` through). Without `reveal` the route `POST /api/reveal` does not exist (404, exactly like any unknown route).
+
+- A reveal decrypts exactly one entry: the encrypted value in the column's own layer file, with the key from `KeyResolver::resolve($env)`. Inherited cells must be revealed in the column
+  that defines them; plain, missing and `default` cells and a missing key are 422 (messages never contain values). The plaintext is only in that one `200 {column, name, value}` response
+  (`Cache-Control: no-store`); it is never in the matrix, a preview, the CSV export, a log line or an error. Private keys are never sent.
+- The one-shot reveal key: `/api/matrix` returns `reveal: true|false` and, only in the first matrix response of the editor session, a random `revealKey` (32 bytes, base64url). Every
+  reveal needs it in the `X-Vault-Reveal` header (`hash_equals`; missing or wrong is 403 with an empty body). The UI keeps it in memory only. Why: the session cookie is not isolated
+  by port, so another local process (or page on another port of `127.0.0.1`) that obtains the cookie later still cannot get the reveal key; reloading the page therefore means
+  restarting the editor to reveal again.
+- Key TTL: the resolved private keys are memoized by `KeyResolver`; when `keyTtlSeconds` pass after the last reveal (checked on the server's 1 s tick) and when the editor exits (any reason),
+  `KeyResolver::forget()` drops them, and the next reveal looks the key up again (so a key command runs again). PHP strings cannot be wiped reliably, the references are only dropped.
+- Key commands (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`) run inside the reveal request. The editor is a single process, so it **blocks while the command runs** (a PIN prompt, a touch request);
+  the command's stderr goes to the terminal, so prompts are visible. The command timeout is 120 s by default (`new KeyResolver($dir, null, commandTimeout: 30)`); a timeout is a 422
+  ("timed out after Ns") and the server keeps serving.
+
+### CSV export
+
+`GET /api/export.csv` (always available, read-only) downloads the matrix as `vault.csv` (`text/csv; charset=utf-8`, RFC 4180 quoting, CRLF, UTF-8 without BOM): the header is
+`section,name,<column ids...>`; a cell is the plain value, `not UTF-8 fp=<fp>` (a plain value that is not valid UTF-8), `encrypted kid=<kid> fp=<fp>`, `inherited from <column>` or empty. Fields starting with `=`, `+`, `-`, `@`, TAB or CR get a
+leading `'` (spreadsheet formula injection). Secrets are never included, not even with reveal.
+
+### API
+
+All JSON is UTF-8. `GET /`, `/app.js`, `/app.css` are the UI; anything else unknown is 404.
+
+| Route | Description |
+| --- | --- |
+| `GET /api/matrix` | `{csrf, vault, matrix, problems, idleSeconds, reveal, revealKey?}` (the UI pings every `min(60, max(5, idleSeconds/3))` s while changes are queued); the matrix columns carry the etag of their file; `revealKey` only in the first response, with reveal |
+| `GET /api/export.csv` | the matrix as CSV (see above) |
+| `POST /api/reveal` | reveal only; body `{column, name}` + header `X-Vault-Reveal` -> `{column, name, value, notUtf8?}` (`notUtf8`: the plaintext is not valid UTF-8 and `value` shows U+FFFD in place of those bytes) |
+| `POST /api/preview` | body `{etags, changes}` -> `{files: [{file, diff}], problems}` |
+| `POST /api/save` | same body -> `{saved, matrix}`; 409 `{error: "conflict", files}`; 422 `{error: "invalid", messages}` |
+| `GET /api/ping` | keep-alive: empty `204`; counts as activity. The UI calls it every 60 s while changes are queued (and the tab is visible) and warns when the server stops answering |
+| `POST /api/quit` | `{}` and the server stops |
+
+A change is `{op: "set", column, name, value, mode: "literal"|"expression"|"secret", section?, after?}`, `{op: "remove", column, name}`, `{op: "add-section", column, name, before?}` or `{op: "remove-section", column, name}` (empty sections only, else 422); `column` is `default`, `{env}` or `{env}.{variant}`. Each column in the matrix carries `sections`: a list of `{name, entries, keys}` for the sections declared in that column's file, where `keys` are the variable names in the section and `entries` their count (a section is removable when it reaches 0).
+In the diff of a preview, bytes that are not valid UTF-8 are shown as U+FFFD (display only). A new key without `section`/`after` is placed outside every section: after the last entry above the first section header, or (when the file has only sections) before the first header.
 
 ## Security notes
 

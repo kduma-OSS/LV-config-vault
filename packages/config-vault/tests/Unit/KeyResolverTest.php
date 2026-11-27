@@ -157,6 +157,30 @@ it('memoizes the command per env', function (): void {
     unlink($counter);
 });
 
+it('forgets memoized keys, so the command runs again', function (): void {
+    $counter = $this->root.'/count';
+    $cmd = sprintf('echo x >> %s; printf %%s %s', escapeshellarg($counter), escapeshellarg($this->pair->secretKey()));
+    $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => $cmd]));
+    $resolver->resolve('local');
+    $resolver->forget('other');
+    $resolver->resolve('local');
+    $resolver->forget('local');
+    $resolver->resolve('local');
+    $resolver->forget();
+    $resolver->resolve('local');
+
+    expect(file($counter))->toHaveCount(3);
+    unlink($counter);
+});
+
+it('times out a slow key command after the configured number of seconds', function (): void {
+    $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => 'sleep 5']), 1);
+    $started = microtime(true);
+
+    expect(fn () => $resolver->resolve('local'))->toThrow(VaultException::class, 'timed out after 1s')
+        ->and(microtime(true) - $started)->toBeLessThan(4.0);
+});
+
 it('accepts a key that matches the public key file', function (): void {
     file_put_contents($this->dir.'/production.public.key', $this->pair->publicKey()."\n");
     $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY' => $this->pair->secretKey()]));

@@ -8,7 +8,7 @@ on:
       package:
         description: Package to release
         type: choice
-        options: [all, config-vault, laravel-config-vault, vite-plugin-config-vault]
+        options: [all, config-vault, laravel-config-vault, config-vault-cli, vite-plugin-config-vault]
         default: all
       bump:
         description: Version bump

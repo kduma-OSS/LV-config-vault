@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# Build the config-vault CLI into a deterministic PHAR and stage it as the Composer package kduma/config-vault-cli
+# (composer.json + bin/config-vault + README + LICENSE). The package is the PHAR only, see packages/config-vault-cli/README.md.
+#
+#   bin/build-cli-package [--box PATH] [--out DIR] [--worktree] VERSION
+#
+# PHP=php85 selects the php binary (default: php). Composer is run with the same binary.
+set -euo pipefail
+# The PHAR records file modes (also of the files Box generates): build with a fixed umask.
+umask 0022
+
+BOX_VERSION=4.7.1
+BOX_SHA256=aedabb38bad96a90868603f118956c3faa662b545c06be66df1b145aba703c0a
+BOX_URL="https://github.com/box-project/box/releases/download/${BOX_VERSION}/box.phar"
+
+usage() {
+    echo "usage: bin/build-cli-package [--box PATH] [--out DIR] [--worktree] VERSION" >&2
+    exit 2
+}
+
+box=""
+out="build/composer-package"
+version=""
+worktree=0
+
+while (($#)); do
+    case $1 in
+        --box) box=${2:?--box needs a path}; shift 2 ;;
+        --out) out=${2:?--out needs a directory}; shift 2 ;;
+        --worktree) worktree=1; shift ;;
+        -h | --help) usage ;;
+        -*) echo "unknown option: $1" >&2; usage ;;
+        *)
+            [[ -z $version ]] || usage
+            version=$1
+            shift
+            ;;
+    esac
+done
+[[ -n $version ]] || usage
+
+php_bin=${PHP:-php}
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+composer_bin=$(command -v composer) || { echo "composer not found" >&2; exit 1; }
+[[ $out = /* ]] || out="$PWD/$out"
+[[ -z $box || $box = /* ]] || box="$PWD/$box" # compile runs in another directory
+
+# The sources come from git (also with --worktree, which lists files with git ls-files).
+if [[ $(git -C "$repo" rev-parse --show-toplevel 2>/dev/null || true) != "$repo" ]]; then
+    echo "$repo is not the top level of a git checkout: build from a git clone of the repository (git is needed for --worktree too)" >&2
+    exit 1
+fi
+
+sha256() {
+    sha256sum "$1" | cut -d' ' -f1
+}
+
+# --out is accepted only if it does not exist, is empty or holds nothing but the files this script creates
+# (never a checkout of a distribution repository: .git, other files and hidden files make it refuse).
+check_output_directory() {
+    [[ -e $out || -L $out ]] || return 0
+    if [[ -L $out || ! -d $out ]]; then
+        echo "$out exists and is not a directory: refusing to use it" >&2
+        exit 1
+    fi
+    local entry
+    while IFS= read -r entry; do
+        case $entry in
+            composer.json | bin | bin/config-vault | README.md | LICENSE.md) ;;
+            *)
+                echo "$out contains '$entry', which is not part of a package staged by this script (only composer.json, bin/config-vault, README.md, LICENSE.md): refusing to touch it" >&2
+                exit 1
+                ;;
+        esac
+    done < <(cd "$out" && find . -mindepth 1 | sed 's|^\./||')
+    if [[ -e $out/bin && (-L $out/bin || ! -d $out/bin) ]]; then
+        echo "$out/bin is not a directory: refusing to touch it" >&2
+        exit 1
+    fi
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+check_output_directory # fail before the build, not after it
+
+# --- Box, pinned and verified ------------------------------------------------------------------------------------
+if [[ -z $box ]]; then
+    cache="${XDG_CACHE_HOME:-$HOME/.cache}/config-vault-cli"
+    box="$cache/box-$BOX_VERSION.phar"
+    if [[ ! -f $box || $(sha256 "$box") != "$BOX_SHA256" ]]; then
+        mkdir -p "$cache"
+        curl -fsSL --retry 3 -o "$work/box.phar" "$BOX_URL"
+        mv "$work/box.phar" "$box"
+    fi
+fi
+if [[ ! -f $box ]]; then
+    echo "Box not found: $box" >&2
+    exit 1
+fi
+if [[ $(sha256 "$box") != "$BOX_SHA256" ]]; then
+    echo "Box $box has the wrong sha256 (expected $BOX_SHA256, the pinned Box $BOX_VERSION)" >&2
+    exit 1
+fi
+
+# --- Stage a copy of the sources: the developer's vendor/ (with dev dependencies) stays untouched ---------------------
+# The tree mirrors packages/ so the path repositories ../config-vault and ../laravel-config-vault resolve.
+stage="$work/stage"
+mkdir -p "$stage/packages"
+# From git, not from the working tree: untracked or ignored files must not end up in the PHAR. By default the committed
+# state (HEAD); --worktree takes the tracked and untracked-but-not-ignored files as they are (for trying a build before committing).
+packages=(packages/config-vault packages/laravel-config-vault packages/config-vault-cli)
+if ((worktree)); then
+    git -C "$repo" ls-files -z --cached --others --exclude-standard -- "${packages[@]}" | tar -C "$repo" --null --ignore-failed-read -T - -cf - | tar -C "$stage" -xf -
+else
+    git -C "$repo" archive --format=tar HEAD "${packages[@]}" | tar -C "$stage" -xf -
+    if [[ -n $(git -C "$repo" status --porcelain -- "${packages[@]}") ]]; then
+        echo "warning: uncommitted changes under packages/ are NOT part of this build (it is built from HEAD, see --worktree)" >&2
+    fi
+fi
+rm -rf "$stage/packages/config-vault-cli/tests"
+app="$stage/packages/config-vault-cli"
+
+(
+    cd "$app"
+    "$php_bin" "$composer_bin" install --no-dev --optimize-autoloader --classmap-authoritative --no-interaction --no-progress --no-scripts
+)
+
+printf '%s\n' "$version" >"$app/VERSION"
+
+# Same for the files of the stage.
+find "$app" -type f -exec chmod 0644 {} +
+find "$app" -type d -exec chmod 0755 {} +
+
+# --- Compile twice, in two different directories: the hash must not depend on the build location -------------------
+compile() {
+    local dir=$1
+    rm -rf "$dir/builds"
+    (
+        cd "$dir"
+        # --no-restart: Box would otherwise respawn php to set phar.readonly=0 (and could pick up another php.ini)
+        "$php_bin" -d phar.readonly=0 -d memory_limit=-1 "$box" compile --no-restart --no-parallel --sort-compiled-files --no-interaction --silent
+    )
+    [[ -f $dir/builds/config-vault.phar ]] || { echo "Box did not produce builds/config-vault.phar" >&2; exit 1; }
+}
+
+compile "$app"
+first=$(sha256 "$app/builds/config-vault.phar")
+
+cp -a "$stage" "$work/stage2"
+compile "$work/stage2/packages/config-vault-cli"
+second=$(sha256 "$work/stage2/packages/config-vault-cli/builds/config-vault.phar")
+
+if [[ $first != "$second" ]]; then
+    echo "The PHAR is not reproducible: $first != $second" >&2
+    exit 1
+fi
+
+phar="$app/builds/config-vault.phar"
+reported=$("$php_bin" "$phar" --version --no-ansi)
+if [[ $reported != *" $version" ]]; then
+    echo "The PHAR reports '$reported', expected version $version" >&2
+    exit 1
+fi
+
+# --- The Composer package ------------------------------------------------------------------------------------------
+# Staged in a temporary directory first: the previous package is only replaced once everything succeeded.
+pkg="$work/package"
+mkdir -p "$pkg/bin"
+cp "$phar" "$pkg/bin/config-vault"
+chmod 0755 "$pkg/bin/config-vault"
+# From the same source as the PHAR: HEAD, or the working tree with --worktree.
+for doc in packages/config-vault-cli/README.md:README.md LICENSE.md:LICENSE.md; do
+    if ((worktree)); then
+        cp "$repo/${doc%%:*}" "$pkg/${doc##*:}"
+    else
+        git -C "$repo" show "HEAD:${doc%%:*}" >"$pkg/${doc##*:}"
+    fi
+done
+# The requirements are the ones the PHAR enforces itself: Box's requirement checker (.box/.requirements.php inside the PHAR)
+# is generated from the composer.lock of the CLI (PHP, extensions of every dependency, ext-dom for the console components).
+# Declaring the same in the package makes `composer require` fail up front instead of every run failing afterwards.
+# ext-phar is not in that list (Box assumes it), but a PHAR cannot start without it.
+# shellcheck disable=SC2016
+"$php_bin" -r '
+    [$phar, $target] = array_slice($argv, 1);
+    $requirements = require "phar://".$phar."/.box/.requirements.php";
+    $require = ["php" => "^8.5", "ext-phar" => "*"];
+    $conflict = [];
+    foreach ($requirements as $requirement) {
+        match ($requirement["type"]) {
+            "php" => $require["php"] = $requirement["condition"],
+            "extension" => $require["ext-".$requirement["condition"]] = "*",
+            "extension-conflict" => $conflict["ext-".$requirement["condition"]] = "*",
+        };
+    }
+    ksort($require);
+    ksort($conflict);
+    $package = [
+        "name" => "kduma/config-vault-cli",
+        "description" => "Standalone config-vault CLI as a PHAR: manage the vault of any project without installing Laravel",
+        "keywords" => ["kduma", "config", "vault", "secrets", "env", "cli", "phar"],
+        "homepage" => "https://github.com/kduma-OSS/LV-config-vault",
+        "license" => "MIT",
+        "type" => "library",
+        "authors" => [["name" => "Krystian Duma", "email" => "git@krystian.duma.sh", "role" => "Developer"]],
+        "require" => $require,
+    ];
+    if ($conflict !== []) {
+        $package["conflict"] = $conflict;
+    }
+    $package["bin"] = ["bin/config-vault"];
+    file_put_contents($target, json_encode($package, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)."\n");
+' "$phar" "$pkg/composer.json"
+
+# Verified: replace the managed files of the output directory.
+check_output_directory
+mkdir -p "$out/bin"
+rm -f "$out/composer.json" "$out/bin/config-vault" "$out/README.md" "$out/LICENSE.md"
+mv "$pkg/bin/config-vault" "$out/bin/config-vault"
+mv "$pkg/README.md" "$pkg/LICENSE.md" "$pkg/composer.json" "$out/"
+
+echo "config-vault-cli $version: $out"
+echo "  bin/config-vault sha256 $first"

@@ -14,6 +14,8 @@ The vault fills the environment right after `.env` is loaded, so `env()` in `con
 - Private key from an env var, from a command (age, YubiKey, 1Password, ...) or from a file.
 - Preflight command (`vault:check --decrypt`) for deploys, key rotation, export for debugging.
 
+The same commands (`keys`, `set`, `remove`, `show`, `export`, `check`) are also available standalone, without a Laravel application, from the [`kduma/config-vault-cli`](../config-vault-cli/README.md) PHAR.
+
 Requirements: PHP 8.5+, `ext-sodium`, Laravel 12 components. The package depends on `illuminate/console`, `illuminate/contracts` and `illuminate/support`
 (not on `laravel/framework`), so it can be used from other applications built on them. Only `ConfigVault::register()` and `VaultBootstrapper` need
 `Illuminate\Foundation\Application`, provided by `laravel/framework` (listed in `suggest`) or by a compatible foundation package such as the one in Laravel Zero.
@@ -221,6 +223,19 @@ no duplicate keys in a file, no encrypted `VITE_*`/`MIX_*` value, and the same s
 
 With `--decrypt` (and no `{env}` it uses the application's `APP_ENV`) it also finds the private key (`--variant` or `VAULT_VARIANT` selects the layers) and decrypts every entry that would be loaded.
 It writes nothing and does not touch the config cache; a missing/wrong key or missing variant file exits with 1. This is the deploy preflight.
+
+### `vault:edit [--open] [--idle=15] [--port=0] [--reveal] [--key-ttl=5]`
+
+Starts a local web editor for the vault (a spreadsheet of variables x layers with preview, diff and save) and prints a one-time URL (`http://127.0.0.1:<port>/?token=...`).
+It listens on `127.0.0.1` only. By default it never shows the plaintext of a secret (secrets are write-only, encrypted in the process) and needs no private key.
+`--open` also opens the URL in the browser (`open`, `xdg-open` or `start`; if that fails you get a hint). It opens a temporary local launcher file (private directory, mode 0600, removed when the editor stops) that redirects to the URL, so the one-time token never appears in process arguments, `--idle` is the number of minutes (1 to 1440) without requests after which it stops (the open page pings the server while changes are queued),
+`--port` a fixed port (0 = random). `--reveal` allows revealing single secrets one at a time in the browser (it needs the private key, found like everywhere else, including key commands, which block the editor while they run); it prints a warning when on. `--key-ttl` is the number of minutes the key stays in memory after the last reveal (1 to 1440, default 5). Stop it with the Quit button, Ctrl+C or by waiting. It refuses to start without a vault. Details and the security model: [the core package](../config-vault/README.md#editor).
+
+### `vault:tui [--reveal]`
+
+A terminal UI on the same model as the web editor (needs an interactive terminal; it refuses to start without one). It shows the matrix of variables x layers as a table (by default `default` plus one environment and its variants; "Columns..." switches the environment), grouped by section: plain values (truncated), `🔒 <kid> <fingerprint>` for encrypted ones, `↑ <layer>` for inherited ones, empty for missing ones. Changes (`*`) are queued in memory: edit a variable (plain value as literal or `${...}` expression, secret through a hidden prompt, remove), add a variable (name, section, layer), add or remove sections, filter "missing in...", then "Review & save" prints the diffs and the problems of the result, asks for confirmation and writes atomically (same rules as the web editor: a file that changed on disk meanwhile is a conflict, nothing is written and the queue is kept; problems the vault did not have before block the save). Ctrl+C steps back to the menu. New secrets are encrypted with the public key only and live in memory until saved or discarded; plaintext secrets are never printed.
+
+`--reveal` adds a "Reveal" action for single encrypted cells (inherited ones are revealed in the layer that defines them): the value is printed once, never queued or kept, and the private key (found like everywhere else, including key commands) is dropped from memory when the command ends. Without `--reveal` no private key is ever looked up. Values are shown for display only: control characters are replaced and `<`/`>` are shown as typographic quotes in the table.
 
 ## Vite plugin
 

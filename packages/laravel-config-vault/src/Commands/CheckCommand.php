@@ -30,14 +30,14 @@ class CheckCommand extends VaultCommand
             $env = is_string($appEnv) && $appEnv !== '' ? $appEnv : null;
 
             if ($env === null) {
-                throw new VaultException('Vault: --decrypt needs the environment: set APP_ENV or pass it, e.g. vault:check production --decrypt.');
+                throw new VaultException('Vault: --decrypt needs the environment: set APP_ENV or pass the environment explicitly.');
             }
         }
 
         $problems = $this->vault()->check($env, array_values(array_filter((array) $this->option('allow-ref'), static fn (mixed $name): bool => is_string($name) && $name !== '')));
 
         foreach ($problems as $problem) {
-            $this->components->error($problem);
+            $this->components->error(OutputSafe::message($problem));
         }
 
         if ($problems !== []) {

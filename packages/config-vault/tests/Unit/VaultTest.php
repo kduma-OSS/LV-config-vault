@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Dotenv\Exception\InvalidFileException;
+use Dotenv\Parser\Parser;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
@@ -257,4 +259,67 @@ it('flags an unlisted public reference and accepts it when allowed, validating t
     expect($vault->check())->toBe(['Vault: VITE_NAME -> APP_NAME is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=APP_NAME if it is meant to be public [production]'])
         ->and($vault->check(null, ['APP_NAME']))->toBe([])
         ->and(fn () => $vault->check(null, ['APP_KEY']))->toThrow(VaultException::class, '--allow-ref=APP_KEY: a key can never be public');
+});
+
+it('lists environments and variants from valid files only', function (): void {
+    $pair = KeyPair::generate();
+    file_put_contents($this->dir.'/default.env', "A=1\n");
+    file_put_contents($this->dir.'/production.env', "A=1\n");
+    file_put_contents($this->dir.'/production.web.env', "A=1\n");
+    file_put_contents($this->dir.'/production.app.env', "A=1\n");
+    file_put_contents($this->dir.'/staging.web.env', "A=1\n"); // only a variant file
+    file_put_contents($this->dir.'/qa.public.key', $pair->publicKey()); // only a public key
+    file_put_contents($this->dir.'/default.public.key', $pair->publicKey());
+    file_put_contents($this->dir.'/default.web.env', "A=1\n");
+    file_put_contents($this->dir.'/bad name.env', "A=1\n");
+    file_put_contents($this->dir.'/a.b.c.env', "A=1\n");
+    file_put_contents($this->dir.'/bad name.public.key', $pair->publicKey());
+    file_put_contents($this->dir.'/.env', "A=1\n");
+    $vault = new Vault($this->dir);
+
+    expect($vault->environments())->toBe(['production', 'qa', 'staging'])
+        ->and($vault->variants('production'))->toBe(['app', 'web'])
+        ->and($vault->variants('staging'))->toBe(['web'])
+        ->and($vault->variants('qa'))->toBe([])
+        ->and($vault->variants('unknown'))->toBe([])
+        ->and(fn () => $vault->variants('bad name'))->toThrow(VaultException::class)
+        ->and(fn () => $vault->variants('a/b'))->toThrow(VaultException::class);
+
+    $problems = implode("\n", $vault->check());
+
+    expect($problems)->toContain('bad name.env is not a valid layer file name')
+        ->toContain('a.b.c.env is not a valid layer file name')
+        ->toContain('default.web.env is not a valid layer file name');
+});
+
+it('has no environments in an empty or missing directory', function (): void {
+    expect((new Vault($this->dir))->environments())->toBe([])
+        ->and((new Vault($this->dir.'/missing'))->environments())->toBe([]);
+});
+
+it('keeps command names out of its messages', function (): void {
+    $problems = implode("\n", (function (): array {
+        file_put_contents($this->dir.'/production.env', "A=1\n");
+
+        return (new Vault($this->dir))->check();
+    })->call($this));
+
+    expect($problems)->toContain('generating the keys of the environment creates it')
+        ->and($problems)->not->toMatch('/vault:(keys|set|check)/')
+        ->and(Vault::publicNameMessage('VITE_X'))->not->toContain('vault:');
+});
+
+it('describes a dotenv syntax error without the offending text and without a dangling "at"', function (): void {
+    $message = static fn (string $content): string => (function () use ($content): string {
+        try {
+            (new Parser)->parse($content);
+        } catch (InvalidFileException $e) {
+            return VaultException::dotenvSyntax('default.env', $e)->getMessage();
+        }
+
+        return '';
+    })();
+
+    expect($message("A B=hunter2\n"))->toBe('Vault: invalid file default.env: Failed to parse dotenv file. Encountered an invalid name.')
+        ->and($message("A='hunter2' x\n"))->toBe('Vault: invalid file default.env: Failed to parse dotenv file. Encountered unexpected whitespace.');
 });

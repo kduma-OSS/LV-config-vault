@@ -130,3 +130,15 @@ it('fails on a public reference that is neither exported nor allowed, unless --a
     $this->artisan('vault:check', ['--allow-ref' => ['APP_NAME']])->assertSuccessful();
     $this->artisan('vault:check', ['--allow-ref' => ['APP_KEY']])->expectsOutputToContain('a key can never be public')->assertFailed();
 });
+
+it('prints file names with console tags and escapes literally and safely', function (): void {
+    file_put_contents(vaultTestDir().'/default.env', "A=1\n");
+    file_put_contents(vaultTestDir().'/staging.<error>.env', "B=1\n");
+    file_put_contents(vaultTestDir()."/x\e[31my.env", "B=1\n");
+
+    expect(Artisan::call('vault:check'))->toBe(1);
+
+    $output = Artisan::output();
+
+    expect($output)->toContain('staging.<error>.env')->toContain('x?[31my.env')->not->toContain("\e");
+});

@@ -1,0 +1,38 @@
+<?php
+
+declare(strict_types=1);
+
+namespace KDuma\ConfigVault\Layer;
+
+/** Where a new key is inserted. */
+final readonly class Position
+{
+    private function __construct(
+        public PositionKind $kind,
+        public ?string $target = null,
+    ) {}
+
+    /** The end of the file (in the last section, if there is one). */
+    public static function end(): self
+    {
+        return new self(PositionKind::End);
+    }
+
+    /** Before the first entry (and the comments directly above it) or section header; an empty file just gets the line. */
+    public static function start(): self
+    {
+        return new self(PositionKind::Start);
+    }
+
+    /** After the last entry of the section, or right after its header when it has none. */
+    public static function inSection(string $name): self
+    {
+        return new self(PositionKind::InSection, $name);
+    }
+
+    /** Right after the line of the key (its last occurrence). */
+    public static function after(string $key): self
+    {
+        return new self(PositionKind::After, $key);
+    }
+}

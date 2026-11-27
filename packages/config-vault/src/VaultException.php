@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace KDuma\ConfigVault;
 
+use Dotenv\Exception\InvalidFileException;
+
 /**
  * Messages may contain key names and file paths, never values or key material.
  */
@@ -58,10 +60,24 @@ final class VaultException extends \RuntimeException
         return new self(sprintf('Vault: invalid file %s: %s', $path, $reason));
     }
 
+    /** phpdotenv quotes the offending text ("... at [text]"), which may be a pasted secret: only its description is kept. */
+    public static function dotenvSyntax(string $path, InvalidFileException $e): self
+    {
+        $reason = preg_replace('/\s*\[.*\]/s', '', $e->getMessage()) ?? '';
+        $reason = trim(preg_replace('/\s+at\s*\.?\s*\z/', '', $reason) ?? '');
+
+        return self::invalidFile($path, $reason === '' ? 'Failed to parse dotenv file.' : rtrim($reason, '.').'.');
+    }
+
+    public static function cannotListen(int $port, string $reason): self
+    {
+        return new self(sprintf('Vault: cannot listen on 127.0.0.1:%d (%s).', $port, $reason));
+    }
+
     public static function missingPublicKey(string $env): self
     {
         return new self(sprintf(
-            'Vault: public key for environment "%s" not found (vault/%s.public.key). Generate it with vault:keys.',
+            'Vault: public key for environment "%s" not found (vault/%s.public.key). Generate the key pair of the environment first.',
             $env,
             $env,
         ));
