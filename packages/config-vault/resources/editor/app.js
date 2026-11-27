@@ -348,10 +348,10 @@
     let n = 0;
     for (const col of state.matrix.columns) {
       const cell = row.cells[col.id];
+      const i = state.queue.findIndex((c) => isVarOp(c) && c.column === col.id && c.name === row.name);
+      if (i >= 0) { wipe(state.queue[i]); state.queue.splice(i, 1); n++; }
       if (!cell || (cell.state !== 'plain' && cell.state !== 'encrypted')) continue;
       if (!col.editable) { skipped.push(colLabel(col)); continue; }
-      const i = state.queue.findIndex((c) => isVarOp(c) && c.column === col.id && c.name === row.name);
-      if (i >= 0) { wipe(state.queue[i]); state.queue.splice(i, 1); }
       state.queue.push({ id: ++seq, op: 'remove', column: col.id, name: row.name });
       n++;
     }
