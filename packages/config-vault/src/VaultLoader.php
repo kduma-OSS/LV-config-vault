@@ -33,10 +33,12 @@ final readonly class VaultLoader
 
         $secrets = $this->keys === null ? [] : $this->vault->decrypt($env, array_filter($entries, static fn (VaultEntry $entry): bool => $entry->encrypted), $this->keys);
         $pending = [];
+        $references = []; // decrypted values are literal: no references
 
         foreach ($entries as $name => $entry) {
             if (! $entry->encrypted) {
                 $pending[$name] = $entry->entry;
+                $references[$name] = $entry->references();
             } elseif (array_key_exists($name, $secrets)) { // decrypted values are literal, they never interpolate
                 $pending[$name] = new Entry((string) $name, Value::blank()->append($secrets[$name], false));
             }
@@ -48,7 +50,7 @@ final readonly class VaultLoader
         // An entry waits while a ${VAR} it references is still to be loaded from the vault (it may come from another layer).
         // Cycles make no progress: whatever is left is loaded as it is.
         while ($pending !== []) {
-            $ready = array_filter($pending, fn (Entry $entry): bool => array_intersect_key(array_flip($this->references($entry)), $pending) === []);
+            $ready = array_filter($pending, fn (Entry $entry): bool => array_intersect_key(array_flip($references[$entry->getName()] ?? []), $pending) === []);
             $ready = $ready === [] ? $pending : $ready;
 
             $loader->load($this->repository, array_values($ready));
@@ -57,29 +59,5 @@ final readonly class VaultLoader
         }
 
         return $loaded;
-    }
-
-    /**
-     * Names of the variables the value references with ${NAME} (not counting itself), found the way phpdotenv's Resolver does.
-     *
-     * @return list<string>
-     */
-    private function references(Entry $entry): array
-    {
-        $value = $entry->getValue()->getOrElse(null);
-
-        if (! $value instanceof Value) {
-            return [];
-        }
-
-        $names = [];
-
-        foreach ($value->getVars() as $position) {
-            if (preg_match('/\A\$\{([a-zA-Z0-9_.]+)\}/', mb_substr($value->getChars(), $position, null, 'UTF-8'), $m) === 1 && $m[1] !== $entry->getName()) {
-                $names[] = $m[1];
-            }
-        }
-
-        return $names;
     }
 }

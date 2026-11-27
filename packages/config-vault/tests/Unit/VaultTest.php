@@ -220,3 +220,31 @@ it('reports encrypted VITE_ and MIX_ values as public', function (): void {
         ->and(Vault::isPublicName('VITE_X'))->toBeTrue()
         ->and(Vault::isPublicName('APP_VITE_X'))->toBeFalse();
 });
+
+it('lints public chains per variant set, so a later variant cannot mask an earlier one', function (): void {
+    $pair = KeyPair::generate();
+    $secret = KeyPair::seal('production', 'DB_PASSWORD', 'x', $pair->publicKey());
+    file_put_contents($this->dir.'/production.public.key', $pair->publicKey()."\n");
+    file_put_contents($this->dir.'/production.env', "VITE_DSN=plain\nDB_PASSWORD=$secret\n");
+    file_put_contents($this->dir.'/production.web.env', "VITE_DSN=\"\${DB_PASSWORD}\"\n");
+    file_put_contents($this->dir.'/production.worker.env', "VITE_DSN=plain2\n");
+    (new Vault($this->dir))->ensureGitignore();
+
+    expect((new Vault($this->dir))->check())->toBe([
+        'Vault: VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle (VITE_*/MIX_* are inlined at build time) [production/web]; do not reference secrets from public names.',
+    ]);
+});
+
+it('reports a public chain of the base environment once, without a variant', function (): void {
+    $pair = KeyPair::generate();
+    $secret = KeyPair::seal('production', 'DB_PASSWORD', 'x', $pair->publicKey());
+    file_put_contents($this->dir.'/production.public.key', $pair->publicKey()."\n");
+    file_put_contents($this->dir.'/production.env', "VITE_DSN=\"\${DB_PASSWORD}\"\nDB_PASSWORD=$secret\n");
+    file_put_contents($this->dir.'/production.web.env', "OTHER=1\n");
+    file_put_contents($this->dir.'/production.worker.env', "OTHER=2\n");
+    (new Vault($this->dir))->ensureGitignore();
+
+    expect((new Vault($this->dir))->check())->toBe([
+        'Vault: VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle (VITE_*/MIX_* are inlined at build time) [production]; do not reference secrets from public names.',
+    ]);
+});

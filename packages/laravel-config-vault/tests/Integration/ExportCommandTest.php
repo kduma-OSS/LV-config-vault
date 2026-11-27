@@ -6,7 +6,15 @@ use Dotenv\Loader\Loader;
 use Dotenv\Parser\Parser;
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
+use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Support\Env;
 use KDuma\ConfigVault\KeyPair;
+use KDuma\ConfigVault\KeyResolver;
+use KDuma\LaravelConfigVault\VaultBootstrapper;
+use Symfony\Component\Console\Output\ConsoleOutputInterface;
+use Symfony\Component\Console\Output\ConsoleSectionOutput;
+use Symfony\Component\Console\Output\OutputInterface;
+use Symfony\Component\Console\Output\StreamOutput;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
 
@@ -180,4 +188,189 @@ it('filters dotenv output with --only and rejects an unknown format', function (
     expect(file_get_contents($this->out))->toBe("APP_NAME=Staging\n");
 
     $this->artisan('vault:export', ['env' => 'staging', '--format' => 'yaml'])->assertFailed();
+});
+
+it('resolves references to variables that only the environment defines', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_APP_NAME=\"\${VT_EXPORT_NAME}\"\nOTHER=1\n");
+    Env::getRepository()->set('VT_EXPORT_NAME', 'From env');
+
+    try {
+        $this->artisan('vault:export', ['env' => 'staging', '--only' => ['VITE_'], '--format' => 'json', '--output' => $this->out])->assertSuccessful();
+    } finally {
+        Env::getRepository()->clear('VT_EXPORT_NAME');
+    }
+
+    expect(json_decode((string) file_get_contents($this->out), true))->toBe(['VITE_APP_NAME' => 'From env']);
+});
+
+/**
+ * Boots the vault in-process like a queue worker of another environment does, runs $test and restores
+ * argv, APP_ENV and the given names (Env repository, $_ENV, $_SERVER, putenv).
+ *
+ * @param  list<string>  $names
+ */
+function vaultTestAsWorker(string $appEnv, array $names, Closure $test): void
+{
+    $saved = ['argv' => $_SERVER['argv'] ?? null, 'APP_ENV' => Env::get('APP_ENV')];
+    Env::getRepository()->clear('APP_ENV');
+    Env::getRepository()->set('APP_ENV', $appEnv);
+    $_SERVER['argv'] = ['artisan', 'queue:work'];
+    app()->forgetInstance(KeyResolver::class);
+
+    try {
+        VaultBootstrapper::boot(app());
+        $test();
+    } finally {
+        VaultBootstrapper::forgetLoadedNames();
+
+        foreach (['APP_ENV', ...$names] as $name) {
+            Env::getRepository()->clear($name);
+            unset($_ENV[$name], $_SERVER[$name]);
+            putenv($name);
+        }
+
+        if (is_string($saved['APP_ENV'])) {
+            Env::getRepository()->set('APP_ENV', $saved['APP_ENV']);
+        }
+
+        $_SERVER['argv'] = $saved['argv'];
+    }
+}
+
+it('does not treat values a running app loaded from the vault as environment overrides', function (): void {
+    $prod = vaultTestKeys('production');
+    file_put_contents(vaultTestDir().'/production.env', "DB_HOST=prod-host\nDB_PASSWORD=".KeyPair::seal('production', 'DB_PASSWORD', 'prod-pw', $prod->publicKey())."\n");
+    file_put_contents(vaultTestDir().'/staging.env', "DB_HOST=staging-host\nDB_URL=\"\${DB_HOST}\"\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'staging-pw', $this->pair->publicKey())."\n");
+
+    vaultTestAsWorker('production', ['DB_HOST', 'DB_PASSWORD', 'DB_URL'], function (): void {
+        expect(Env::get('DB_PASSWORD'))->toBe('prod-pw')->and(Env::get('DB_HOST'))->toBe('prod-host');
+
+        $this->artisan('vault:export', ['env' => 'staging', '--format' => 'json', '--output' => $this->out])->assertSuccessful();
+
+        expect(json_decode((string) file_get_contents($this->out), true))
+            ->toEqual(['APP_NAME' => 'Default', 'DB_HOST' => 'staging-host', 'DB_URL' => 'staging-host', 'DB_PASSWORD' => 'staging-pw']);
+    });
+});
+
+it('still lets a real environment value set before boot override the vault in the export', function (): void {
+    file_put_contents(vaultTestDir().'/production.env', "DB_HOST=prod-host\n");
+    file_put_contents(vaultTestDir().'/staging.env', "DB_HOST=staging-host\nDB_URL=\"\${DB_HOST}\"\n");
+    Env::getRepository()->set('DB_HOST', 'real-host');
+
+    vaultTestAsWorker('production', ['DB_HOST', 'DB_URL'], function (): void {
+        expect(Env::get('DB_HOST'))->toBe('real-host');
+
+        $this->artisan('vault:export', ['env' => 'staging', '--format' => 'json', '--output' => $this->out])->assertSuccessful();
+
+        expect(json_decode((string) file_get_contents($this->out), true))->toEqual(['APP_NAME' => 'Default', 'DB_HOST' => 'real-host', 'DB_URL' => 'real-host']);
+    });
+});
+
+it('marks the names a worker loaded from the vault in the environment for child processes', function (): void {
+    file_put_contents(vaultTestDir().'/production.env', "DB_HOST=prod-host\nDB_PORT=5432\n");
+
+    try {
+        vaultTestAsWorker('production', ['DB_HOST', 'DB_PORT'], function (): void {
+            $names = explode(',', (string) getenv('VAULT_LOADED'));
+
+            expect($names)->toContain('DB_HOST', 'DB_PORT')
+                ->and(explode(',', $_SERVER['VAULT_LOADED']))->toBe($names);
+        });
+
+        expect(getenv('VAULT_LOADED'))->toBeFalse()->and($_SERVER)->not->toHaveKey('VAULT_LOADED');
+    } finally {
+        VaultBootstrapper::forgetLoadedNames();
+    }
+});
+
+it('does not take values inherited from a parent that loaded a vault for overrides', function (): void {
+    $prod = vaultTestKeys('production');
+    file_put_contents(vaultTestDir().'/production.env', "DB_HOST=prod-host\nDB_PASSWORD=".KeyPair::seal('production', 'DB_PASSWORD', 'prod-pw', $prod->publicKey())."\n");
+    file_put_contents(vaultTestDir().'/staging.env', "DB_HOST=staging-host\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'staging-pw', $this->pair->publicKey())."\n");
+
+    // what a child process sees: the parent's values and marker, but an empty static list
+    VaultBootstrapper::forgetLoadedNames();
+    $names = ['DB_HOST', 'DB_PASSWORD', 'VAULT_LOADED'];
+
+    try {
+        foreach (['DB_HOST' => 'prod-host', 'DB_PASSWORD' => 'prod-pw', 'VAULT_LOADED' => 'DB_PASSWORD,DB_HOST'] as $name => $value) {
+            $_SERVER[$name] = $_ENV[$name] = $value;
+            putenv($name.'='.$value);
+        }
+
+        $this->artisan('vault:export', ['env' => 'staging', '--format' => 'json', '--output' => $this->out])->assertSuccessful();
+
+        expect(json_decode((string) file_get_contents($this->out), true))
+            ->toEqual(['APP_NAME' => 'Default', 'DB_HOST' => 'staging-host', 'DB_PASSWORD' => 'staging-pw']);
+    } finally {
+        foreach ($names as $name) {
+            Env::getRepository()->clear($name);
+            unset($_ENV[$name], $_SERVER[$name]);
+            putenv($name);
+        }
+    }
+});
+
+/** Runs a command with a console output whose stderr is separate from stdout; returns [exit code, stdout, stderr]. */
+function vaultTestRunSplit(string $command, array $parameters): array
+{
+    $output = new class extends StreamOutput implements ConsoleOutputInterface
+    {
+        private StreamOutput $error;
+
+        public function __construct()
+        {
+            parent::__construct(fopen('php://memory', 'w+'));
+            $this->error = new StreamOutput(fopen('php://memory', 'w+'));
+        }
+
+        public function getErrorOutput(): OutputInterface
+        {
+            return $this->error;
+        }
+
+        public function setErrorOutput(OutputInterface $error): void {}
+
+        public function section(): ConsoleSectionOutput
+        {
+            throw new LogicException('unused');
+        }
+
+        public function contents(bool $error = false): string
+        {
+            $stream = $error ? $this->error->getStream() : $this->getStream();
+            rewind($stream);
+
+            return (string) stream_get_contents($stream);
+        }
+    };
+
+    $code = app(Kernel::class)->call($command, $parameters, $output);
+
+    return [$code, $output->contents(), $output->contents(true)];
+}
+
+it('exports with --public: pure json on stdout, environment warnings on stderr', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_LABEL=\"\${VT_PUBLIC_TOKEN}\"\nVITE_OK=1\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'hunter 2', $this->pair->publicKey())."\n");
+    Env::getRepository()->set('VT_PUBLIC_TOKEN', 'tok');
+
+    try {
+        [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--public' => true, '--only' => ['VITE_'], '--format' => 'json']);
+    } finally {
+        Env::getRepository()->clear('VT_PUBLIC_TOKEN');
+    }
+
+    expect($code)->toBe(0)
+        ->and(json_decode($stdout, true, flags: JSON_THROW_ON_ERROR))->toBe(['VITE_LABEL' => 'tok', 'VITE_OK' => '1'])
+        ->and($stderr)->toBe("[config-vault] VITE_LABEL references VT_PUBLIC_TOKEN from the environment; its value will be public\n");
+});
+
+it('fails --public when a selected entry references an encrypted one', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_DSN=\"https://\${DB_PASSWORD}@x\"\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'hunter 2', $this->pair->publicKey())."\n");
+
+    [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--public' => true, '--only' => ['VITE_'], '--format' => 'json']);
+
+    expect($code)->not->toBe(0)
+        ->and($stdout.$stderr)->toContain('VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle')
+        ->and($stdout.$stderr)->not->toContain('hunter');
 });

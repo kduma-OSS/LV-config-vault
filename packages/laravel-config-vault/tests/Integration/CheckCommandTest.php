@@ -112,3 +112,13 @@ it('fails on an encrypted VITE_ value and on a malformed fingerprint', function 
     file_put_contents(vaultTestDir().'/staging.env', 'A=vault:v1:'.KeyPair::keyId($pair->publicKey()).":ZZZZZZZZ:QUFB\n");
     $this->artisan('vault:check')->expectsOutputToContain('<kid>:<fp>:<base64>')->assertFailed();
 });
+
+it('fails on a public name that references an encrypted entry, directly or through plain entries', function (): void {
+    $pair = vaultTestKeys('staging');
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_DSN=\"https://\${DB_URL}\"\nDB_URL=\"\${DB_PASSWORD}@x\"\nMIX_OK=\"\${PLAIN}\"\nPLAIN=1\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'x', $pair->publicKey())."\n");
+
+    $this->artisan('vault:check')->expectsOutputToContain('VITE_DSN -> DB_URL -> DB_PASSWORD (encrypted) would be public in the bundle')->assertFailed();
+
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_DSN=\"\${PLAIN}\"\nPLAIN=1\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'x', $pair->publicKey())."\n");
+    $this->artisan('vault:check')->assertSuccessful();
+});

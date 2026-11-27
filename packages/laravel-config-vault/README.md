@@ -118,6 +118,7 @@ Rules:
 | `VAULT_DECRYPTION_KEY` | generic key, used only if it matches `{env}.public.key` |
 | `VAULT_SKIP_ENCRYPTED=1` | plain values only |
 | `VAULT_FORCE=1` | load the vault with `APP_ENV=testing` |
+| `VAULT_LOADED` | set by the boot itself (comma-separated names loaded from a vault); lets child processes tell vault values from real overrides, do not set it |
 
 `{ENV}` is the environment name upper-cased with `-` replaced by `_` (`web-1` becomes `WEB_1`).
 
@@ -193,11 +194,13 @@ Removes an entry from a layer keeping the rest of the file. Refuses (and changes
 
 Shows the effective keys, their value fingerprint (see Value format), their source layer and an "Overridden by env" column (already defined in the environment or `.env`, so the vault will not override it). `--reveal` decrypts (needs the key).
 
-### `vault:export {env} [--variant=] [--only=*] [--format=dotenv|json] [--output=]`
+### `vault:export {env} [--variant=] [--only=*] [--format=dotenv|json] [--public] [--output=]`
 
-Prints the merged `.env` with **resolved** values (interpolated and decrypted) as literals. References to variables outside the vault are not resolved. For debugging and comparisons.
+Prints the merged `.env` with **resolved** values (interpolated and decrypted) as literals. A `${VAR}` reference to a variable outside the vault is resolved against the real environment and `.env` (the command boots with them), exactly like the application does at boot;
+values defined there win over the vault, also for names the vault has too (the exported value is the one the application sees). Only names of vault entries are exported, never the rest of the environment. Values the running application loaded from the vault at boot (e.g. `Artisan::call('vault:export')` from a worker) are not treated as environment overrides, also in a child process (`php artisan vault:export` run by the worker), thanks to the `VAULT_LOADED` marker the boot sets. For debugging and comparisons.
 
 - `--only=<prefix>` (repeatable) exports only matching names, e.g. `--only=VITE_ --only=MIX_`; the private key is needed only if a matching entry is encrypted. `--format=json` prints one JSON object (used by the Vite plugin).
+- `--public` is the mode for output that ends up in a JS bundle. It never decrypts (no key is needed or read) and fails with a non-zero exit when a selected entry is encrypted, or references an encrypted entry through `${VAR}` (also transitively through plain entries, and also when the environment overrides that name), e.g. `VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle`. On success, every selected value that comes from the environment through a reference (a name the vault lacks, or a plain vault entry the environment overrides) is reported on **stderr**, one line each, as `[config-vault] MIX_LABEL references CI_TOKEN from the environment; its value will be public`. Stdout stays the pure export. Messages contain names only, never values.
 - Without `--output` it prints plain text to stdout.
 - `--output` writes a 0600 file in an existing directory; the container paths `path.public` and `path.storage`/app/public are refused (`Exporter::resolveOutputPath()` takes the forbidden directories as a parameter). Delete the file after use.
 - The result is parsed back and compared with the values; a value that does not round-trip is an error instead of a wrong file.
@@ -206,7 +209,7 @@ Prints the merged `.env` with **resolved** values (interpolated and decrypted) a
 
 Validates the vault files **without the private key**: every layer parses, `default.env` has no encrypted values, every `vault:` value matches
 `vault:v1:<kid>:<fp>:<base64>`, the `kid` of each ciphertext matches the current `{env}.public.key`, the public key is valid, file names are valid (`default.{x}.env` is not a layer),
-no duplicate keys in a file, no encrypted `VITE_*`/`MIX_*` value. An unknown environment is an error. Exits with 1 and lists problems; succeeds without a `vault/` directory. Safe in CI.
+no duplicate keys in a file, no encrypted `VITE_*`/`MIX_*` value, no `VITE_*`/`MIX_*` entry that references an encrypted one through `${VAR}` (directly or via plain entries). An unknown environment is an error. Exits with 1 and lists problems; succeeds without a `vault/` directory. Safe in CI.
 
 With `--decrypt` (and no `{env}` it uses the application's `APP_ENV`) it also finds the private key (`--variant` or `VAULT_VARIANT` selects the layers) and decrypts every entry that would be loaded.
 It writes nothing and does not touch the config cache; a missing/wrong key or missing variant file exits with 1. This is the deploy preflight.

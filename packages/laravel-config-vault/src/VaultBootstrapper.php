@@ -24,6 +24,59 @@ final class VaultBootstrapper
     /** Commands that never need decrypted values and must work without a key (and must not ask for it at boot). */
     private const array SOFT_COMMANDS = ['config:clear', 'optimize:clear', 'vendor:publish', 'package:discover', 'list', 'help'];
 
+    /**
+     * Names this process loaded from a vault into the (process-wide) Env repository. They are not real environment
+     * overrides, so exports must ignore them. Static like the repository: a second boot finds them already set.
+     *
+     * @var list<string>
+     */
+    private static array $loadedNames = [];
+
+    /** Env marker listing the names loaded from a vault by this process or its ancestors. */
+    public const string MARKER = 'VAULT_LOADED';
+
+    /**
+     * Names loaded from a vault by this process or an ancestor. The static list covers this process; the
+     * VAULT_LOADED marker covers ancestors: the boot writes the values into $_SERVER/$_ENV/putenv, so a child
+     * process (e.g. a worker running `php artisan vault:export staging`) inherits them as if they were real
+     * environment values. The child skips vault loading for vault:* commands and has an empty static list, so
+     * without the marker it would take another environment's secrets for overrides.
+     *
+     * @internal
+     *
+     * @return list<string>
+     */
+    public static function loadedNames(): array
+    {
+        $inherited = array_map(trim(...), explode(',', (string) Env::get(self::MARKER)));
+
+        return array_values(array_unique([...self::$loadedNames, ...array_filter($inherited, static fn (string $name): bool => $name !== '')]));
+    }
+
+    /** @internal for tests */
+    public static function forgetLoadedNames(): void
+    {
+        self::$loadedNames = [];
+        self::writeMarker(null);
+    }
+
+    /**
+     * Written to $_SERVER, $_ENV and putenv directly: the immutable Env repository cannot overwrite a value
+     * inherited from a parent, and the union with the inherited marker has to replace it.
+     */
+    private static function writeMarker(?string $value): void
+    {
+        if ($value === null) {
+            unset($_SERVER[self::MARKER], $_ENV[self::MARKER]);
+            putenv(self::MARKER);
+
+            return;
+        }
+
+        $_SERVER[self::MARKER] = $_ENV[self::MARKER] = $value;
+        putenv(self::MARKER.'='.$value);
+    }
+
     public static function boot(Application $app): void
     {
         $console = $app->runningInConsole();
@@ -86,7 +139,12 @@ final class VaultBootstrapper
 
             $keys = $soft || self::truthy('VAULT_SKIP_ENCRYPTED') ? null : $app->make(KeyResolver::class);
 
-            (new VaultLoader($vault, Env::getRepository(), $keys))->load($env, $variant);
+            $loaded = (new VaultLoader($vault, Env::getRepository(), $keys))->load($env, $variant);
+            self::$loadedNames = array_values(array_unique([...self::$loadedNames, ...$loaded]));
+
+            if (($names = self::loadedNames()) !== []) {
+                self::writeMarker(implode(',', $names));
+            }
         } catch (VaultException $e) {
             self::writeErrorAndDie($e);
         }

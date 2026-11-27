@@ -1,11 +1,37 @@
 // Vite plugin: makes the plain VITE_* / MIX_* entries of the config vault available as import.meta.env.*.
 // Vite reads its env at build time from .env* files and the process env, never from the PHP vault, so this
 // asks `php artisan vault:export` for the matching entries and inlines them with `define`.
-// Real env and .env files win over the vault, exactly like at runtime. Without a vault it does nothing (and never runs PHP).
-import { execFileSync } from 'node:child_process';
+// Real env and .env files win over the vault, exactly like at runtime (their value is the one inlined). "Win" is judged against the
+// env Vite itself loads (its envDir, or the process env only for envDir/envFile false), while APP_ENV / VAULT_VARIANT are read from the
+// Laravel root. Names listed in process.env.VAULT_LOADED (set by a PHP process that booted the vault and spawned this build) are
+// inherited vault values, not real env: they are deleted from process.env as soon as the plugin is created (so the rest of vite.config and
+// other plugins' factories see a clean env) and again at the start of config() (Vite loads its env only after the config hooks), always,
+// also for empty `prefixes` and without a vault/ directory.
+// config() always (also for empty `prefixes` and without a vault/ directory) returns `server.fs.deny` with <Laravel root>/vault/** added, so
+// the dev server never serves the vault files (private keys, *.env). Returning a deny list replaces Vite's default one, so the defaults are
+// repeated. The plugin never touches Vite's envPrefix, so no other .env/process variable
+// becomes client-visible. It always runs `vault:export --public`: nothing is decrypted, encrypted entries (or references to them) fail the
+// build, and warnings PHP prints to stderr (one per line, names only) are forwarded to console.warn.
+// Without a vault, or with an empty `prefixes` list, it does not run PHP.
+import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { loadEnv } from 'vite';
+
+// Vite 7 default server.fs.deny. A user-provided list replaces it (mergeWithDefaults), and a list returned by a plugin is appended to the user's
+// (mergeConfig concatenates arrays), so the defaults must be returned explicitly. Patterns without '/' are matched as **/pattern against absolute paths.
+const defaultDeny = ['.env', '.env.*', '*.{crt,pem}', '**/.git/**'];
+
+const globEscape = (path) => path.replace(/\\/g, '/').replace(/[*?[\]{}()!+@|]/g, '\\$&');
+
+// names a PHP parent process loaded from the vault are not real env: keep Vite from exposing them
+const dropInherited = () => {
+    for (const name of (process.env.VAULT_LOADED ?? '').split(',')) {
+        if (name.trim() !== '') {
+            delete process.env[name.trim()];
+        }
+    }
+};
 
 const hasVault = (dir) => {
     try {
@@ -16,16 +42,34 @@ const hasVault = (dir) => {
 };
 
 export default function configVault(options = {}) {
-    const prefixes = options.prefixes ?? ['VITE_', 'MIX_'];
+    const prefixes = options.prefixes === undefined ? ['VITE_', 'MIX_'] : options.prefixes;
+
+    if (!Array.isArray(prefixes) || prefixes.some((prefix) => typeof prefix !== 'string' || prefix === '')) {
+        throw new Error('[config-vault] the "prefixes" option must be an array of non-empty strings.');
+    }
+
+    dropInherited();
 
     return {
         name: 'config-vault',
 
         config(userConfig, { mode }) {
+            dropInherited();
+
             const root = resolve(options.cwd ?? userConfig.root ?? process.cwd());
 
+            // the dev server must not serve the vault directory (private keys, *.env); mergeConfig appends this to the user's list
+            const userDeny = userConfig.server?.fs?.deny;
+            const deny = [...defaultDeny, `${globEscape(resolve(root, 'vault'))}/**`].filter((pattern) => !(Array.isArray(userDeny) && userDeny.includes(pattern)));
+            const security = { server: { fs: { deny } } };
+
+            // no prefixes means nothing to inline; without --only artisan would export every vault name
+            if (prefixes.length === 0) {
+                return security;
+            }
+
             if (!hasVault(resolve(root, 'vault'))) {
-                return;
+                return security;
             }
 
             // loadEnv with an empty prefix returns .env* files merged with the process env (the process env wins)
@@ -36,7 +80,7 @@ export default function configVault(options = {}) {
             if (!env) {
                 console.warn('[config-vault] vault/ found but APP_ENV is not set; VITE_*/MIX_* values from the vault are skipped.');
 
-                return;
+                return security;
             }
 
             const args = [
@@ -44,32 +88,47 @@ export default function configVault(options = {}) {
                 'vault:export',
                 env,
                 ...(variant ? [`--variant=${variant}`] : []),
+                '--public',
                 ...prefixes.map((prefix) => `--only=${prefix}`),
                 '--format=json',
             ];
             const php = options.php ?? process.env.PHP_BINARY ?? 'php';
+            const result = spawnSync(php, args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+            if (result.error || result.status !== 0) {
+                const output = [result.stderr, result.stdout].filter((part) => typeof part === 'string' && part.trim() !== '').join('\n').trim();
+                const cause = result.error ?? new Error(`exit status ${result.status ?? `signal ${result.signal}`}`);
+
+                throw new Error(`[config-vault] ${php} ${args.join(' ')} failed${output ? `:\n${output}` : ` (${cause.message})`}`, { cause });
+            }
+
             let values;
 
             try {
-                const stdout = execFileSync(php, args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-                values = JSON.parse(stdout);
+                values = JSON.parse(result.stdout);
             } catch (error) {
-                const output = [error.stderr, error.stdout].filter((part) => typeof part === 'string' && part.trim() !== '').join('\n').trim();
-
-                throw new Error(`[config-vault] ${php} ${args.join(' ')} failed${output ? `:\n${output}` : ` (${error.message})`}`, { cause: error });
+                throw new Error(`[config-vault] ${php} ${args.join(' ')} did not return valid JSON (${error.message})`, { cause: error });
             }
 
-            // names Vite already has (.env files, process env) keep their value
-            const own = { ...loadEnv(mode, root, prefixes), ...process.env };
-            const define = {};
-
-            for (const [name, value] of Object.entries(values)) {
-                if (!(name in own)) {
-                    define[`import.meta.env.${name}`] = JSON.stringify(value);
+            for (const line of (result.stderr ?? '').split(/\r?\n/)) {
+                if (line.trim() !== '') {
+                    console.warn(line.startsWith('[config-vault] ') ? line : `[config-vault] ${line}`);
                 }
             }
 
-            return Object.keys(define).length > 0 ? { define } : undefined;
+            // the env Vite itself sees: its envDir (default: its root), or only the process env for envDir/envFile false
+            const viteRoot = resolve(userConfig.root ?? process.cwd());
+            const envDir = userConfig.envFile === false || userConfig.envDir === false ? false : resolve(viteRoot, userConfig.envDir ?? '.');
+            const viteEnv = loadEnv(mode, envDir, '');
+
+            // every exported name is inlined: the value of .env*/process env if Vite has the name, else the vault value
+            const define = {};
+
+            for (const [name, value] of Object.entries(values)) {
+                define[`import.meta.env.${name}`] = JSON.stringify(name in viteEnv ? viteEnv[name] : value);
+            }
+
+            return { ...security, define };
         },
     };
 }

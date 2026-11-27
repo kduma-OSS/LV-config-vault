@@ -10,10 +10,10 @@ use Symfony\Component\Console\Output\OutputInterface;
 class ExportCommand extends VaultCommand
 {
     #[\Override]
-    protected $signature = 'vault:export {env : Environment name} {--variant= : Server variant layer} {--only=* : Export only names starting with this prefix (repeatable, e.g. --only=VITE_)} {--format=dotenv : dotenv or json} {--output= : Write to this file (0600) instead of stdout}';
+    protected $signature = 'vault:export {env : Environment name} {--variant= : Server variant layer} {--only=* : Export only names starting with this prefix (repeatable, e.g. --only=VITE_)} {--format=dotenv : dotenv or json} {--public : For a public JS bundle: never decrypts, fails when a selected entry is or references an encrypted one, warns on stderr about environment values that become public} {--output= : Write to this file (0600) instead of stdout}';
 
     #[\Override]
-    protected $description = 'Export the merged, decrypted config vault as a dotenv file of resolved literal values';
+    protected $description = 'Export the merged, decrypted config vault as a dotenv file of resolved literal values (--public: only what is safe for a JS bundle)';
 
     #[\Override]
     protected function perform(): int
@@ -33,7 +33,18 @@ class ExportCommand extends VaultCommand
         $target = is_string($output) && $output !== '' ? Exporter::resolveOutputPath($output, $this->forbiddenOutputDirectories()) : null;
 
         $exporter = $this->exporter();
-        $chunks = $exporter->chunks($env, $this->variantOption(), $only, $format);
+        $variant = $this->variantOption();
+        $public = (bool) $this->option('public');
+        $chunks = $exporter->chunks($env, $variant, $only, $format, $public);
+
+        if ($public) {
+            // stderr: stdout stays the pure export (e.g. json)
+            $error = $this->output->getErrorStyle();
+
+            foreach ($exporter->publicWarnings($env, $variant, $only) as $warning) {
+                $error->writeln('[config-vault] '.$warning, OutputInterface::OUTPUT_RAW);
+            }
+        }
 
         if ($target === null) {
             foreach ($chunks as $chunk) {
