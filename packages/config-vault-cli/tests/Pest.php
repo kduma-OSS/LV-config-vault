@@ -89,3 +89,37 @@ function editorScenario(?string $binary): void
     // what the editor wrote is what the other commands read
     expect($project->run(['show', 'dev', '--reveal'])->output)->toContain('PLAIN_ONE', $secret);
 }
+
+/** `edit --reveal` over a real socket: one secret is revealed, nothing else ever contains it. */
+function revealScenario(?string $binary): void
+{
+    $project = seededProject($binary);
+    $editor = new EditorSession($project->path('vault'), $binary, '/', ['--reveal']);
+    $editor->login();
+    $data = json_decode($editor->get('/api/matrix')['body'], true);
+    $secret = 's3cret-value';
+
+    expect($data['reveal'])->toBeTrue()
+        ->and($data['revealKey'])->toBeString()
+        ->and($editor->process->getOutput())->toContain('Reveal is enabled: secrets can be shown one at a time in the browser.');
+
+    $headers = ['Cookie' => $editor->cookie, 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $data['csrf']];
+    $body = json_encode(['column' => 'dev', 'name' => 'SECRET']);
+
+    expect($editor->request('POST', '/api/reveal', $headers, $body)['status'])->toBe(403);
+
+    $response = $editor->request('POST', '/api/reveal', $headers + ['X-Vault-Reveal' => $data['revealKey']], $body);
+
+    expect($response['status'])->toBe(200)
+        ->and(json_decode($response['body'], true))->toBe(['column' => 'dev', 'name' => 'SECRET', 'value' => $secret]);
+
+    $other = $editor->get('/api/matrix')['body'].$editor->get('/api/export.csv')['body'];
+    expect($other)->not->toContain($secret)
+        ->and(json_decode($editor->get('/api/matrix')['body'], true))->not->toHaveKey('revealKey');
+
+    $editor->post('/api/quit', $data['csrf'], []);
+    $editor->process->wait();
+
+    expect($editor->process->getExitCode())->toBe(0)
+        ->and($editor->process->getOutput().$editor->process->getErrorOutput())->not->toContain($secret);
+}

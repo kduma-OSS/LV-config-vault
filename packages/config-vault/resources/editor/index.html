@@ -12,12 +12,16 @@
 <header class="toolbar">
   <h1>Config vault <small id="vault-dir"></small></h1>
   <input id="filter" type="search" placeholder="Filter variables" aria-label="Filter variables by name" autocomplete="off">
+  <select id="missing-filter" aria-label="Show only variables missing in a column"></select>
   <form id="add-form" class="add-form" autocomplete="off">
     <input id="add-name" type="text" placeholder="NEW_VARIABLE" aria-label="New variable name" spellcheck="false">
     <select id="add-section" aria-label="Section of the new variable"></select>
     <input id="add-section-name" type="text" placeholder="Section name" aria-label="New section name" hidden>
     <button type="submit">Add variable</button>
   </form>
+  <button id="sections-btn" type="button">Sections…</button>
+  <a id="export-link" class="button" href="/api/export.csv" download>Export CSV</a>
+  <span id="reveal-note" class="hint reveal-note" hidden></span>
   <span class="spacer"></span>
   <button id="preview-btn" type="button" class="primary" disabled>Preview <span id="count" class="count">0</span></button>
   <button id="quit-btn" type="button">Quit</button>

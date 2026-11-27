@@ -10,6 +10,7 @@ use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\LayerEdit;
 use KDuma\ConfigVault\Layer\Position;
 use KDuma\ConfigVault\Layer\RemoveKey;
+use KDuma\ConfigVault\Layer\RemoveSection;
 use KDuma\ConfigVault\Layer\SetValue;
 use KDuma\ConfigVault\Layer\ValueMode;
 use KDuma\ConfigVault\Vault;
@@ -235,6 +236,20 @@ final readonly class SavePlan
                 $edits[] = new RemoveKey($change->name);
                 $top = array_values(array_diff($top, [$change->name]));
                 $defined = array_values(array_diff($defined, [$change->name]));
+
+                continue;
+            }
+
+            if ($change->op === Change::ADD_SECTION) {
+                $edits[] = new AddSection($change->name, $change->before);
+                $sections[] = $change->name;
+
+                continue;
+            }
+
+            if ($change->op === Change::REMOVE_SECTION) {
+                $edits[] = new RemoveSection($change->name);
+                $sections = array_values(array_diff($sections, [$change->name]));
 
                 continue;
             }

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use KDuma\ConfigVault\KeyPair;
+use KDuma\ConfigVault\Vault;
 use KDuma\LaravelConfigVault\Commands\EditCommand;
 use KDuma\LaravelConfigVault\Tests\Integration\EditorSession;
 
@@ -36,6 +37,10 @@ it('validates its options', function (array $option, string $message): void {
     'port too high' => [['--port', '70000'], '--port'],
     'port negative' => [['--port', '-1'], '--port'],
     'port text' => [['--port', 'http'], '--port'],
+    'key ttl zero' => [['--key-ttl', '0'], '--key-ttl'],
+    'key ttl huge' => [['--key-ttl', '9223372036854775807'], '--key-ttl'],
+    'key ttl over a day' => [['--key-ttl', '1441'], '--key-ttl'],
+    'key ttl text' => [['--key-ttl', 'long'], '--key-ttl'],
 ]);
 
 it('reports a port that is already in use readably', function (): void {
@@ -148,4 +153,56 @@ it('opens the browser through a private launcher file, never with the token in a
 it('escapes the URL in the launcher page', function (): void {
     expect(EditCommand::launcherHtml('http://127.0.0.1:1/?a=1&b="x"<'))
         ->toContain('url=http://127.0.0.1:1/?a=1&amp;b=&quot;x&quot;&lt;"');
+});
+
+it('reveals one secret of a Testbench application only with --reveal and warns about it', function (): void {
+    $base = sys_get_temp_dir().'/vault-edit-'.bin2hex(random_bytes(4));
+    mkdir($base.'/bootstrap/cache', 0777, true);
+    mkdir($base.'/vault');
+    $pair = KeyPair::generate();
+    file_put_contents($base.'/vault/dev.public.key', $pair->publicKey()."\n");
+    $secret = 'reveal-secret-value-77ab';
+    file_put_contents($base.'/vault/dev.env', 'TOKEN='.(new Vault($base.'/vault'))->encrypt('dev', 'TOKEN', $secret)."\n");
+    $env = ['VAULT_DECRYPTION_KEY_DEV' => $pair->secretKey()];
+
+    try {
+        $plain = new EditorSession($base, $env);
+        $plain->login();
+        $data = json_decode($plain->get('/api/matrix')['body'], true);
+        $plain->post('/api/quit', $data['csrf'], []);
+        $plain->process->wait();
+
+        expect($data['reveal'])->toBeFalse()->and($data)->not->toHaveKey('revealKey')
+            ->and($plain->process->getOutput())->not->toContain('Reveal is enabled');
+
+        $editor = new EditorSession($base, $env, '--reveal', '--key-ttl=1');
+        $editor->login();
+        $data = json_decode($editor->get('/api/matrix')['body'], true);
+        $response = $editor->request('POST', '/api/reveal', [
+            'Cookie' => $editor->cookie,
+            'Content-Type' => 'application/json',
+            'X-Vault-CSRF' => $data['csrf'],
+            'X-Vault-Reveal' => $data['revealKey'],
+        ], json_encode(['column' => 'dev', 'name' => 'TOKEN']));
+
+        expect($data['reveal'])->toBeTrue()
+            ->and($response['status'])->toBe(200)
+            ->and(json_decode($response['body'], true)['value'])->toBe($secret);
+
+        $editor->post('/api/quit', $data['csrf'], []);
+        $editor->process->wait();
+
+        expect($editor->process->getOutput())->toContain('Reveal is enabled: secrets can be shown one at a time in the browser.')
+            ->not->toContain($secret)->not->toContain($pair->secretKey())
+            ->and($editor->process->getErrorOutput())->not->toContain($secret);
+    } finally {
+        foreach (glob($base.'/{vault/{,.}*,bootstrap/cache/*}', GLOB_BRACE) ?: [] as $path) {
+            is_file($path) && unlink($path);
+        }
+
+        @rmdir($base.'/vault');
+        @rmdir($base.'/bootstrap/cache');
+        @rmdir($base.'/bootstrap');
+        @rmdir($base);
+    }
 });

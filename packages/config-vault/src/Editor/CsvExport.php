@@ -1,0 +1,59 @@
+<?php
+
+declare(strict_types=1);
+
+namespace KDuma\ConfigVault\Editor;
+
+use KDuma\ConfigVault\Matrix\CellState;
+use KDuma\ConfigVault\Matrix\Matrix;
+use KDuma\ConfigVault\Matrix\MatrixCell;
+
+/**
+ * The matrix as CSV (RFC 4180, CRLF, UTF-8 without BOM): section, name and one column per layer. Encrypted cells show
+ * the key id and fingerprint only. Fields that a spreadsheet would read as a formula get a leading apostrophe.
+ */
+final class CsvExport
+{
+    public static function render(Matrix $matrix): string
+    {
+        $ids = array_map(static fn ($column): string => $column->id, $matrix->columns());
+        $lines = [self::line(['section', 'name', ...$ids])];
+
+        foreach ($matrix->rows() as $row) {
+            $fields = [$row->section ?? '', $row->name];
+
+            foreach ($ids as $id) {
+                $fields[] = self::cell($matrix->cell($row->name, $id));
+            }
+
+            $lines[] = self::line($fields);
+        }
+
+        return implode('', $lines);
+    }
+
+    private static function cell(MatrixCell $cell): string
+    {
+        return match ($cell->state) {
+            CellState::Plain => $cell->binary ? sprintf('not UTF-8 fp=%s', $cell->fingerprint ?? '') : ($cell->value ?? ''),
+            CellState::Encrypted => sprintf('encrypted kid=%s fp=%s', $cell->kid ?? '', $cell->fingerprint ?? ''),
+            CellState::Inherited => 'inherited from '.($cell->inheritedFrom ?? ''),
+            CellState::Missing => '',
+        };
+    }
+
+    /** @param  list<string>  $fields */
+    private static function line(array $fields): string
+    {
+        return implode(',', array_map(self::field(...), $fields))."\r\n";
+    }
+
+    private static function field(string $value): string
+    {
+        if ($value !== '' && str_contains("=+-@\t\r", $value[0])) {
+            $value = "'".$value;
+        }
+
+        return preg_match('/[",\r\n]/', $value) === 1 ? '"'.str_replace('"', '""', $value).'"' : $value;
+    }
+}

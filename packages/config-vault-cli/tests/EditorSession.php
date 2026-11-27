@@ -20,11 +20,14 @@ final class EditorSession
     /** Everything the server answered, to assert that no secret was ever sent. */
     public string $transcript = '';
 
-    /** @param string|null $binary Script or PHAR to run; default: the entry script of this checkout */
-    public function __construct(string $vaultDirectory, ?string $binary = null, string $cwd = '/')
+    /**
+     * @param  string|null  $binary  Script or PHAR to run; default: the entry script of this checkout
+     * @param  list<string>  $options  more options of `edit`, e.g. --reveal
+     */
+    public function __construct(string $vaultDirectory, ?string $binary = null, string $cwd = '/', array $options = [])
     {
         $binary ??= dirname(__DIR__).'/config-vault';
-        $this->process = new Process([PHP_BINARY, $binary, '--no-ansi', '--no-interaction', 'edit', '--idle=1', '--port=0', '--vault-dir='.$vaultDirectory], $cwd, null, null, 60);
+        $this->process = new Process([PHP_BINARY, $binary, '--no-ansi', '--no-interaction', 'edit', '--idle=1', '--port=0', '--vault-dir='.$vaultDirectory, ...$options], $cwd, null, null, 60);
         $this->process->start();
 
         $deadline = microtime(true) + 30;

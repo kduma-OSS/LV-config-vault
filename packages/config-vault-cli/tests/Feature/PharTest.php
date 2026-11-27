@@ -145,3 +145,7 @@ it('ships no tests of its dependencies and declares what it enforces (phar)', fu
 it('serves the editor over a real socket and saves changes (phar)', function () {
     editorScenario(phar());
 });
+
+it('reveals one secret with --reveal (phar)', function () {
+    revealScenario(phar());
+});

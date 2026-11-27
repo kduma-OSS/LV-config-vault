@@ -8,6 +8,7 @@ use KDuma\ConfigVault\Editor\Http\Request;
 use KDuma\ConfigVault\Editor\Http\Response;
 use KDuma\ConfigVault\Editor\Http\Server;
 use KDuma\ConfigVault\Editor\Security\Guard;
+use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
 
 final class Editor
@@ -16,13 +17,35 @@ final class Editor
      * Serves the editor for $vault until it is quit, idle or interrupted. Returns the exit code (0).
      *
      * @param  callable(string): void  $say  receives the start URL and the final line, nothing else is ever output
+     * @param  ?KeyResolver  $keys  required when $options->reveal is on; forgotten after the key TTL and on exit
+     *
+     * @throws \InvalidArgumentException when reveal is on without a key resolver
      */
-    public static function run(Vault $vault, EditorOptions $options, callable $say): int
+    public static function run(Vault $vault, EditorOptions $options, callable $say, ?KeyResolver $keys = null): int
     {
+        if ($options->reveal && $keys === null) {
+            throw new \InvalidArgumentException('Reveal needs a key resolver.');
+        }
+
+        $reveal = $options->reveal ? $keys : null;
+        $ttl = new KeyTtl;
+
         return self::serve(
             $options,
-            static fn (Server $server): \Closure => (new EditorApi($vault, onQuit: static fn () => $server->stopAfterResponse(), idleSeconds: $options->idleSeconds))->handle(...),
+            static fn (Server $server): \Closure => (new EditorApi(
+                $vault,
+                onQuit: static fn () => $server->stopAfterResponse(),
+                keys: $reveal,
+                onReveal: $ttl->touch(...),
+                idleSeconds: $options->idleSeconds,
+            ))->handle(...),
             $say,
+            $reveal === null ? null : static function () use ($reveal, $options, $ttl): void {
+                if ($ttl->expired($options->keyTtlSeconds)) {
+                    $reveal->forget();
+                }
+            },
+            $reveal === null ? null : static fn () => $reveal->forget(),
         );
     }
 
@@ -31,8 +54,10 @@ final class Editor
      *
      * @param  \Closure(Server): (\Closure(Request, string): Response)  $app
      * @param  callable(string): void  $say
+     * @param  ?\Closure(): void  $onTick
+     * @param  ?\Closure(): void  $onStop
      */
-    public static function serve(EditorOptions $options, \Closure $app, callable $say): int
+    public static function serve(EditorOptions $options, \Closure $app, callable $say, ?\Closure $onTick = null, ?\Closure $onStop = null): int
     {
         $server = new Server($options);
         $port = $server->listen();
@@ -42,7 +67,7 @@ final class Editor
         $say(sprintf('Vault editor: http://127.0.0.1:%d/?token=%s', $port, $token));
         $say(sprintf('Press Ctrl+C to stop (stops by itself after %s without requests).', self::duration($options->idleSeconds)));
 
-        $reason = $server->serve($guard);
+        $reason = $server->serve($guard, $onTick, $onStop);
 
         $say(sprintf('Vault editor stopped (%s).', $reason));
 

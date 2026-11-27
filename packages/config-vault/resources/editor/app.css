@@ -115,3 +115,11 @@ dialog h2 { margin: 0; padding: 10px 14px; font-size: 15px; border-bottom: 1px s
 .overlay { position: fixed; inset: 0; z-index: 30; background: rgba(20,23,29,.8); display: flex; align-items: center; justify-content: center; }
 .overlay p { background: var(--panel); padding: 18px 24px; border-radius: 8px; font-size: 15px; max-width: 480px; margin: 0; }
 .ping-text { margin: 0; padding: 6px 10px; color: var(--danger); font-weight: 600; }
+
+a.button { background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 3px 9px; color: inherit; text-decoration: none; }
+a.button:hover { border-color: var(--accent); }
+.revealed { font: 12px var(--mono); background: var(--pending); border: 1px dashed var(--pending-line); border-radius: 4px; padding: 0 5px; user-select: all; max-width: 220px; overflow-wrap: anywhere; }
+.reveal-note { color: var(--danger); }
+.rm-all { opacity: .5; margin-left: 4px; }
+.grid th.name:hover .rm-all { opacity: 1; }
+.sec-form { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 12px; }

@@ -9,7 +9,7 @@ use KDuma\ConfigVault\VaultException;
 
 /**
  * The validated, typed form of the JSON "changes" of a request. Nothing is encrypted or written here.
- * To add an operation (PR 4: sections) add it to OPERATIONS, a case in parseOne() and a matching edit in SavePlan.
+ * To add an operation add it to OPERATIONS, a case in parseOne() and a matching edit in SavePlan.
  *
  * @implements \IteratorAggregate<int, Change>
  */
@@ -18,6 +18,8 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
     private const array OPERATIONS = [
         Change::SET => ['op', 'column', 'name', 'value', 'mode', 'section', 'after'],
         Change::REMOVE => ['op', 'column', 'name'],
+        Change::ADD_SECTION => ['op', 'column', 'name', 'before'],
+        Change::REMOVE_SECTION => ['op', 'column', 'name'],
     ];
 
     private const array MODES = [Change::LITERAL, Change::EXPRESSION, Change::SECRET];
@@ -95,8 +97,13 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
         [$env, $variant] = $columns[$column];
 
         $name = $item['name'] ?? null;
+        $before = null;
+        $isSectionOp = $op === Change::ADD_SECTION || $op === Change::REMOVE_SECTION;
 
-        if (! is_string($name) || ! Vault::isValidVariableName($name)) {
+        if ($isSectionOp) {
+            $name = self::sectionName($name, 'name', $where);
+            $before = $op === Change::ADD_SECTION ? self::sectionName($item['before'] ?? null, 'before', $where, true) : null;
+        } elseif (! is_string($name) || ! Vault::isValidVariableName($name)) {
             throw new VaultException(sprintf('Vault: %s has an invalid variable name (use A-Z, 0-9 and _).', $where));
         }
 
@@ -106,12 +113,17 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
             throw new VaultException(sprintf('Vault: %s is a symbolic link; edit it by hand.', basename($path)));
         }
 
-        self::assertEditable($vault, $path, $name, $where);
-
-        if ($op === Change::REMOVE) {
-            return new Change($op, $column, basename($path), $path, $env, $name);
+        if ($isSectionOp) {
+            return new Change($op, $column, basename($path), $path, $env, (string) $name, before: $before);
         }
 
+        self::assertEditable($vault, $path, (string) $name, $where);
+
+        if ($op === Change::REMOVE) {
+            return new Change($op, $column, basename($path), $path, $env, (string) $name);
+        }
+
+        $name = (string) $name;
         $value = $item['value'] ?? null;
         $mode = $item['mode'] ?? Change::LITERAL;
 
@@ -135,18 +147,32 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
             throw new VaultException(sprintf('Vault: %s sets a plain value starting with "vault:" (that prefix marks encrypted values).', $where));
         }
 
-        $section = self::optionalString($item, 'section', $where);
+        $section = self::sectionName($item['section'] ?? null, 'section', $where, true);
         $after = self::optionalString($item, 'after', $where);
-
-        if ($section !== null && (trim($section) === '' || strlen($section) > 200 || preg_match('/[\x00-\x1F\x7F]/', $section) === 1 || str_contains($section, '=='))) {
-            throw new VaultException(sprintf('Vault: %s has an invalid section name.', $where));
-        }
 
         if ($after !== null && ! Vault::isValidVariableName($after)) {
             throw new VaultException(sprintf('Vault: %s has an invalid "after" name.', $where));
         }
 
-        return new Change($op, $column, basename($path), $path, $env, $name, $value, $mode, $section === null ? null : trim($section), $after);
+        return new Change($op, $column, basename($path), $path, $env, $name, $value, $mode, $section, $after);
+    }
+
+    /** A valid section name (trimmed), or null when it is optional and absent. */
+    private static function sectionName(mixed $value, string $field, string $where, bool $optional = false): ?string
+    {
+        if ($value === null && $optional) {
+            return null;
+        }
+
+        if (! is_string($value)) {
+            throw new VaultException(sprintf('Vault: %s has a missing or non-string "%s".', $where, $field));
+        }
+
+        if (trim($value) === '' || strlen($value) > 200 || preg_match('/[\x00-\x1F\x7F]/', $value) === 1 || str_contains($value, '==')) {
+            throw new VaultException(sprintf('Vault: %s has an invalid section name.', $where));
+        }
+
+        return trim($value);
     }
 
     /** A value that is not valid UTF-8 cannot be shown, so it is never overwritten or removed through the editor. */
@@ -188,7 +214,7 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
     /**
      * @return array<string, array{0: ?string, 1: ?string}> column id => [env, variant] of the columns that exist in the matrix
      */
-    private static function columns(Vault $vault): array
+    public static function columns(Vault $vault): array
     {
         $columns = ['default' => [null, null]];
 
