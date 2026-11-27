@@ -17,8 +17,8 @@ final class LineDiff
             return '';
         }
 
-        $a = self::lines($old);
-        $b = self::lines($new);
+        $a = self::lines(self::printable($old));
+        $b = self::lines(self::printable($new));
         $ops = count($a) * count($b) > self::MAX_CELLS ? self::replaceAll($a, $b) : self::script($a, $b);
         $out = '--- a/'.$file."\n+++ b/".$file."\n";
 
@@ -27,6 +27,22 @@ final class LineDiff
         }
 
         return $out;
+    }
+
+    /** Invalid UTF-8 bytes become U+FFFD: for display only, the diff is never applied. */
+    private static function printable(string $text): string
+    {
+        if (mb_check_encoding($text, 'UTF-8')) {
+            return $text;
+        }
+        $previous = mb_substitute_character();
+        mb_substitute_character(0xFFFD);
+
+        try {
+            return mb_scrub($text, 'UTF-8');
+        } finally {
+            mb_substitute_character($previous);
+        }
     }
 
     /** @return list<string> lines with their line break */

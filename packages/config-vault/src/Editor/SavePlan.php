@@ -258,6 +258,7 @@ final readonly class SavePlan
                     $top[] = $change->name;
                 } else {
                     $position = Position::end();
+                    $top[] = $change->name; // later unsectioned keys go after this one
                 }
             }
             $defined[] = $change->name;
@@ -285,10 +286,17 @@ final readonly class SavePlan
         try {
             $source = $this->vault->directory();
 
-            // the same inputs for the check before and after the edits: symbolic links to layer or key files are skipped,
+            // the same inputs for the check before and after the edits: symbolic links to layer files are skipped,
             // .gitignore is copied by content (it is not vault data), so a link there does not look like missing patterns
-            foreach ([...(glob($source.'/*.env') ?: []), ...(glob($source.'/*.public.key') ?: [])] as $file) {
+            foreach (glob($source.'/*.env') ?: [] as $file) {
                 if (is_file($file) && ! is_link($file)) {
+                    $this->copy($file, $tmp.'/'.basename($file));
+                }
+            }
+
+            // public keys are not secret and Vault::encrypt() reads them through links: copied by content, like .gitignore
+            foreach (glob($source.'/*.public.key') ?: [] as $file) {
+                if (is_file($file)) {
                     $this->copy($file, $tmp.'/'.basename($file));
                 }
             }

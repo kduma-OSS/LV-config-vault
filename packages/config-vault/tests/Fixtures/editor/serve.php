@@ -3,10 +3,11 @@
 declare(strict_types=1);
 
 // Test fixture: serves the editor HTTP layer in a separate process.
-// Usage: php serve.php <vault dir> <idle seconds> [app=stub|real] [read-timeout=<s>] [max-header=<bytes>] [max-body=<bytes>]
+// Usage: php serve.php <vault dir> <idle seconds> [app=stub|real] [slow-save=<ms> (real app: sleeps before every save, to test the UI while it is in flight)] [read-timeout=<s>] [max-header=<bytes>] [max-body=<bytes>]
 // The stub application has GET / and /api/matrix (csrf), GET /api/slow (blocks 0.6 s), POST /api/echo (body length) and POST /api/quit.
 
 use KDuma\ConfigVault\Editor\Editor;
+use KDuma\ConfigVault\Editor\EditorApi;
 use KDuma\ConfigVault\Editor\EditorOptions;
 use KDuma\ConfigVault\Editor\Http\Request;
 use KDuma\ConfigVault\Editor\Http\Response;
@@ -35,6 +36,21 @@ $say = static function (string $line): void {
     fwrite(STDOUT, $line."\n");
     fflush(STDOUT);
 };
+
+if (($args['app'] ?? 'stub') === 'real' && isset($args['slow-save'])) {
+    $vault = new Vault($directory);
+    exit(Editor::serve($options, static function (Server $server) use ($vault, $options, $args): Closure {
+        $api = new EditorApi($vault, onQuit: static fn () => $server->stopAfterResponse(), idleSeconds: $options->idleSeconds);
+
+        return static function (Request $request, string $csrf) use ($api, $args): Response {
+            if ($request->method === 'POST' && $request->path === '/api/save') {
+                usleep((int) $args['slow-save'] * 1000);
+            }
+
+            return $api->handle($request, $csrf);
+        };
+    }, $say));
+}
 
 if (($args['app'] ?? 'stub') === 'real') {
     exit(Editor::run(new Vault($directory), $options, $say));

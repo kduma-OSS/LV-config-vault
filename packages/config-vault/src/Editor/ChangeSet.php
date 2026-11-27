@@ -106,6 +106,8 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
             throw new VaultException(sprintf('Vault: %s is a symbolic link; edit it by hand.', basename($path)));
         }
 
+        self::assertEditable($vault, $path, $name, $where);
+
         if ($op === Change::REMOVE) {
             return new Change($op, $column, basename($path), $path, $env, $name);
         }
@@ -145,6 +147,24 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
         }
 
         return new Change($op, $column, basename($path), $path, $env, $name, $value, $mode, $section === null ? null : trim($section), $after);
+    }
+
+    /** A value that is not valid UTF-8 cannot be shown, so it is never overwritten or removed through the editor. */
+    private static function assertEditable(Vault $vault, string $path, string $name, string $where): void
+    {
+        if (! is_file($path)) {
+            return;
+        }
+
+        try {
+            $current = $vault->readLayer($path)[$name] ?? null;
+        } catch (VaultException) {
+            return; // the file does not parse: the save reports that
+        }
+
+        if ($current !== null && ! $current->encrypted && ! mb_check_encoding($current->rawValue, 'UTF-8')) {
+            throw new VaultException(sprintf('Vault: %s changes %s in %s, whose value is not valid UTF-8; edit the file by hand.', $where, $name, basename($path)));
+        }
     }
 
     /** @param  array<mixed>  $item */

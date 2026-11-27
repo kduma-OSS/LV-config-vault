@@ -329,3 +329,46 @@ it('does not leak file content in parse errors', function (): void {
         ->and(json_encode($data['problems']))->not->toContain('hunter2')
         ->and(json_encode($data['problems']))->toContain('production.env');
 });
+
+it('serves the matrix with other layers intact when a value is not valid UTF-8', function (): void {
+    ($this->write)('production.env', "APP=prod\nLATIN=caf\xE9\n");
+    [$status, $data] = apiCall($this->api, 'GET', '/api/matrix');
+    $rows = array_column($data['matrix']['rows'], null, 'name');
+
+    expect($status)->toBe(200)
+        ->and($rows['LATIN']['cells']['production']['binary'])->toBeTrue()
+        ->and($rows['LATIN']['cells']['production']['value'])->toBeNull()
+        ->and($rows['APP']['cells']['production']['value'])->toBe('prod')
+        ->and($rows['APP']['cells']['default']['value'])->toBe('base');
+});
+
+it('refuses to set or remove a key whose value is not valid UTF-8 and keeps the bytes', function (): void {
+    $bytes = "APP=prod\nLATIN=caf\xE9\n";
+    ($this->write)('production.env', $bytes);
+    $etags = ['production.env' => ($this->etag)('production.env')];
+
+    foreach ([
+        ['op' => 'set', 'column' => 'production', 'name' => 'LATIN', 'value' => 'x'],
+        ['op' => 'remove', 'column' => 'production', 'name' => 'LATIN'],
+    ] as $change) {
+        [$status, $data] = ($this->post)('/api/save', ['etags' => $etags, 'changes' => [$change]]);
+
+        expect($status)->toBe(422)
+            ->and(implode(' ', $data['messages']))->toContain('LATIN')->toContain('UTF-8');
+    }
+
+    expect(file_get_contents($this->dir.'/production.env'))->toBe($bytes);
+});
+
+it('previews a change in a file that has a value that is not valid UTF-8', function (): void {
+    ($this->write)('production.env', "APP=prod\nLATIN=caf\xE9\n");
+    [$status, $data] = ($this->post)('/api/preview', ['etags' => ['production.env' => ($this->etag)('production.env')], 'changes' => [['op' => 'set', 'column' => 'production', 'name' => 'APP', 'value' => 'new']]]);
+
+    expect($status)->toBe(200)
+        ->and($data['files'][0]['diff'])->toContain('+APP=new')->toContain("LATIN=caf\u{FFFD}");
+
+    [$status] = ($this->post)('/api/save', ['etags' => ['production.env' => ($this->etag)('production.env')], 'changes' => [['op' => 'set', 'column' => 'production', 'name' => 'APP', 'value' => 'new']]]);
+
+    expect($status)->toBe(200)
+        ->and(file_get_contents($this->dir.'/production.env'))->toBe("APP=new\nLATIN=caf\xE9\n");
+});

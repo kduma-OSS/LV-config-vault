@@ -341,6 +341,12 @@
 
     switch (cell.state) {
       case 'plain': {
+        if (cell.binary) {
+          box.append(el('span', { class: 'val static empty', title: 'The value is not valid UTF-8; edit the file by hand', text: '(not UTF-8 — edit the file by hand)' }));
+          const fb = fpBadge(cell.fingerprint);
+          if (fb) box.append(fb);
+          break;
+        }
         const value = cell.value ?? '';
         const v = el('button', { class: 'val' + (value === '' ? ' empty' : ''), type: 'button', title: value, text: value === '' ? '(empty)' : value, 'aria-label': 'Edit ' + label });
         if (canEdit) v.addEventListener('click', () => startEdit(col, row, 'plain'));
@@ -375,7 +381,9 @@
         td.classList.add('inherited');
         const origin = cell.inheritedFrom ? (row.cells[cell.inheritedFrom] || null) : null;
         box.append(el('span', { class: 'origin', text: '↑ ' + (cell.inheritedFrom || '?') }));
-        if (origin && origin.state === 'plain') {
+        if (origin && origin.binary) {
+          box.append(el('span', { class: 'val static empty', title: 'The value is not valid UTF-8; edit the file by hand', text: '(not UTF-8 — edit the file by hand)' }));
+        } else if (origin && origin.state === 'plain') {
           const value = origin.value ?? '';
           box.append(el('span', { class: 'val static', title: value, text: value === '' ? '(empty)' : value }));
         } else if (origin && origin.state === 'encrypted') {
@@ -517,7 +525,7 @@
 
   async function preview() {
     if (!state.queue.length) return;
-    const snap = { payload: payload(), rev: state.rev };
+    const snap = { payload: payload(), rev: state.rev, ids: state.queue.map((c) => c.id) };
     const { status, ok, json } = await api('/api/preview', snap.payload);
     if (state.rev !== snap.rev) {
       for (const c of snap.payload.changes) wipe(c);
@@ -567,14 +575,16 @@
     if (status === 409) return conflict(json);
     if (status === 422) return invalid(json);
     if (!ok || !json) { setModal('Save failed', [el('p', { class: 'msg-error', text: 'The server could not save the changes.' })]); return; }
+    // only the changes that were sent are done; whatever was queued while the request was in flight stays
     clearSnapshot();
-    for (const c of state.queue) wipe(c);
-    state.queue.length = 0;
+    const sent = new Set(snap.ids);
+    for (const c of state.queue) if (sent.has(c.id)) wipe(c);
+    state.queue = state.queue.filter((c) => !sent.has(c.id));
     state.rev++;
-    state.newRows.length = 0;
+    state.newRows = state.newRows.filter((r) => state.queue.some((c) => c.name === r.name));
     state.editing = null;
     adoptMatrix(json.matrix);
-    $('modal').close();
+    if ($('modal').open) $('modal').close();
     render();
     toast('Saved: ' + (json.saved || []).join(', '));
     guarded(async () => {

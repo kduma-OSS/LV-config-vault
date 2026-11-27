@@ -49,7 +49,7 @@ final readonly class Response
      */
     public static function json(int $status, #[\SensitiveParameter] array $data): self
     {
-        $body = json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $body = json_encode($data, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 
         return new self($status, ['Content-Type' => 'application/json; charset=utf-8'], $body);
     }

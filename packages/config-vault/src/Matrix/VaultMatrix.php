@@ -123,6 +123,10 @@ final class VaultMatrix
             return new MatrixCell($state, null, false, KeyPair::ciphertextKeyId($entry->rawValue), KeyPair::ciphertextFingerprint($entry->rawValue), $inheritedFrom);
         }
 
+        if (! mb_check_encoding($entry->rawValue, 'UTF-8')) {
+            return new MatrixCell($state, null, false, null, KeyPair::fingerprint($entry->rawValue), $inheritedFrom, true);
+        }
+
         return new MatrixCell(
             $state,
             $entry->rawValue,

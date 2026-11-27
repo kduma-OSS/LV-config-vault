@@ -217,3 +217,33 @@ it('still blocks a real new problem when .gitignore is a link', function (): voi
         unlink($real);
     }
 });
+
+it('saves the first secret of an environment whose public key is a symbolic link', function (): void {
+    $real = sys_get_temp_dir().'/vault-sp-pk-'.bin2hex(random_bytes(4));
+    rename($this->dir.'/production.public.key', $real);
+    symlink($real, $this->dir.'/production.public.key');
+
+    try {
+        $result = $this->plan->save(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'S', 'value' => 'x', 'mode' => 'secret']]));
+    } finally {
+        unlink($this->dir.'/production.public.key');
+        unlink($real);
+    }
+
+    expect($result->saved)->toBe(['production.env'])
+        ->and(file_get_contents($this->dir.'/production.env'))->toContain('S=vault:v1:');
+});
+
+it('keeps unsectioned keys in queue order in an empty layer even when a section is added between them', function (): void {
+    file_put_contents($this->dir.'/staging.env', '');
+    $result = $this->plan->save(['staging.env' => ($this->etag)('staging.env')], ($this->changes)([
+        ['op' => 'set', 'column' => 'staging', 'name' => 'A', 'value' => '1'],
+        ['op' => 'set', 'column' => 'staging', 'name' => 'S1', 'value' => '2', 'section' => 'Sec'],
+        ['op' => 'set', 'column' => 'staging', 'name' => 'B', 'value' => '${A}'],
+    ]));
+    $content = (string) file_get_contents($this->dir.'/staging.env');
+
+    expect($result->saved)->toBe(['staging.env'])
+        ->and(strpos($content, 'A=1'))->toBeLessThan((int) strpos($content, 'B='))
+        ->and(strpos($content, 'B='))->toBeLessThan((int) strpos($content, 'S1=2'));
+});

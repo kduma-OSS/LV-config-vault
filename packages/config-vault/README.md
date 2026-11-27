@@ -218,12 +218,13 @@ $editor->apply($path, [
 $matrix = VaultMatrix::build($vault);
 $matrix->columns();                       // default, then each environment followed by its variants: id, env, variant, file, exists, etag, editable, reason
 $matrix->rows();                          // MatrixRow: name, section, comments, in the row order described above
-$cell = $matrix->cell('MAIL_HOST', 'production.web');   // MatrixCell: state (plain|encrypted|inherited|missing), value, expression, kid, fingerprint, inheritedFrom
+$cell = $matrix->cell('MAIL_HOST', 'production.web');   // MatrixCell: state (plain|encrypted|inherited|missing), value, expression, kid, fingerprint, inheritedFrom, binary
 json_encode($matrix->toArray());
 ```
 
 Inheritance is `{env}.{variant}` -> `{env}` -> `default`. Only plain values are exposed (`value`); encrypted cells carry `kid` and `fingerprint` only, so the model
-cannot leak a secret. A layer that cannot be read is a column with `editable = false` and a `reason`, and contributes no values.
+cannot leak a secret. A plain value that is not valid UTF-8 has `value = null` and `binary = true` (the fingerprint is kept, inherited cells too); the editor shows it read-only and
+refuses (422) to set or remove such a key, so its bytes are never overwritten through the editor. A layer that cannot be read is a column with `editable = false` and a `reason`, and contributes no values.
 
 Also: `VaultFileEditor` (comment-preserving edits and the round-trip check), `AtomicFile` (write through a temp file with the final mode), `VaultException`
 (messages contain key names and paths, never values or keys).
@@ -255,7 +256,7 @@ The commands `vault:edit` (Laravel package) and `edit` (CLI) wrap it. The static
 - Secrets are write-only: no plaintext of an encrypted value and no private key is ever sent to the browser. A new secret travels once from the browser to the process, is encrypted there
   with the public key of the environment and never echoed; the UI only shows `kid` and a fingerprint.
 - Saving is a preview/save flow: changes are rendered per file (comments preserved), compared by etag with the files on disk (409 when they changed), and the result is validated with
-  `Vault::check()` on a temporary copy (without any private key; the checks before and after the edit see the same files, symbolic links to layer or key files are left out, `.gitignore` is read by content);
+  `Vault::check()` on a temporary copy (without any private key; the checks before and after the edit see the same files, symbolic links to layer files are left out, `.gitignore` and `*.public.key` are read by content);
   only problems introduced by the change block the save (422). A save is all-or-nothing across files: under an exclusive lock on `vault/.vault-lock` (gitignored by `.vault-*`, never deleted) the etags are checked
   again, every file is staged in a temporary file and then renamed; when a rename fails the files already replaced are restored and the save fails with "nothing was saved". Concurrent saves are serialised by the lock,
   the later one gets a 409. The UI saves exactly the changes that the shown preview was made from: any change of the queue after the preview closes it and requires a new preview.
@@ -273,7 +274,7 @@ All JSON is UTF-8. `GET /`, `/app.js`, `/app.css` are the UI; anything else unkn
 | `POST /api/quit` | `{}` and the server stops |
 
 A change is `{op: "set", column, name, value, mode: "literal"|"expression"|"secret", section?, after?}` or `{op: "remove", column, name}`; `column` is `default`, `{env}` or `{env}.{variant}`.
-A new key without `section`/`after` is placed outside every section: after the last entry above the first section header, or (when the file has only sections) before the first header.
+In the diff of a preview, bytes that are not valid UTF-8 are shown as U+FFFD (display only). A new key without `section`/`after` is placed outside every section: after the last entry above the first section header, or (when the file has only sections) before the first header.
 
 ## Security notes
 

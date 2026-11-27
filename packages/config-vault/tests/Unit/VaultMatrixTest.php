@@ -187,3 +187,22 @@ it('handles all-digit names (PHP int array keys)', function (): void {
         ->and($matrix->cell('123', $column)->value)->toBe('5')
         ->and(json_encode($matrix->toArray()))->toContain('"name":"123"');
 });
+
+it('exposes a value that is not valid UTF-8 as a binary cell without a value, also when inherited', function (): void {
+    ($this->write)('default.env', "LATIN=caf\xE9\nOK=fine\n");
+    ($this->write)('production.env', "OTHER=1\n");
+    $matrix = VaultMatrix::build($this->vault);
+    $own = $matrix->cell('LATIN', 'default');
+    $inherited = $matrix->cell('LATIN', 'production');
+    $json = json_encode($matrix->toArray(), JSON_THROW_ON_ERROR);
+
+    expect($own->value)->toBeNull()
+        ->and($own->binary)->toBeTrue()
+        ->and($own->fingerprint)->toBe(KeyPair::fingerprint("caf\xE9"))
+        ->and($inherited->binary)->toBeTrue()
+        ->and($inherited->value)->toBeNull()
+        ->and($inherited->inheritedFrom)->toBe('default')
+        ->and($matrix->cell('OK', 'default')->binary)->toBeFalse()
+        ->and($matrix->cell('OK', 'default')->value)->toBe('fine')
+        ->and($json)->toContain('"binary":true');
+});
