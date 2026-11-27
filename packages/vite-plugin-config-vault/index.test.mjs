@@ -4,7 +4,7 @@ import { chmodSync, readFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
-import { build } from 'vite';
+import { build, createServer, mergeConfig } from 'vite';
 import configVault from './index.js';
 
 let dir;
@@ -13,16 +13,17 @@ const saved = { ...process.env };
 // a fake "php": records its arguments and prints $FAKE_JSON (or fails with $FAKE_FAIL)
 const fakePhp = () => {
     const file = join(dir, 'fake-php');
-    writeFileSync(file, '#!/bin/sh\necho "$@" > "$(dirname "$0")/args"\nif [ -n "$FAKE_FAIL" ]; then echo "boom" >&2; exit 3; fi\nprintf "%s" "$FAKE_JSON"\n');
+    writeFileSync(file, '#!/bin/sh\necho "$@" > "$(dirname "$0")/args"\nif [ -n "$FAKE_FAIL" ]; then echo "boom" >&2; exit 3; fi\n[ -n "$FAKE_STDERR" ] && printf "%s\\n" "$FAKE_STDERR" >&2\nprintf "%s" "$FAKE_JSON"\n');
     chmodSync(file, 0o755);
 
     return file;
 };
+const denyOnly = (result) => assert.deepEqual(Object.keys(result), ['server']);
 const run = (options = {}, mode = 'production', userConfig = {}) => configVault({ php: fakePhp(), cwd: dir, ...options }).config({ root: dir, ...userConfig }, { mode });
 
 beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'config-vault-'));
-    for (const key of ['APP_ENV', 'VAULT_VARIANT', 'VITE_OWN', 'VITE_API_URL', 'VAULT_LOADED', 'OTHER', 'FAKE_FAIL']) delete process.env[key];
+    for (const key of ['APP_ENV', 'VAULT_VARIANT', 'VITE_OWN', 'VITE_API_URL', 'VAULT_LOADED', 'OTHER', 'FAKE_FAIL', 'FAKE_STDERR', 'VITE_INHERITED']) delete process.env[key];
     process.env.FAKE_JSON = '{"VITE_TITLE":"Hello \\"w\\"","VITE_OWN":"vault","MIX_X":"1"}';
 });
 afterEach(() => {
@@ -32,14 +33,14 @@ afterEach(() => {
 });
 
 test('is a no-op without a vault and never runs php', () => {
-    assert.equal(run({ php: '/nonexistent/php', env: 'local' }), undefined);
+    denyOnly(run({ php: '/nonexistent/php', env: 'local' }));
 });
 
 test('is a no-op with a warning when APP_ENV is unknown', () => {
     mkdirSync(join(dir, 'vault'));
     writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
 
-    assert.equal(run(), undefined);
+    denyOnly(run());
 });
 
 test('defines the exported values and passes env, variant and prefixes to artisan', () => {
@@ -56,7 +57,7 @@ test('defines the exported values and passes env, variant and prefixes to artisa
     });
     assert.equal(
         readArgs(),
-        'artisan vault:export local --variant=web --only=VITE_ --only=MIX_ --format=json',
+        'artisan vault:export local --variant=web --public --only=VITE_ --only=MIX_ --format=json',
     );
 });
 
@@ -215,7 +216,7 @@ test('empty prefixes make the plugin a no-op that never runs php', () => {
     mkdirSync(join(dir, 'vault'));
     writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
 
-    assert.equal(run({ php: '/nonexistent/php', env: 'local', prefixes: [] }), undefined);
+    denyOnly(run({ php: '/nonexistent/php', env: 'local', prefixes: [] }));
 });
 
 test('invalid prefixes throw when the plugin is created', () => {
@@ -236,6 +237,139 @@ test('names listed in VAULT_LOADED are inherited vault values, never overrides',
 
     assert.equal(define['import.meta.env.VITE_OWN'], '"vault"');
     assert.equal(define['import.meta.env.VITE_API_URL'], '"real"');
+});
+
+test('sanitizes VAULT_LOADED names from process.env even without a vault and with empty prefixes', () => {
+    for (const options of [{ prefixes: [] }, { env: 'local' }]) {
+        process.env.VITE_INHERITED = 'x';
+        process.env.VAULT_LOADED = ' VITE_INHERITED ,,';
+
+        denyOnly(run(options));
+        assert.equal('VITE_INHERITED' in process.env, false);
+    }
+});
+
+test('sanitizes VAULT_LOADED names when the plugin is created, before config() runs', () => {
+    for (const prefixes of [undefined, []]) {
+        process.env.VITE_INHERITED = 'x';
+        process.env.VAULT_LOADED = ' VITE_INHERITED ,,';
+
+        configVault({ prefixes });
+
+        assert.equal('VITE_INHERITED' in process.env, false);
+    }
+});
+
+test('config() sanitizes VAULT_LOADED again for names set after the factory ran', () => {
+    const plugin = configVault({ php: fakePhp(), cwd: dir, prefixes: [] });
+
+    process.env.VITE_INHERITED = 'x';
+    process.env.VAULT_LOADED = 'VITE_INHERITED';
+    plugin.config({ root: dir }, { mode: 'production' });
+
+    assert.equal('VITE_INHERITED' in process.env, false);
+});
+
+test('always returns server.fs.deny with Vite defaults and the absolute vault glob, also for empty prefixes', () => {
+    const vault = `${dir.replace(/\\/g, '/')}/vault/**`;
+
+    for (const options of [{ prefixes: [] }, { env: 'local' }]) {
+        assert.deepEqual(run(options).server.fs.deny, ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', vault]);
+    }
+});
+
+test('the deny list is appended to the user one by mergeConfig, without duplicates', () => {
+    const vault = `${dir.replace(/\\/g, '/')}/vault/**`;
+    const merged = mergeConfig({ server: { fs: { deny: ['.env', 'secret/**'] } } }, run({ prefixes: [] }, 'production', { server: { fs: { deny: ['.env', 'secret/**'] } } }));
+
+    assert.deepEqual(merged.server.fs.deny, ['.env', 'secret/**', '.env.*', '*.{crt,pem}', '**/.git/**', vault]);
+});
+
+test('the dev server does not serve the vault directory, .env files, and still serves normal files', async () => {
+    mkdirSync(join(dir, 'vault'));
+    mkdirSync(join(dir, 'vendor', 'vault'), { recursive: true });
+    writeFileSync(join(dir, 'vault', 'local.decrypt.key'), 'PRIVATE-KEY-MATERIAL');
+    writeFileSync(join(dir, 'vault', 'local.env'), 'SECRET=vault-secret-value\n');
+    writeFileSync(join(dir, '.env'), 'SECRET=dotenv-secret-value\n');
+    writeFileSync(join(dir, 'vendor', 'vault', 'ok.js'), 'export default "dependency-ok";\n');
+    writeFileSync(join(dir, 'main.js'), 'export default "normal-ok";\n');
+
+    const server = await createServer({
+        root: dir,
+        logLevel: 'silent',
+        configFile: false,
+        plugins: [configVault({ php: fakePhp(), env: 'local' })],
+        server: { port: 0, host: '127.0.0.1', ws: false },
+        optimizeDeps: { noDiscovery: true },
+    });
+
+    try {
+        await server.listen();
+        const base = `http://127.0.0.1:${server.httpServer.address().port}`;
+        const get = async (path) => {
+            const response = await fetch(base + path);
+
+            return { status: response.status, body: await response.text() };
+        };
+
+        for (const [path, secret] of [
+            ['/vault/local.decrypt.key?raw', 'PRIVATE-KEY-MATERIAL'],
+            ['/vault/local.decrypt.key?url', 'PRIVATE-KEY-MATERIAL'],
+            ['/vault/local.decrypt.key?import&raw', 'PRIVATE-KEY-MATERIAL'],
+            ['/vault/local.env?raw', 'vault-secret-value'],
+            [`/@fs${dir}/vault/local.decrypt.key?raw`, 'PRIVATE-KEY-MATERIAL'],
+            ['/.env?raw', 'dotenv-secret-value'],
+        ]) {
+            const { status, body } = await get(path);
+
+            assert.notEqual(status, 200, path);
+            assert.equal(body.includes(secret), false, path);
+        }
+
+        assert.equal((await get('/main.js')).status, 200);
+        assert.match((await get('/vendor/vault/ok.js')).body, /dependency-ok/);
+    } finally {
+        await server.close();
+    }
+});
+
+test('forwards stderr lines of a successful export to console.warn without doubling the prefix', (t) => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.FAKE_STDERR = '[config-vault] MIX_LABEL references CI_TOKEN from the environment; its value will be public\n\nplain line';
+    const warn = t.mock.method(console, 'warn', () => {});
+
+    run({ env: 'local' });
+
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), [
+        '[config-vault] MIX_LABEL references CI_TOKEN from the environment; its value will be public',
+        '[config-vault] plain line',
+    ]);
+});
+
+test('a vite build does not leak inherited vault values, and exported VAULT_LOADED names get the vault value', async () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    writeFileSync(join(dir, 'main.js'), 'console.log(JSON.stringify(import.meta.env), import.meta.env.VITE_TITLE);\n');
+    process.env.VITE_INHERITED = 'inherited-secret';
+    process.env.VITE_TITLE = 'inherited-title';
+    process.env.VAULT_LOADED = 'VITE_INHERITED,VITE_TITLE';
+    process.env.FAKE_JSON = '{"VITE_TITLE":"vault-title"}';
+
+    const code = await viteBuild({}, { root: dir });
+
+    assert.doesNotMatch(code, /inherited-secret/);
+    assert.doesNotMatch(code, /inherited-title/);
+    assert.match(code, /vault-title/);
+});
+
+test('passes --public and fails with the output of a public-mode violation', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.FAKE_FAIL = '1';
+
+    assert.throws(() => run({ env: 'local' }), /failed:\nboom/);
+    assert.match(readArgs(), / --public /);
 });
 
 function readArgs() {
