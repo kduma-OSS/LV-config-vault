@@ -41,14 +41,14 @@ CI (`.github/workflows/tests.yml`) runs the same commands on every push and pull
 ## Releasing
 
 Every package is versioned and released separately; releases are cut with the **Prepare release** workflow
-(`.github/workflows/prepare-release.yml`, logic in [`bin/release`](bin/release)). Tags have the form `<package>-vX.Y.Z`:
+(`.github/workflows/prepare-release.yml`, logic in [`bin/release`](bin/release)). Tags have the form `vX.Y.Z-<package>` (version first, so GitHub's Releases page, which sorts by tag name, orders same-day releases by version):
 
 | Tag | Publishes |
 | --- | --- |
-| `config-vault-v0.0.1` | `kduma/config-vault` 0.0.1 (Composer) |
-| `laravel-config-vault-v0.0.1` | `kduma/laravel-config-vault` 0.0.1 (Composer) |
-| `config-vault-cli-v0.0.1` | `kduma/config-vault-cli` 0.0.1 (Composer, contains only the PHAR; first release pending) |
-| `vite-plugin-config-vault-v0.0.1` | `@kduma/vite-plugin-config-vault` 0.0.1 (npm) |
+| `v0.1.0-config-vault` | `kduma/config-vault` 0.1.0 (Composer) |
+| `v0.1.0-laravel-config-vault` | `kduma/laravel-config-vault` 0.1.0 (Composer) |
+| `v0.1.0-config-vault-cli` | `kduma/config-vault-cli` 0.1.0 (Composer, contains only the PHAR; not published yet) |
+| `v0.0.2-vite-plugin-config-vault` | `@kduma/vite-plugin-config-vault` 0.0.2 (npm) |
 
 ### Cutting a release
 
@@ -66,7 +66,7 @@ Actions -> **Prepare release** -> Run workflow (on `main`), inputs:
 What happens:
 
 1. The tests (`tests.yml`, reused as a called workflow) must pass.
-2. For each selected package (order: `config-vault`, `laravel-config-vault`, `config-vault-cli`, `vite-plugin-config-vault`; dependencies first) the last `<package>-vX.Y.Z` tag is found
+2. For each selected package (order: `config-vault`, `laravel-config-vault`, `config-vault-cli`, `vite-plugin-config-vault`; dependencies first) the last `vX.Y.Z-<package>` tag is found
    (none means never released) and the files changed under `packages/<package>/` since it are checked; `tests/` and `*.test.mjs` do not count.
    Unchanged packages are skipped unless `force`. The next version depends on the input:
    - `version`: exactly that, for every released package (a package whose last tag is not below it aborts the run, after the plan is printed
@@ -97,13 +97,13 @@ What happens:
 6. For every tag, in the order above, `gh workflow run release.yml --ref <tag>` is started. Tags pushed with `GITHUB_TOKEN` do not trigger
    workflows, hence the explicit dispatch.
 7. `release.yml` publishes the package with [`kduma-OSS/serverless-registry-action/publish@v1`](https://opensource.duma.sh/systems/serverless-registry/github-actions)
-   (version from the tag, `path`/`workspace`, `tag-prefix`) and creates the GitHub Release with the tag annotation as the notes.
+   (the explicit `version` parsed from the tag by the workflow's `tag` job, `path`/`workspace`) and creates the GitHub Release with the tag annotation as the notes.
    The `config-vault-cli` job instead builds the PHAR (`bin/build-cli-package`), smoke-tests it and publishes the zip of the staged package
-   (`build/composer-package.zip`) byte for byte with the action's `archive` input and an explicit `version` from the tag (the staged directory is
+   (`build/composer-package.zip`) byte for byte with the action's `archive` input and the `version` from the tag (the staged directory is
    not committed, so it cannot be published with `path`, which packages committed files with `git archive`).
-   A hand-pushed tag `git push origin <package>-vX.Y.Z` triggers the same workflow. Re-running is safe (`skip-existing`; the Release is created once).
+   A hand-pushed tag `git push origin vX.Y.Z-<package>` triggers the same workflow. Re-running is safe (`skip-existing`; the Release is created once).
 
-**Shared line:** all four packages are released and at `0.1.0`. A package that has never been tagged joins the shared line: `patch` gives it `X.Y.0` of the highest tag, `minor` and `major` give it the shared version like everyone else.
+**Shared line:** published so far: `config-vault` and `laravel-config-vault` at `0.1.0`, `vite-plugin-config-vault` at `0.0.2`; `config-vault-cli` is not published yet. A package that has never been tagged joins the shared line: `patch` gives it `X.Y.0` of the highest tag, `minor` and `major` give it the shared version like everyone else.
 
 Registry versions are immutable, so a published version cannot be redone: release the next one. `main` must accept pushes from `github-actions[bot]`
 (no required PR for it), otherwise the push of the release commit fails and nothing is tagged. Two release runs never overlap (`concurrency`). The run also refuses when `main` moved while the tests ran (`local branch differs from origin/main`): just re-run the workflow.

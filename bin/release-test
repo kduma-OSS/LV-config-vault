@@ -77,7 +77,8 @@ JSON
     git add -A && git commit -q -m init && git push -q origin main
     export GH_LOG="$REPO/gh.log"; : >"$GH_LOG"
 }
-tag_all() { for p in config-vault laravel-config-vault config-vault-cli vite-plugin-config-vault; do git tag -a "$p-v$1" -m "r"; done; }
+tag_all() { for p in config-vault laravel-config-vault config-vault-cli vite-plugin-config-vault; do git tag -a "v$1-$p" -m "r"; done; }
+tags_core() { git tag -l 'v*-config-vault' | grep -E '^v[0-9.]+-config-vault$' || true; } # exact: v*-config-vault also globs the other packages
 touch_src() { echo "// $RANDOM" >>"packages/$1/src/a.php"; git commit -qam "change $1"; git push -q origin main; }
 cli_req() { jqr '.require | [.["kduma/config-vault"], .["kduma/laravel-config-vault"]] | join(",")' packages/config-vault-cli/composer.json; }
 cli_ver() { jqr '[.repositories[].options.versions[]] | join(",")' packages/config-vault-cli/composer.json; }
@@ -97,11 +98,11 @@ eq "dry-run: clean tree" "$(git status --porcelain)" ""
 check "refuses a real run without --yes" bash -c '! bin/release --reason r --bump minor --package all'
 eq "refusal changed nothing" "$(git tag | wc -l | tr -d ' ')" 0
 rel --package all --bump minor --yes >/dev/null
-eq "tags created" "$(git tag | sort | tr '\n' ' ')" "config-vault-cli-v0.1.0 config-vault-v0.1.0 laravel-config-vault-v0.1.0 vite-plugin-config-vault-v0.1.0 "
+eq "tags created" "$(git tag | sort | tr '\n' ' ')" "v0.1.0-config-vault v0.1.0-config-vault-cli v0.1.0-laravel-config-vault v0.1.0-vite-plugin-config-vault "
 eq "no commit needed for 0.1.0" "$(git rev-parse HEAD)" "$head"
 eq "tags pushed" "$(git ls-remote --tags origin | grep -vc '\^{}')" 4
-eq "publishing dispatched in order" "$(tr '\n' ';' <"$GH_LOG")" "workflow run release.yml --ref config-vault-v0.1.0;workflow run release.yml --ref laravel-config-vault-v0.1.0;workflow run release.yml --ref config-vault-cli-v0.1.0;workflow run release.yml --ref vite-plugin-config-vault-v0.1.0;"
-msg=$(git tag -l --format='%(contents)' config-vault-v0.1.0)
+eq "publishing dispatched in order" "$(tr '\n' ';' <"$GH_LOG")" "workflow run release.yml --ref v0.1.0-config-vault;workflow run release.yml --ref v0.1.0-laravel-config-vault;workflow run release.yml --ref v0.1.0-config-vault-cli;workflow run release.yml --ref v0.1.0-vite-plugin-config-vault;"
+msg=$(git tag -l --format='%(contents)' v0.1.0-config-vault)
 check "tag message has reason and Initial release" bash -c '[[ $1 == Why*"Changes:"*"Initial release" ]]' _ "$msg"
 
 echo "# nothing changed since the tags"
@@ -112,7 +113,7 @@ check "reported as no changes" grep -q 'skip (no changes)' <<<"$out"
 echo "# force"
 : >"$GH_LOG"
 env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL RELEASE_BOT=1 bin/release --reason Why --package all --bump patch --force --yes >/dev/null
-eq "forced: 4 new tags" "$(git tag -l '*-v0.1.1' | wc -l | tr -d ' ')" 4
+eq "forced: 4 new tags" "$(git tag -l 'v0.1.1-*' | wc -l | tr -d ' ')" 4
 eq "forced: cli versions maps" "$(cli_ver)" 0.1.1,0.1.1
 eq "forced: cli floors follow" "$(cli_req)" '^0.1.1,^0.1.1' 
 eq "npm package.json version" "$(jqr .version packages/vite-plugin-config-vault/package.json)" 0.1.1
@@ -122,7 +123,7 @@ eq "laravel lower bound follows the released core" "$(jqr '.require["kduma/confi
 eq "composer packages get no version field" "$(jqr '.version // "none"' packages/config-vault/composer.json)" none
 eq "commit by the bot" "$(git log -1 --format='%an')" 'github-actions[bot]'
 eq "commit pushed to main" "$(git rev-parse HEAD)" "$(git ls-remote origin refs/heads/main | cut -f1)"
-check "forced tag message" bash -c '[[ $1 == *"No code changes (forced release)" ]]' _ "$(git tag -l --format='%(contents)' config-vault-v0.1.1)"
+check "forced tag message" bash -c '[[ $1 == *"No code changes (forced release)" ]]' _ "$(git tag -l --format='%(contents)' v0.1.1-config-vault)"
 eq "composer.json keeps 4-space style" "$(git diff HEAD~1 --stat -- composer.json | grep -c '1 insertion\|2 insertions')" 1
 
 echo "# test-only changes do not count"
@@ -138,7 +139,7 @@ out=$(rel --package all --bump patch --dry-run)
 check "laravel + bundling cli released" bash -c '[[ $(grep -c "| release" <<<"$1") == 2 ]] && grep -q "| laravel-config-vault | 0.1.0 | 0.1.1 | yes | release (requires config-vault ^0.1.0) |" <<<"$1" && grep -q "| config-vault-cli | 0.1.0 | 0.1.1 | no | release (requires config-vault ^0.1.0) (requires laravel-config-vault ^0.1.1) (bundles laravel-config-vault v0.1.1) |" <<<"$1"' _ "$out"
 out=$(rel --package config-vault --bump patch --dry-run)
 check "not selected packages are skipped" grep -q 'Nothing to release' <<<"$out"
-check "tag message lists commits" bash -c 'rel() { bin/release --reason Why "$@"; }; rel --package laravel-config-vault --bump patch --yes >/dev/null; git tag -l --format="%(contents)" laravel-config-vault-v0.1.1 | grep -q "change laravel-config-vault"'
+check "tag message lists commits" bash -c 'rel() { bin/release --reason Why "$@"; }; rel --package laravel-config-vault --bump patch --yes >/dev/null; git tag -l --format="%(contents)" v0.1.1-laravel-config-vault | grep -q "change laravel-config-vault"'
 
 echo "# core minor bump raises the laravel constraint and includes laravel"
 mkrepo; tag_all 0.1.0
@@ -151,9 +152,9 @@ rel --package config-vault --bump minor --yes >/dev/null
 eq "laravel constraint ^0.2.0" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '^0.2.0'
 eq "root dev constraints follow" "$(jqr '."require-dev" | [.["kduma/config-vault"], .["kduma/laravel-config-vault"]] | join(",")' composer.json)" '^0.2,^0.2'
 eq "root versions 0.2.0" "$(jqr '.repositories[0].options.versions | [.["kduma/config-vault"], .["kduma/laravel-config-vault"]] | join(",")' composer.json)" 0.2.0,0.2.0
-eq "tags core + laravel + cli" "$(git tag -l '*-v0.2.0' | sort | tr '\n' ' ')" "config-vault-cli-v0.2.0 config-vault-v0.2.0 laravel-config-vault-v0.2.0 "
+eq "tags core + laravel + cli" "$(git tag -l 'v0.2.0-*' | sort | tr '\n' ' ')" "v0.2.0-config-vault v0.2.0-config-vault-cli v0.2.0-laravel-config-vault "
 eq "npm untouched" "$(jqr .version packages/vite-plugin-config-vault/package.json)" 0.1.0
-eq "dispatch order core then laravel" "$(tr '\n' ';' <"$GH_LOG")" "workflow run release.yml --ref config-vault-v0.2.0;workflow run release.yml --ref laravel-config-vault-v0.2.0;workflow run release.yml --ref config-vault-cli-v0.2.0;"
+eq "dispatch order core then laravel" "$(tr '\n' ';' <"$GH_LOG")" "workflow run release.yml --ref v0.2.0-config-vault;workflow run release.yml --ref v0.2.0-laravel-config-vault;workflow run release.yml --ref v0.2.0-config-vault-cli;"
 eq "single release commit" "$(git log -1 --format=%s)" "Release config-vault v0.2.0, laravel-config-vault v0.2.0, config-vault-cli v0.2.0"
 eq "cli floors raised for both" "$(cli_req)" '^0.2.0,^0.2.0'
 eq "cli versions maps" "$(cli_ver)" 0.2.0,0.2.0
@@ -162,16 +163,16 @@ eq "root has no cli entry" "$(grep -c config-vault-cli composer.json)" 0
 echo "# core-only patch keeps the satisfied constraint; major gives ^1.0.0"
 mkrepo; tag_all 0.1.0; touch_src config-vault
 rel --package config-vault --bump patch --yes >/dev/null
-eq "patch: laravel not released" "$(git tag -l 'laravel-config-vault-v*' | tr '\n' ' ')" "laravel-config-vault-v0.1.0 "
+eq "patch: laravel not released" "$(git tag -l 'v*-laravel-config-vault' | tr '\n' ' ')" "v0.1.0-laravel-config-vault "
 eq "patch: constraint unchanged" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '^0.1.0'
 touch_src config-vault
 rel --package config-vault --bump major --yes >/dev/null
 eq "major: constraint ^1.0.0" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '^1.0.0'
-eq "major: laravel 1.0.0" "$(git tag -l 'laravel-config-vault-v1*')" laravel-config-vault-v1.0.0
+eq "major: laravel 1.0.0" "$(git tag -l 'v1*-laravel-config-vault')" v1.0.0-laravel-config-vault
 
 echo "# lower bound of the dependent constraint"
 setreq() { jq --indent 4 --arg c "$1" '.require["kduma/config-vault"] = $c' packages/laravel-config-vault/composer.json >x.json && mv x.json packages/laravel-config-vault/composer.json; }
-mkrepo; tag_all 0.0.1; setreq '~0.0.1'; git commit -qam c; git push -q origin main; git tag -f -a laravel-config-vault-v0.0.1 -m r >/dev/null
+mkrepo; tag_all 0.0.1; setreq '~0.0.1'; git commit -qam c; git push -q origin main; git tag -f -a v0.0.1-laravel-config-vault -m r >/dev/null
 touch_src config-vault; touch_src laravel-config-vault
 out=$(rel --package all --bump patch --dry-run)
 check "plan shows the constraint" grep -q '| laravel-config-vault | 0.0.1 | 0.0.2 | yes | release (requires config-vault ~0.0.2) |' <<<"$out"
@@ -183,25 +184,25 @@ eq "minor of both: ^0.2.0" "$(jqr '.require["kduma/config-vault"]' packages/lara
 mkrepo; tag_all 0.1.0; touch_src config-vault; touch_src laravel-config-vault
 rel --package all --bump major --yes >/dev/null
 eq "major of both: ^1.0.0" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '^1.0.0'
-mkrepo; tag_all 0.0.1; setreq '~0.0.1'; git commit -qam c; git push -q origin main; git tag -f -a laravel-config-vault-v0.0.1 -m r >/dev/null
+mkrepo; tag_all 0.0.1; setreq '~0.0.1'; git commit -qam c; git push -q origin main; git tag -f -a v0.0.1-laravel-config-vault -m r >/dev/null
 touch_src config-vault
 rel --package config-vault --bump patch --yes >/dev/null
-eq "core-only patch: dependent not released" "$(git tag -l 'laravel-config-vault-v*' | tr '\n' ' ')" "laravel-config-vault-v0.0.1 "
+eq "core-only patch: dependent not released" "$(git tag -l 'v*-laravel-config-vault' | tr '\n' ' ')" "v0.0.1-laravel-config-vault "
 eq "core-only patch: constraint unchanged" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '~0.0.1'
 
 echo "# dependent released alone: floor is the last tagged core version"
-mkrepo; tag_all 0.0.1; setreq '^0.0'; git commit -qam c; git push -q origin main; git tag -f -a laravel-config-vault-v0.0.1 -m r >/dev/null
+mkrepo; tag_all 0.0.1; setreq '^0.0'; git commit -qam c; git push -q origin main; git tag -f -a v0.0.1-laravel-config-vault -m r >/dev/null
 touch_src config-vault
 out=$(rel --package config-vault --bump patch --dry-run)
 check "core-only patch: laravel skipped" grep -q '| laravel-config-vault | 0.0.1 | - | no | skip (not selected) |' <<<"$out"
 rel --package config-vault --bump patch --yes >/dev/null
-eq "sequence: core tagged 0.0.2" "$(git tag -l 'config-vault-v*' | sort | tr '\n' ' ')" "config-vault-v0.0.1 config-vault-v0.0.2 "
+eq "sequence: core tagged 0.0.2" "$(tags_core | sort | tr '\n' ' ')" "v0.0.1-config-vault v0.0.2-config-vault "
 eq "sequence: constraint still ^0.0" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '^0.0'
 touch_src laravel-config-vault
 out=$(rel --package laravel-config-vault --bump patch --dry-run)
 check "sequence: plan shows the floor" grep -q '| laravel-config-vault | 0.0.1 | 0.0.2 | yes | release (requires config-vault ~0.0.2) |' <<<"$out"
 rel --package laravel-config-vault --bump patch --yes >/dev/null
-core_tag=$(git tag -l 'config-vault-v*' | sed 's/.*-v//' | sort -V | tail -1)
+core_tag=$(tags_core | sed -n 's/^v\(.*\)-config-vault$/\1/p' | sort -V | tail -1)
 eq "sequence: floor is the core's last tag (0.0.2)" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" "~$core_tag"
 eq "sequence: core last tag is 0.0.2" "$core_tag" 0.0.2
 mkrepo; tag_all 0.1.0; touch_src laravel-config-vault
@@ -210,7 +211,7 @@ out=$(rel --package laravel-config-vault --bump patch --dry-run)
 check "unchanged core: plan shows its tag as floor" grep -q 'release (requires config-vault ^0.1.0) |' <<<"$out"
 rel --package laravel-config-vault --bump patch --yes >/dev/null
 eq "unchanged core: floor ^0.1.0" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '^0.1.0'
-eq "unchanged core: core not tagged" "$(git tag -l 'config-vault-v*' | tr '\n' ' ')" "config-vault-v0.1.0 "
+eq "unchanged core: core not tagged" "$(tags_core | tr '\n' ' ')" "v0.1.0-config-vault "
 
 echo "# guard: dependent must not be released against unreleased core changes"
 mkrepo; tag_all 0.1.0; touch_src config-vault; touch_src laravel-config-vault
@@ -247,12 +248,12 @@ mkrepo; tag_all 0.1.0; touch_src config-vault
 out=$(rel --package config-vault --bump patch --dry-run)
 check "core patch plan: core + cli only" bash -c '[[ $(grep -c "| release" <<<"$1") == 2 ]] && grep -q "| config-vault-cli | 0.1.0 | 0.1.1 | no | release (requires config-vault ^0.1.1) (requires laravel-config-vault ^0.1.0) (bundles config-vault v0.1.1) |" <<<"$1" && grep -q "| laravel-config-vault | 0.1.0 | - |" <<<"$1"' _ "$out"
 rel --package config-vault --bump patch --yes >/dev/null
-eq "core patch: tags" "$(git tag -l '*-v0.1.1' | sort | tr '\n' ' ')" "config-vault-cli-v0.1.1 config-vault-v0.1.1 "
+eq "core patch: tags" "$(git tag -l 'v0.1.1-*' | sort | tr '\n' ' ')" "v0.1.1-config-vault v0.1.1-config-vault-cli "
 eq "core patch: cli map of core moves" "$(jqr '.repositories[0].options.versions["kduma/config-vault"]' packages/config-vault-cli/composer.json)" 0.1.1
 eq "core patch: cli map of laravel stays" "$(jqr '.repositories[1].options.versions["kduma/laravel-config-vault"]' packages/config-vault-cli/composer.json)" 0.1.0
 eq "core patch: cli floors" "$(cli_req)" '^0.1.1,^0.1.0'
 eq "core patch: laravel untouched" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '^0.1.0'
-eq "core patch: dispatch order" "$(tr '\n' ';' <"$GH_LOG")" "workflow run release.yml --ref config-vault-v0.1.1;workflow run release.yml --ref config-vault-cli-v0.1.1;"
+eq "core patch: dispatch order" "$(tr '\n' ';' <"$GH_LOG")" "workflow run release.yml --ref v0.1.1-config-vault;workflow run release.yml --ref v0.1.1-config-vault-cli;"
 
 echo "# core minor: laravel + cli with floors"
 mkrepo; tag_all 0.1.0; touch_src config-vault
@@ -263,7 +264,7 @@ eq "minor: cli maps" "$(cli_ver)" 0.2.0,0.2.0
 echo "# laravel alone releases laravel + cli; refused when the core has unreleased changes"
 mkrepo; tag_all 0.1.0; touch_src laravel-config-vault
 rel --package laravel-config-vault --bump patch --yes >/dev/null
-eq "tags" "$(git tag -l '*-v0.1.1' | sort | tr '\n' ' ')" "config-vault-cli-v0.1.1 laravel-config-vault-v0.1.1 "
+eq "tags" "$(git tag -l 'v0.1.1-*' | sort | tr '\n' ' ')" "v0.1.1-config-vault-cli v0.1.1-laravel-config-vault "
 eq "cli map: laravel bumped, core stays" "$(cli_ver)" 0.1.0,0.1.1
 eq "cli floors" "$(cli_req)" '^0.1.0,^0.1.1'
 mkrepo; tag_all 0.1.0; touch_src config-vault; touch_src laravel-config-vault
@@ -276,8 +277,8 @@ out=$(rel --package config-vault-cli --bump patch --dry-run)
 check "plan: only cli" bash -c '[[ $(grep -c "| release" <<<"$1") == 1 ]] && grep -q "| config-vault-cli | 0.1.0 | 0.1.1 | yes | release (requires config-vault ^0.1.0) (requires laravel-config-vault ^0.1.0) |" <<<"$1"' _ "$out"
 rel --package config-vault-cli --bump patch --yes >/dev/null
 eq "no commit" "$(git rev-parse HEAD)" "$head"
-eq "only the cli tag" "$(git tag -l '*-v0.1.1' | tr '\n' ' ')" "config-vault-cli-v0.1.1 "
-eq "dispatched" "$(tr '\n' ';' <"$GH_LOG")" "workflow run release.yml --ref config-vault-cli-v0.1.1;"
+eq "only the cli tag" "$(git tag -l 'v0.1.1-*' | tr '\n' ' ')" "v0.1.1-config-vault-cli "
+eq "dispatched" "$(tr '\n' ';' <"$GH_LOG")" "workflow run release.yml --ref v0.1.1-config-vault-cli;"
 
 echo "# a bundle is not released against unreleased changes of its dependencies"
 mkrepo; tag_all 0.1.0; touch_src config-vault; touch_src config-vault-cli
@@ -334,7 +335,7 @@ eq "composer update: root and cli" "$(tr '\n' ';' <"$COMPOSER_LOG")" "update kdu
 rm "$WORK/fakebin/composer"
 
 echo "# shared minor/major line: divergent tags"
-tagv() { local p=$1; shift; for v in "$@"; do git tag -a "$p-v$v" -m r; done; } # tagv pkg versions...
+tagv() { local p=$1; shift; for v in "$@"; do git tag -a "v$v-$p" -m r; done; } # tagv pkg versions...
 divergent() { # core 0.1.3, laravel 0.1.0, cli 0.1.1, vite 0.0.2, all changed since
     mkrepo
     tagv config-vault 0.1.3; tagv laravel-config-vault 0.1.0; tagv config-vault-cli 0.1.1; tagv vite-plugin-config-vault 0.0.2
@@ -347,7 +348,7 @@ check "minor header names the shared version" grep -q '^Bump: minor (shared vers
 eq "minor: all four planned 0.2.0" "$(grep -c '| [a-z-]* | [0-9.]* | 0.2.0 | yes | release' <<<"$out")" 4
 check "minor: vite skips 0.1.x" grep -q '| vite-plugin-config-vault | 0.0.2 | 0.2.0 |' <<<"$out"
 rel --package all --bump minor --yes >/dev/null
-eq "minor: tags created" "$(git tag -l '*-v0.2.0' | sort | tr '\n' ' ')" "config-vault-cli-v0.2.0 config-vault-v0.2.0 laravel-config-vault-v0.2.0 vite-plugin-config-vault-v0.2.0 "
+eq "minor: tags created" "$(git tag -l 'v0.2.0-*' | sort | tr '\n' ' ')" "v0.2.0-config-vault v0.2.0-config-vault-cli v0.2.0-laravel-config-vault v0.2.0-vite-plugin-config-vault "
 eq "minor: cli floors" "$(cli_req)" '^0.2.0,^0.2.0'
 eq "minor: laravel floor" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '^0.2.0'
 eq "minor: npm version" "$(jqr .version packages/vite-plugin-config-vault/package.json)" 0.2.0
@@ -359,13 +360,13 @@ out=$(rel --package vite-plugin-config-vault --bump minor --dry-run)
 check "vite alone minor: above the highest" grep -q '| vite-plugin-config-vault | 0.0.2 | 0.3.0 | yes | release |' <<<"$out"
 check "vite alone minor: header" grep -q '^Bump: minor (shared version 0.3.0), reason: Why$' <<<"$out"
 rel --package vite-plugin-config-vault --bump minor --yes >/dev/null
-check "vite alone minor: tag" git rev-parse -q --verify refs/tags/vite-plugin-config-vault-v0.3.0
+check "vite alone minor: tag" git rev-parse -q --verify refs/tags/v0.3.0-vite-plugin-config-vault
 lagging
 rel --package vite-plugin-config-vault --bump major --yes >/dev/null
-check "vite alone major: 1.0.0 from the highest" git rev-parse -q --verify refs/tags/vite-plugin-config-vault-v1.0.0
+check "vite alone major: 1.0.0 from the highest" git rev-parse -q --verify refs/tags/v1.0.0-vite-plugin-config-vault
 lagging
 rel --package vite-plugin-config-vault --bump patch --yes >/dev/null
-check "vite alone patch: from its own tag" git rev-parse -q --verify refs/tags/vite-plugin-config-vault-v0.0.3
+check "vite alone patch: from its own tag" git rev-parse -q --verify refs/tags/v0.0.3-vite-plugin-config-vault
 
 echo "# shared minor cascades to the dependents"
 mkrepo; tagv config-vault 0.1.3; tagv laravel-config-vault 0.1.0; tagv config-vault-cli 0.1.1; tagv vite-plugin-config-vault 0.0.2
@@ -373,8 +374,8 @@ touch_src config-vault
 out=$(rel --package config-vault --bump minor --dry-run)
 check "cascade plan: laravel and cli 0.2.0" bash -c 'grep -q "| laravel-config-vault | 0.1.0 | 0.2.0 | no | release (requires config-vault ^0.2.0) |" <<<"$1" && grep -q "| config-vault-cli | 0.1.1 | 0.2.0 | no | release" <<<"$1"' _ "$out"
 rel --package config-vault --bump minor --yes >/dev/null
-eq "cascade: tags" "$(git tag -l '*-v0.2.0' | sort | tr '\n' ' ')" "config-vault-cli-v0.2.0 config-vault-v0.2.0 laravel-config-vault-v0.2.0 "
-eq "cascade: vite untouched" "$(git tag -l 'vite*' | tr '\n' ' ')" "vite-plugin-config-vault-v0.0.2 "
+eq "cascade: tags" "$(git tag -l 'v0.2.0-*' | sort | tr '\n' ' ')" "v0.2.0-config-vault v0.2.0-config-vault-cli v0.2.0-laravel-config-vault "
+eq "cascade: vite untouched" "$(git tag -l 'v*-vite-plugin-config-vault' | tr '\n' ' ')" "v0.0.2-vite-plugin-config-vault "
 eq "cascade: cli floors" "$(cli_req)" '^0.2.0,^0.2.0'
 
 echo "# a never-released package joins the shared line"
@@ -384,12 +385,12 @@ out=$(rel --package config-vault-cli --bump patch --dry-run)
 check "new + patch: X.Y.0 of the highest" grep -q '| config-vault-cli | none | 0.1.0 | new | release (requires config-vault ^0.1.2) (requires laravel-config-vault ^0.1.0) |' <<<"$out"
 check "new + patch: header" grep -q '^Bump: patch, reason: Why$' <<<"$out"
 rel --package config-vault-cli --bump patch --yes >/dev/null
-eq "new + patch: tag" "$(git tag -l 'config-vault-cli-v*' | tr '\n' ' ')" "config-vault-cli-v0.1.0 "
+eq "new + patch: tag" "$(git tag -l 'v*-config-vault-cli' | tr '\n' ' ')" "v0.1.0-config-vault-cli "
 newcli
 out=$(rel --package config-vault-cli --bump minor --dry-run)
 check "new + minor: the shared version" grep -q '| config-vault-cli | none | 0.2.0 | new |' <<<"$out"
 rel --package config-vault-cli --bump minor --yes >/dev/null
-eq "new + minor: tag" "$(git tag -l 'config-vault-cli-v*' | tr '\n' ' ')" "config-vault-cli-v0.2.0 "
+eq "new + minor: tag" "$(git tag -l 'v*-config-vault-cli' | tr '\n' ' ')" "v0.2.0-config-vault-cli "
 mkrepo
 out=$(rel --package all --bump patch --dry-run)
 eq "nothing tagged + patch: all 0.0.1" "$(grep -c '| none | 0.0.1 | new |' <<<"$out")" 4
@@ -397,20 +398,30 @@ mkrepo; tagv config-vault 0.0.2; tagv laravel-config-vault 0.0.1; tagv vite-plug
 out=$(rel --package config-vault-cli --bump patch --dry-run)
 check "line 0.0.x + patch: 0.0.1" grep -q '| config-vault-cli | none | 0.0.1 | new |' <<<"$out"
 
+echo "# last_version ignores the tags of packages whose name ends the same"
+mkrepo; tagv config-vault 0.1.0; tagv laravel-config-vault 0.2.0; tagv config-vault-cli 0.2.0; tagv vite-plugin-config-vault 0.2.0
+touch_src config-vault
+rel --package config-vault --bump patch --force --yes >/dev/null
+eq "config-vault patch from its own tag" "$(tags_core | tr '\n' ' ')" "v0.1.0-config-vault v0.1.1-config-vault "
+mkrepo; tagv config-vault 0.3.0; tagv laravel-config-vault 0.2.0; tagv config-vault-cli 0.1.0; tagv vite-plugin-config-vault 0.2.0
+touch_src config-vault-cli
+out=$(rel --package config-vault-cli --bump patch --dry-run)
+check "cli not confused by config-vault tags" grep -q '| config-vault-cli | 0.1.0 | 0.1.1 |' <<<"$out"
+
 echo "# --version"
 divergent
 out=$(rel --package all --version 0.5.0 --dry-run)
 check "version header" grep -q '^Version: 0.5.0, reason: Why$' <<<"$out"
 eq "version: all four planned 0.5.0" "$(grep -c '| 0.5.0 | yes | release' <<<"$out")" 4
 rel --package all --version 0.5.0 --yes >/dev/null
-eq "version: tags created" "$(git tag -l '*-v0.5.0' | sort | tr '\n' ' ')" "config-vault-cli-v0.5.0 config-vault-v0.5.0 laravel-config-vault-v0.5.0 vite-plugin-config-vault-v0.5.0 "
+eq "version: tags created" "$(git tag -l 'v0.5.0-*' | sort | tr '\n' ' ')" "v0.5.0-config-vault v0.5.0-config-vault-cli v0.5.0-laravel-config-vault v0.5.0-vite-plugin-config-vault "
 eq "version: cli floors" "$(cli_req)" '^0.5.0,^0.5.0'
 eq "version: npm version" "$(jqr .version packages/vite-plugin-config-vault/package.json)" 0.5.0
 mkrepo; tagv config-vault 0.1.3; tagv laravel-config-vault 0.1.0; tagv config-vault-cli 0.1.1; tagv vite-plugin-config-vault 0.0.2
 touch_src config-vault
 rel --package config-vault --version v0.5.0 --yes >/dev/null
-eq "version v-prefix + cascade: tags" "$(git tag -l '*-v0.5.0' | sort | tr '\n' ' ')" "config-vault-cli-v0.5.0 config-vault-v0.5.0 laravel-config-vault-v0.5.0 "
-eq "version cascade: vite untouched" "$(git tag -l 'vite*' | tr '\n' ' ')" "vite-plugin-config-vault-v0.0.2 "
+eq "version v-prefix + cascade: tags" "$(git tag -l 'v0.5.0-*' | sort | tr '\n' ' ')" "v0.5.0-config-vault v0.5.0-config-vault-cli v0.5.0-laravel-config-vault "
+eq "version cascade: vite untouched" "$(git tag -l 'v*-vite-plugin-config-vault' | tr '\n' ' ')" "v0.0.2-vite-plugin-config-vault "
 echo "# --version must be above the last tags"
 divergent
 before=$(tags_of); head=$(git rev-parse HEAD)

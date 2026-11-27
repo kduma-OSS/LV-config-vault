@@ -1,7 +1,9 @@
 name: Release
 
-# Publishes one package per run. One tag per package: config-vault-v1.2.3, laravel-config-vault-v1.2.3, config-vault-cli-v1.2.3,
-# vite-plugin-config-vault-v1.2.3. The version is taken from the tag (tag-prefix; the CLI job passes it explicitly).
+# Publishes one package per run. One tag per package, version first so that GitHub's Releases page (same-day releases sorted by tag
+# name) orders them by version: v1.2.3-config-vault, v1.2.3-laravel-config-vault, v1.2.3-config-vault-cli,
+# v1.2.3-vite-plugin-config-vault. The `tag` job parses the tag into `package` and `version`; every package job runs only
+# for its own package and publishes that explicit version.
 # Publishing uses GitHub Actions OIDC, no stored secrets:
 # the registry needs a credential with the `publish` role and a `gh` secret that trusts this repository
 # (ref refs/tags/*, workflow .github/workflows/release.yml).
@@ -11,18 +13,37 @@ name: Release
 on:
   push:
     tags:
-      - 'config-vault-v*'
-      - 'laravel-config-vault-v*'
-      - 'config-vault-cli-v*'
-      - 'vite-plugin-config-vault-v*'
+      - 'v[0-9]*.[0-9]*.[0-9]*-*'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  tag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      package: ${{ steps.parse.outputs.package }}
+      version: ${{ steps.parse.outputs.version }}
+    steps:
+      - name: Parse the tag
+        id: parse
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          re='^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)-(config-vault|laravel-config-vault|config-vault-cli|vite-plugin-config-vault)$'
+          if [[ ! $REF =~ $re ]]; then
+            echo "::error::'$REF' is not a release tag (expected refs/tags/vX.Y.Z-<package>); run this workflow with a tag as the ref"
+            exit 1
+          fi
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          echo "package=${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+
   config-vault:
-    if: startsWith(github.ref, 'refs/tags/') && startsWith(github.ref_name, 'config-vault-v')
+    needs: tag
+    if: needs.tag.outputs.package == 'config-vault'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -39,7 +60,7 @@ jobs:
           ecosystem: composer
           registry: ${{ steps.registry.outputs.url }}
           path: packages/config-vault
-          tag-prefix: config-vault-v
+          version: ${{ needs.tag.outputs.version }}
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,7 +68,8 @@ jobs:
         run: bin/release-notes "$TAG"
 
   laravel-config-vault:
-    if: startsWith(github.ref, 'refs/tags/') && startsWith(github.ref_name, 'laravel-config-vault-v')
+    needs: tag
+    if: needs.tag.outputs.package == 'laravel-config-vault'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -64,7 +86,7 @@ jobs:
           ecosystem: composer
           registry: ${{ steps.registry.outputs.url }}
           path: packages/laravel-config-vault
-          tag-prefix: laravel-config-vault-v
+          version: ${{ needs.tag.outputs.version }}
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -72,7 +94,8 @@ jobs:
         run: bin/release-notes "$TAG"
 
   config-vault-cli:
-    if: startsWith(github.ref, 'refs/tags/') && startsWith(github.ref_name, 'config-vault-cli-v')
+    needs: tag
+    if: needs.tag.outputs.package == 'config-vault-cli'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -85,19 +108,14 @@ jobs:
           extensions: sodium, mbstring
           coverage: none
           tools: composer:v2
-      - name: Version from the tag
-        id: version
-        env:
-          TAG: ${{ github.ref_name }}
-        run: echo "version=${TAG#config-vault-cli-v}" >> "$GITHUB_OUTPUT"
       - name: Build the PHAR and stage the Composer package
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.tag.outputs.version }}
           PHP: php
         run: bin/build-cli-package "$VERSION"
       - name: Smoke test
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.tag.outputs.version }}
         run: |
           build/composer-package/bin/config-vault --version | tee /dev/stderr | grep -F -- "$VERSION"
           build/composer-package/bin/config-vault list --raw
@@ -113,7 +131,7 @@ jobs:
           ecosystem: composer
           registry: ${{ steps.registry.outputs.url }}
           archive: build/composer-package.zip
-          version: ${{ steps.version.outputs.version }}
+          version: ${{ needs.tag.outputs.version }}
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -121,7 +139,8 @@ jobs:
         run: bin/release-notes "$TAG"
 
   vite-plugin-config-vault:
-    if: startsWith(github.ref, 'refs/tags/') && startsWith(github.ref_name, 'vite-plugin-config-vault-v')
+    needs: tag
+    if: needs.tag.outputs.package == 'vite-plugin-config-vault'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -131,6 +150,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Package version matches the tag
+        env:
+          TAG_VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          pkg_version=$(node -p "require('./packages/vite-plugin-config-vault/package.json').version")
+          if [[ $pkg_version != "$TAG_VERSION" ]]; then
+            echo "::error::packages/vite-plugin-config-vault/package.json is $pkg_version, the tag is $TAG_VERSION"
+            exit 1
+          fi
       - run: npm ci
       - run: npm test
       - name: Normalise the registry URL
@@ -143,7 +171,7 @@ jobs:
           ecosystem: npm
           registry: ${{ steps.registry.outputs.url }}
           workspace: packages/vite-plugin-config-vault
-          tag-prefix: vite-plugin-config-vault-v
+          version: ${{ needs.tag.outputs.version }}
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
