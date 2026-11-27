@@ -496,9 +496,9 @@ class TuiCommand extends VaultCommand
         $cell = $this->cell($name, $column);
 
         $text = match ($cell?->state) {
-            CellState::Plain => ($cell->value ?? '') === '' ? '(empty)' : $cell->value,
+            CellState::Plain => $cell->binary ? '(not UTF-8)' : (($cell->value ?? '') === '' ? '(empty)' : $cell->value),
             CellState::Encrypted => "\u{1F512} ".$cell->kid.' '.$cell->fingerprint,
-            CellState::Inherited => "\u{2191} ".$cell->inheritedFrom,
+            CellState::Inherited => "\u{2191} ".$cell->inheritedFrom.($cell->binary ? ' (not UTF-8)' : ''),
             default => '',
         };
 
@@ -602,6 +602,12 @@ class TuiCommand extends VaultCommand
         $cell = $this->cell($name, $column->id);
         $state = $cell->state ?? CellState::Missing;
         $options = [];
+
+        if ($state === CellState::Plain && $cell?->binary === true) {
+            note(OutputSafe::message($this->clip($name, 60)).' in '.OutputSafe::message($column->id).' is not valid UTF-8; edit the file by hand.');
+
+            return;
+        }
 
         if ($this->pending($column->id, $name) !== null) {
             $options['undo'] = 'Undo the pending change';

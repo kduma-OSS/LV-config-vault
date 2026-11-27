@@ -210,19 +210,36 @@ it('warns when a revealed value had control characters replaced', function (): v
         ->and(Prompt::strippedContent())->toContain('ab?c?d', '2 control character(s) are shown as ?; use export for the exact value.');
 });
 
-it('does not hand a non-UTF-8 value to the editable default', function (): void {
+it('refuses to edit a non-UTF-8 value in its own layer and leaves the file alone', function (): void {
     tuiSeed();
     file_put_contents(vaultTestDir().'/default.env', "LATIN=\"caf\xE9 ol\xE9\"\nAPP_NAME=Vault\n");
+    $bytes = file_get_contents(vaultTestDir().'/default.env');
 
     [$plain] = tuiRun([
         Key::ENTER,
         'L', 'A', 'T', Key::DOWN, Key::ENTER,
-        Key::ENTER, Key::ENTER,
-        'z', Key::ENTER, // typed into an empty default
-        Key::UP, Key::ENTER, 'y', Key::ENTER,
+        Key::ENTER, // column default
+        Key::UP, Key::ENTER, // back at the menu: Quit (no pending change, so no confirmation)
     ]);
 
-    expect($plain)->toContain('Current value:')->and($plain)->not->toContain('caf? ol?z');
+    expect($plain)->toContain('LATIN in default is not valid UTF-8; edit the file by hand.')
+        ->not->toContain('Value of LATIN')->not->toContain('Change the plain value')
+        ->and(file_get_contents(vaultTestDir().'/default.env'))->toBe($bytes);
+});
+
+it('labels a non-UTF-8 value in the table, also when inherited, and does not count it as missing', function (): void {
+    tuiSeed();
+    file_put_contents(vaultTestDir().'/default.env', "LATIN=\"caf\xE9\"\nAPP_NAME=Vault\n");
+
+    [$plain] = tuiRun([
+        Key::DOWN, Key::DOWN, Key::DOWN, Key::DOWN, Key::ENTER, // Filter: missing in...
+        Key::DOWN, Key::DOWN, Key::ENTER, // Missing in staging
+        Key::UP, Key::ENTER,
+    ]);
+
+    expect($plain)->toContain('(not UTF-8)', "\u{2191} default (not UTF-8)");
+    $afterFilter = substr($plain, (int) strrpos($plain, 'Show only variables that are'));
+    expect($afterFilter)->not->toContain('LATIN');
 });
 
 it('never prints a plaintext secret with the real prompts and no --reveal', function (): void {
