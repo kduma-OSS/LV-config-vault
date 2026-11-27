@@ -40,11 +40,13 @@ final readonly class Exporter
     /**
      * @param  list<string>  $only  export only names starting with one of these prefixes (all when empty)
      * @param  'dotenv'|'json'  $format
+     * @param  bool  $public  the output is meant for a public JS bundle: never decrypts, throws when a selected entry is
+     *                        encrypted or references one (see {@see self::publicViolations()})
      * @return string the file content (dotenv is verified to load back to exactly these values)
      */
-    public function render(string $env, ?string $variant, array $only = [], string $format = 'dotenv'): string
+    public function render(string $env, ?string $variant, array $only = [], string $format = 'dotenv', bool $public = false): string
     {
-        return implode('', $this->chunks($env, $variant, $only, $format));
+        return implode('', $this->chunks($env, $variant, $only, $format, $public));
     }
 
     /**
@@ -54,10 +56,14 @@ final readonly class Exporter
      * @param  'dotenv'|'json'  $format
      * @return list<string>
      */
-    public function chunks(string $env, ?string $variant, array $only = [], string $format = 'dotenv'): array
+    public function chunks(string $env, ?string $variant, array $only = [], string $format = 'dotenv', bool $public = false): array
     {
         if (! in_array($format, self::FORMATS, true)) {
             throw new VaultException('Unknown --format, expected dotenv or json.');
+        }
+
+        if ($public && ($violations = $this->publicViolations($env, $variant, $only)) !== []) {
+            throw new VaultException(implode("\n", $violations));
         }
 
         // loaded like at boot (layers, decryption, ${VAR} interpolation) into a scratch repository
@@ -101,7 +107,7 @@ final readonly class Exporter
         $expected = [];
         $values = [];
 
-        $names = (new VaultLoader($this->vault, $repository, $needsKey ? $this->keys : null))->load($env, $variant);
+        $names = (new VaultLoader($this->vault, $repository, $needsKey && ! $public ? $this->keys : null))->load($env, $variant);
 
         // names the environment already defines are not loaded, the application sees the environment value
         foreach ($entries as $name => $entry) {
@@ -129,6 +135,109 @@ final readonly class Exporter
         $this->editor->assertEntries('export', implode('', $lines), $expected);
 
         return $lines;
+    }
+
+    /**
+     * Public mode: the chains by which a secret would end up in the output. A selected entry is a violation when it is
+     * encrypted, or reaches an encrypted vault entry through ${VAR} references (transitively through plain entries),
+     * whether or not the environment overrides that entry: encrypted means classified secret. Names only, no values.
+     *
+     * @param  list<string>  $only
+     * @return list<string> e.g. "VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle"
+     */
+    public function publicViolations(string $env, ?string $variant, array $only = []): array
+    {
+        $violations = [];
+
+        foreach ($this->walkPublic($env, $variant, $only) as [$chain, $kind]) {
+            if ($kind === 'encrypted') {
+                $violations[] = implode(' -> ', $chain).' (encrypted) would be public in the bundle';
+            }
+        }
+
+        return $violations;
+    }
+
+    /**
+     * Public mode: names of environment-provided values (not in the vault, or overriding a plain vault entry) that
+     * selected entries reference, directly or through plain vault entries. Their values will be public. Names only.
+     *
+     * @param  list<string>  $only
+     * @return list<string> e.g. "MIX_LABEL references CI_TOKEN from the environment; its value will be public"
+     */
+    public function publicWarnings(string $env, ?string $variant, array $only = []): array
+    {
+        $warnings = [];
+
+        foreach ($this->walkPublic($env, $variant, $only) as [$chain, $kind]) {
+            if ($kind === 'environment') {
+                $selected = $chain[0];
+                $name = $chain[count($chain) - 1];
+                $via = count($chain) > 2 ? ' (via '.implode(' -> ', array_slice($chain, 1, -1)).')' : '';
+                $warnings[] = sprintf('%s references %s%s from the environment; its value will be public', $selected, $name, $via);
+            }
+        }
+
+        return $warnings;
+    }
+
+    /**
+     * @param  list<string>  $only
+     * @return list<array{0: non-empty-list<string>, 1: 'encrypted'|'environment'}> the chain from a selected name to the offending one
+     */
+    private function walkPublic(string $env, ?string $variant, array $only): array
+    {
+        $entries = $this->vault->entries($env, $variant);
+        $overridden = fn (string $name): bool => $this->environment?->has($name) === true;
+        $found = [];
+
+        foreach ($entries as $selected => $entry) {
+            $selected = (string) $selected;
+
+            if ($only !== [] && ! array_any($only, static fn (string $prefix): bool => str_starts_with($selected, $prefix))) {
+                continue;
+            }
+
+            if ($entry->encrypted) {
+                $found[] = [[$selected], 'encrypted'];
+
+                continue;
+            }
+
+            if ($overridden($selected)) {
+                continue; // the environment value is exported, the vault value is not used
+            }
+
+            $seen = [$selected => true];
+            $queue = [[$selected]];
+
+            while ($queue !== []) {
+                $chain = array_shift($queue);
+
+                foreach ($entries[end($chain)]->references() as $reference) {
+                    if (isset($seen[$reference])) {
+                        continue;
+                    }
+
+                    $seen[$reference] = true;
+                    $next = [...$chain, $reference];
+
+                    if (! isset($entries[$reference])) {
+                        if ($overridden($reference)) {
+                            $found[] = [$next, 'environment'];
+                        }
+                    } elseif ($entries[$reference]->encrypted) {
+                        $found[] = [$next, 'encrypted'];
+                    } elseif ($overridden($reference)) {
+                        $found[] = [$next, 'environment'];
+                    } else {
+                        $queue[] = $next;
+                    }
+                }
+            }
+        }
+
+        return $found;
     }
 
     /** Writes the export (mode 0600, atomically). */

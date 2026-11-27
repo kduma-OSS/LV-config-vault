@@ -6,10 +6,15 @@ use Dotenv\Loader\Loader;
 use Dotenv\Parser\Parser;
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
+use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Env;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\LaravelConfigVault\VaultBootstrapper;
+use Symfony\Component\Console\Output\ConsoleOutputInterface;
+use Symfony\Component\Console\Output\ConsoleSectionOutput;
+use Symfony\Component\Console\Output\OutputInterface;
+use Symfony\Component\Console\Output\StreamOutput;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
 
@@ -304,4 +309,68 @@ it('does not take values inherited from a parent that loaded a vault for overrid
             putenv($name);
         }
     }
+});
+
+/** Runs a command with a console output whose stderr is separate from stdout; returns [exit code, stdout, stderr]. */
+function vaultTestRunSplit(string $command, array $parameters): array
+{
+    $output = new class extends StreamOutput implements ConsoleOutputInterface
+    {
+        private StreamOutput $error;
+
+        public function __construct()
+        {
+            parent::__construct(fopen('php://memory', 'w+'));
+            $this->error = new StreamOutput(fopen('php://memory', 'w+'));
+        }
+
+        public function getErrorOutput(): OutputInterface
+        {
+            return $this->error;
+        }
+
+        public function setErrorOutput(OutputInterface $error): void {}
+
+        public function section(): ConsoleSectionOutput
+        {
+            throw new LogicException('unused');
+        }
+
+        public function contents(bool $error = false): string
+        {
+            $stream = $error ? $this->error->getStream() : $this->getStream();
+            rewind($stream);
+
+            return (string) stream_get_contents($stream);
+        }
+    };
+
+    $code = app(Kernel::class)->call($command, $parameters, $output);
+
+    return [$code, $output->contents(), $output->contents(true)];
+}
+
+it('exports with --public: pure json on stdout, environment warnings on stderr', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_LABEL=\"\${VT_PUBLIC_TOKEN}\"\nVITE_OK=1\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'hunter 2', $this->pair->publicKey())."\n");
+    Env::getRepository()->set('VT_PUBLIC_TOKEN', 'tok');
+
+    try {
+        [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--public' => true, '--only' => ['VITE_'], '--format' => 'json']);
+    } finally {
+        Env::getRepository()->clear('VT_PUBLIC_TOKEN');
+    }
+
+    expect($code)->toBe(0)
+        ->and(json_decode($stdout, true, flags: JSON_THROW_ON_ERROR))->toBe(['VITE_LABEL' => 'tok', 'VITE_OK' => '1'])
+        ->and($stderr)->toBe("[config-vault] VITE_LABEL references VT_PUBLIC_TOKEN from the environment; its value will be public\n");
+});
+
+it('fails --public when a selected entry references an encrypted one', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_DSN=\"https://\${DB_PASSWORD}@x\"\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'hunter 2', $this->pair->publicKey())."\n");
+
+    [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--public' => true, '--only' => ['VITE_'], '--format' => 'json']);
+
+    expect($code)->not->toBe(0)
+        ->and($stdout.$stderr)->toContain('VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle')
+        ->and($stdout.$stderr)->not->toContain('hunter');
 });

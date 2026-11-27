@@ -263,6 +263,7 @@ final readonly class Vault
             $problems[] = sprintf('Vault: vault/.gitignore is missing or lacks %s; private keys could be committed (vault:keys creates it).', implode(', ', $missing));
         }
         $keyIds = [];
+        $sets = []; // effective layer sets to lint: "env" or "env/variant" => [env, variant]
 
         foreach ($paths as $path) {
             $file = basename($path);
@@ -271,6 +272,11 @@ final readonly class Vault
                 $layerEnv = null;
             } elseif (preg_match('/^('.self::NAME_PATTERN.')(\.'.self::NAME_PATTERN.')?\.env\z/', $file, $m) === 1 && $m[1] !== 'default') {
                 $layerEnv = $m[1];
+                $sets[$m[1]] ??= [$m[1], null];
+
+                if (isset($m[2])) {
+                    $sets[$m[1].'/'.substr($m[2], 1)] = [$m[1], substr($m[2], 1)];
+                }
             } else {
                 $problems[] = sprintf('Vault: %s is not a valid layer file name ({env}.env or {env}.{variant}.env).', $file);
 
@@ -317,6 +323,71 @@ final readonly class Vault
 
                 if ($keyIds[$layerEnv] !== null && $kid !== $keyIds[$layerEnv]) {
                     $problems[] = sprintf('Vault: %s in %s was encrypted with a different key (kid %s, current %s); re-encrypt it with vault:set or rotate.', $entry->name, $file, $kid, $keyIds[$layerEnv]);
+                }
+            }
+        }
+
+        return [...$problems, ...$this->publicChainProblems(array_values($sets))];
+    }
+
+    /**
+     * Plain entries with a public name that reference an encrypted entry through ${VAR} (transitively through plain
+     * entries): the secret would be inlined into the JS bundle as soon as they are exported.
+     *
+     * Every effective layer set is evaluated on its own, like {@see self::entries()} merges it: the environment alone,
+     * then each of its variants, so a later variant cannot mask a chain of an earlier one. A chain that already shows
+     * in the environment's own set is reported once, without a variant; variant sets add only what is new to them.
+     *
+     * @param  list<array{0: string, 1: ?string}>  $sets  environment and variant of every existing layer set
+     * @return list<string>
+     */
+    private function publicChainProblems(array $sets): array
+    {
+        $problems = [];
+        $reported = [];
+
+        foreach ($sets === [] ? [[null, null]] : $sets as [$env, $variant]) {
+            try {
+                $entries = $env === null ? $this->readLayer($this->defaultPath()) : $this->entries($env, $variant);
+            } catch (VaultException) {
+                continue; // unreadable layers are reported by check() itself
+            }
+
+            $label = $env === null ? '' : sprintf(' [%s]', $variant === null ? $env : $env.'/'.$variant);
+
+            foreach ($entries as $name => $entry) {
+                $name = (string) $name;
+
+                if ($entry->encrypted || ! self::isPublicName($name)) {
+                    continue;
+                }
+
+                $seen = [$name => true];
+                $queue = [[$name]];
+
+                while ($queue !== []) {
+                    $chain = array_shift($queue);
+
+                    foreach (($entries[end($chain)] ?? null)?->references() ?? [] as $reference) {
+                        if (isset($seen[$reference]) || ! isset($entries[$reference])) {
+                            continue;
+                        }
+
+                        $seen[$reference] = true;
+
+                        if ($entries[$reference]->encrypted) {
+                            $path = implode(' -> ', $chain).' -> '.$reference;
+
+                            if (! isset($reported[$env.'|'.$path])) {
+                                $reported[$env.'|'.$path] = true;
+                                $problems[] = sprintf('Vault: %s (encrypted) would be public in the bundle (VITE_*/MIX_* are inlined at build time)%s; do not reference secrets from public names.', $path, $label);
+                            }
+
+                            break 2; // the first chain per entry is enough
+                        }
+
+                        $queue[] = [...$chain, $reference];
+                    }
                 }
             }
         }

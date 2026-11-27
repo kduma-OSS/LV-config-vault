@@ -157,6 +157,12 @@ If the environment holds values only because a vault was loaded into it (a runni
 $exporter = new Exporter($vault, $keys, environment: $repository); // environment is optional
 $dotenv = $exporter->render('production', null, only: ['VITE_'], format: 'dotenv');
 $path = Exporter::resolveOutputPath('out.env', forbiddenDirectories: [$publicDir]); // must exist, must not be inside a forbidden directory
+
+// public mode (output for a JS bundle): never decrypts, throws VaultException when a selected entry is encrypted
+// or references an encrypted one through ${VAR}, even if the environment overrides it
+$json = $exporter->render('production', null, only: ['VITE_'], format: 'json', public: true);
+$exporter->publicViolations('production', null, ['VITE_']); // list<string>, e.g. 'VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle'
+$exporter->publicWarnings('production', null, ['VITE_']);   // list<string>, e.g. 'MIX_LABEL references CI_TOKEN from the environment; its value will be public'
 $exporter->write($path, $dotenv);                                                    // atomic, mode 0600
 ```
 

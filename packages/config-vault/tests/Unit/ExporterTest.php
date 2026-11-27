@@ -155,3 +155,80 @@ it('needs no key for a reference to an encrypted name the environment overrides'
 
     expect(json_decode($noKey->render('production', null, ['APP_'], 'json'), true))->toBe(['APP_A' => 'env-s']);
 });
+
+describe('public mode', function (): void {
+    beforeEach(function (): void {
+        $this->seal = fn (string $name, string $value): string => KeyPair::seal('production', $name, $value, $this->pair->publicKey());
+        $this->pub = function (array $environment = [], array $only = ['VITE_', 'MIX_'], array $hidden = []) {
+            $repository = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
+
+            foreach ($environment as $name => $value) {
+                $repository->set($name, $value);
+            }
+
+            $keys = new KeyResolver($this->dir, fn (string $k): ?string => $k === 'VAULT_DECRYPTION_KEY' ? $this->pair->secretKey() : null);
+
+            return new Exporter(new Vault($this->dir), $keys, environment: $repository, loadedFromVault: $hidden);
+        };
+    });
+
+    it('fails when a selected entry is encrypted', function (): void {
+        ($this->write)('VITE_KEY='.($this->seal)('VITE_KEY', 'secret-value')."\n");
+
+        expect(fn () => ($this->pub)()->render('production', null, ['VITE_'], 'json', true))
+            ->toThrow(VaultException::class, 'VITE_KEY (encrypted) would be public in the bundle');
+    });
+
+    it('fails on a reference to an encrypted entry even with a key available and when the environment overrides it', function (array $environment): void {
+        ($this->write)("VITE_DSN=\"https://\${DB_PASSWORD}@x\"\nDB_PASSWORD=".($this->seal)('DB_PASSWORD', 'secret-value')."\n");
+
+        try {
+            ($this->pub)($environment)->render('production', null, ['VITE_'], 'json', true);
+            $this->fail('expected an exception');
+        } catch (VaultException $e) {
+            expect($e->getMessage())->toBe('VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle')
+                ->and($e->getMessage())->not->toContain('secret-value');
+        }
+    })->with([[[]], [['DB_PASSWORD' => 'env-pw']]]);
+
+    it('names the whole chain through plain entries and reports every offender', function (): void {
+        ($this->write)("VITE_A=\"\${B}\"\nB=\"\${C}\"\nC=".($this->seal)('C', 'x')."\nMIX_Z=\"\${C}\"\n");
+
+        $violations = ($this->pub)()->publicViolations('production', null, ['VITE_', 'MIX_']);
+
+        expect($violations)->toBe([
+            'VITE_A -> B -> C (encrypted) would be public in the bundle',
+            'MIX_Z -> C (encrypted) would be public in the bundle',
+        ]);
+    });
+
+    it('never decrypts and exports plain values, warning about environment-only references', function (): void {
+        ($this->write)("MIX_LABEL=\"\${CI_TOKEN}\"\nVITE_X=1\nS=".($this->seal)('S', 'x')."\n");
+        $exporter = ($this->pub)(['CI_TOKEN' => 'tok', 'UNRELATED' => 'u']);
+
+        expect(json_decode($exporter->render('production', null, ['MIX_', 'VITE_'], 'json', true), true))->toBe(['MIX_LABEL' => 'tok', 'VITE_X' => '1'])
+            ->and($exporter->publicWarnings('production', null, ['MIX_', 'VITE_']))->toBe(['MIX_LABEL references CI_TOKEN from the environment; its value will be public']);
+    });
+
+    it('warns about a plain vault reference the environment overrides, also transitively, but not about one it leaves alone', function (): void {
+        ($this->write)("VITE_A=\"\${B}\"\nB=\"\${C}\"\nC=c\nVITE_D=\"\${E}\"\nE=e\n");
+
+        expect(($this->pub)(['C' => 'env-c'])->publicWarnings('production', null, ['VITE_']))
+            ->toBe(['VITE_A references C (via B) from the environment; its value will be public'])
+            ->and(($this->pub)()->publicWarnings('production', null, ['VITE_']))->toBe([]);
+    });
+
+    it('ignores names the environment holds only because the vault was loaded, and does not warn about overridden selected names', function (): void {
+        ($this->write)("VITE_A=\"\${B}\"\nB=vault-b\nVITE_O=vault-o\n");
+        $exporter = ($this->pub)(['B' => 'loaded-b', 'VITE_O' => 'env-o'], ['VITE_'], ['B']);
+
+        expect(json_decode($exporter->render('production', null, ['VITE_'], 'json', true), true))->toBe(['VITE_A' => 'vault-b', 'VITE_O' => 'env-o'])
+            ->and($exporter->publicWarnings('production', null, ['VITE_']))->toBe([]);
+    });
+
+    it('leaves the default mode unchanged', function (): void {
+        ($this->write)("VITE_DSN=\"\${DB_PASSWORD}\"\nDB_PASSWORD=".($this->seal)('DB_PASSWORD', 'pw')."\n");
+
+        expect(json_decode(($this->pub)()->render('production', null, ['VITE_'], 'json'), true))->toBe(['VITE_DSN' => 'pw']);
+    });
+});
