@@ -374,16 +374,30 @@ it('fails --public on a reference that is neither exported nor allowed', functio
         ->and($stdout.$stderr)->toContain('VITE_LABEL -> CI_TOKEN is neither exported nor allowed', '--allow-ref=CI_TOKEN');
 });
 
-it('exports --public with the names of vault/public-references and no flags; an invalid line fails', function (): void {
+it('exports --public with the references of vault/config.json and no flags; an invalid entry fails', function (): void {
     file_put_contents(vaultTestDir().'/staging.env', "VITE_LABEL=\"\${VT_LABEL}\"\nVT_LABEL=app\n");
-    file_put_contents(vaultTestDir().'/public-references', "# public\nVT_LABEL\n");
+    file_put_contents(vaultTestDir().'/config.json', '{"public": {"references": ["VT_LABEL"]}}');
 
     [$code, $stdout] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--public' => true, '--only' => ['VITE_'], '--format' => 'json']);
     expect($code)->toBe(0)->and(json_decode($stdout, true, flags: JSON_THROW_ON_ERROR))->toBe(['VITE_LABEL' => 'app']);
 
-    file_put_contents(vaultTestDir().'/public-references', "VT_LABEL\nAPP_KEY\n");
+    file_put_contents(vaultTestDir().'/config.json', '{"public": {"references": ["VT_LABEL", "APP_KEY"]}}');
     [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--public' => true, '--only' => ['VITE_'], '--format' => 'json']);
-    expect($code)->toBe(1)->and($stdout.$stderr)->toContain('public-references line 2: APP_KEY: a key can never be public');
+    expect($code)->toBe(1)->and($stdout.$stderr)->toContain('public.references[1]: APP_KEY: a key can never be public');
+});
+
+it('exports --public without --only by the vault prefixes: never a plain DB_HOST', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "DB_HOST=db\nVITE_A=1\nMIX_B=2\nPUSHER_KEY=3\n");
+
+    [$code, $stdout] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--public' => true, '--format' => 'json']);
+    expect($code)->toBe(0)->and(array_keys(json_decode($stdout, true, flags: JSON_THROW_ON_ERROR)))->toBe(['VITE_A', 'MIX_B']);
+
+    file_put_contents(vaultTestDir().'/config.json', '{"public": {"prefixes": ["VITE_", "PUSHER_"]}}');
+    [$code, $stdout] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--public' => true, '--format' => 'json']);
+    expect($code)->toBe(0)->and(array_keys(json_decode($stdout, true, flags: JSON_THROW_ON_ERROR)))->toBe(['VITE_A', 'PUSHER_KEY']);
+
+    [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--public' => true, '--only' => ['DB_'], '--format' => 'json']);
+    expect($code)->toBe(1)->and($stdout.$stderr)->toContain('--only=DB_ is not a public prefix of the vault; add it to public.prefixes in vault/config.json');
 });
 
 it('rejects --allow-ref without --public and keys in the list', function (): void {
@@ -418,8 +432,8 @@ it('reports every public violation on its own error line', function (): void {
 
     expect($code)->toBe(1)
         ->and($lines)->toContain(
-            'ERROR  VITE_A -> NOPE is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=NOPE (or add NOPE to vault/public-references) if it is meant to be public.',
-            'ERROR  VITE_B -> NOPE2 is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=NOPE2 (or add NOPE2 to vault/public-references) if it is meant to be public.',
+            'ERROR  VITE_A -> NOPE is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=NOPE (or add NOPE to public.references in vault/config.json) if it is meant to be public.',
+            'ERROR  VITE_B -> NOPE2 is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=NOPE2 (or add NOPE2 to public.references in vault/config.json) if it is meant to be public.',
         );
 });
 

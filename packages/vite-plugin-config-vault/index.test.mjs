@@ -57,8 +57,28 @@ test('defines the exported values and passes env, variant and prefixes to artisa
     });
     assert.equal(
         readArgs(),
-        'artisan vault:export local --variant=web --public --strict --only=VITE_ --only=MIX_ --format=json',
+        'artisan vault:export local --variant=web --public --strict --format=json',
     );
+});
+
+test('explicit prefixes are sent as --only, none by default', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+
+    run({ env: 'local' });
+    assert.doesNotMatch(readArgs(), /--only/);
+
+    run({ env: 'local', prefixes: ['VITE_', 'PUSHER_'] });
+    assert.match(readArgs(), / --public --strict --only=VITE_ --only=PUSHER_ --format=json$/);
+});
+
+test('a not-a-public-prefix failure of the vault is surfaced in the error', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.FAKE_FAIL = '1';
+    process.env.FAKE_FAIL_OUTPUT = '--only=PUSHER_ is not a public prefix of the vault; add it to public.prefixes in vault/config.json';
+
+    assert.throws(() => run({ env: 'local', prefixes: ['PUSHER_'] }), /failed:\n--only=PUSHER_ is not a public prefix of the vault; add it to public\.prefixes in vault\/config\.json$/);
 });
 
 test('reads APP_ENV from .env files and lets .env values win over the vault', () => {
@@ -377,10 +397,10 @@ test('always passes --strict right after --public', () => {
     writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
 
     run({ env: 'local' });
-    assert.match(readArgs(), / --public --strict --only=VITE_ /);
+    assert.match(readArgs(), / --public --strict --format=json$/);
 
     run({ env: 'local', allowedReferences: ['APP_NAME'] });
-    assert.match(readArgs(), / --public --strict --allow-ref=APP_NAME --only=VITE_ /);
+    assert.match(readArgs(), / --public --strict --allow-ref=APP_NAME --format=json$/);
 });
 
 test('an older Laravel package that does not know --strict gets the update hint', () => {
@@ -401,7 +421,7 @@ test('passes --allow-ref=NAME after --public --strict only when allowedReference
     writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
 
     run({ env: 'local', allowedReferences: ['APP_NAME', 'CI.X'] });
-    assert.match(readArgs(), / --public --strict --allow-ref=APP_NAME --allow-ref=CI\.X --only=VITE_ /);
+    assert.match(readArgs(), / --public --strict --allow-ref=APP_NAME --allow-ref=CI\.X --format=json$/);
 
     run({ env: 'local' });
     assert.doesNotMatch(readArgs(), /--allow-ref/);
@@ -421,7 +441,7 @@ test('Laravel error formatting of a real multi-violation failure keeps the hint 
     process.env.FAKE_FAIL = '1';
     process.env.FAKE_FAIL_OUTPUT = '\n   ERROR  VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle.  \n\n   ERROR  MIX_LABEL -> CI_TOKEN is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=CI_TOKEN if it is meant to be public.  \n';
 
-    assert.throws(() => run({ env: 'local' }), /ERROR {2}VITE_DSN -> DB_PASSWORD \(encrypted\)[\s\S]*--allow-ref=CI_TOKEN if it is meant to be public\.\nAdd the name to vault\/public-references/);
+    assert.throws(() => run({ env: 'local' }), /ERROR {2}VITE_DSN -> DB_PASSWORD \(encrypted\)[\s\S]*--allow-ref=CI_TOKEN if it is meant to be public\.\nAdd the name to public\.references in vault\/config\.json/);
 });
 
 test('a failure mentioning --allow-ref= gets the allowedReferences hint, others do not', () => {
@@ -430,7 +450,7 @@ test('a failure mentioning --allow-ref= gets the allowedReferences hint, others 
     process.env.FAKE_FAIL = '1';
     process.env.FAKE_FAIL_OUTPUT = 'MIX_LABEL -> CI_TOKEN is neither exported nor allowed; Allow it with --allow-ref=CI_TOKEN if it is meant to be public';
 
-    assert.throws(() => run({ env: 'local' }), /--allow-ref=CI_TOKEN if it is meant to be public\nAdd the name to vault\/public-references \(or to the allowedReferences option of configVault\(\) in vite\.config\) if it is meant to be public\.$/);
+    assert.throws(() => run({ env: 'local' }), /--allow-ref=CI_TOKEN if it is meant to be public\nAdd the name to public\.references in vault\/config\.json \(or to the allowedReferences option of configVault\(\) in vite\.config\) if it is meant to be public\.$/);
 
     process.env.FAKE_FAIL_OUTPUT = 'something else';
     assert.throws(() => run({ env: 'local' }), (error) => /something else$/.test(error.message) && !error.message.includes('allowedReferences'));

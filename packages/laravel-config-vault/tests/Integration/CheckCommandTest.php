@@ -131,14 +131,22 @@ it('fails on a public reference that is neither exported nor allowed, unless --a
     $this->artisan('vault:check', ['--allow-ref' => ['APP_KEY']])->expectsOutputToContain('a key can never be public')->assertFailed();
 });
 
-it('accepts public references listed in vault/public-references without flags', function (): void {
+it('accepts public references listed in vault/config.json without flags, and reports its problems', function (): void {
     file_put_contents(vaultTestDir().'/staging.env', "VITE_NAME=\"\${APP_NAME}\"\n");
-    file_put_contents(vaultTestDir().'/public-references', "# public\nAPP_NAME\n");
+    file_put_contents(vaultTestDir().'/config.json', '{"public": {"references": ["APP_NAME"]}}');
 
     $this->artisan('vault:check')->assertSuccessful();
 
-    file_put_contents(vaultTestDir().'/public-references', "APP_KEY\n");
-    $this->artisan('vault:check')->expectsOutputToContain('public-references line 1: APP_KEY: a key can never be public')->assertFailed();
+    file_put_contents(vaultTestDir().'/config.json', '{"public": {"references": ["APP_KEY"]}}');
+    $this->artisan('vault:check')->expectsOutputToContain('public.references[0]: APP_KEY: a key can never be public')->assertFailed();
+});
+
+it('lints the public prefixes declared in vault/config.json', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "PUSHER_KEY=\"\${NOPE}\"\n");
+    $this->artisan('vault:check')->assertSuccessful();
+
+    file_put_contents(vaultTestDir().'/config.json', '{"public": {"prefixes": ["PUSHER_"]}}');
+    $this->artisan('vault:check')->expectsOutputToContain('PUSHER_KEY -> NOPE')->assertFailed();
 });
 
 it('prints file names with console tags and escapes literally and safely', function (): void {

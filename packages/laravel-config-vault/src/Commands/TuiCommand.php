@@ -615,7 +615,7 @@ class TuiCommand extends VaultCommand
 
         $options['value'] = $state === CellState::Plain ? 'Change the plain value' : 'Set a plain value';
 
-        if ($column->env !== null && ! Vault::isPublicName($name)) {
+        if ($column->env !== null && ! $this->vault()->isPublicName($name)) {
             $options['secret'] = $state === CellState::Encrypted ? 'Replace the secret' : 'Set a secret';
         }
 
@@ -828,7 +828,7 @@ class TuiCommand extends VaultCommand
 
         $kinds = ['plain' => 'Plain value'];
 
-        if ($column->env !== null && ! Vault::isPublicName($name)) {
+        if ($column->env !== null && ! $this->vault()->isPublicName($name)) {
             $kinds['secret'] = 'Secret (encrypted)';
         }
 

@@ -157,3 +157,16 @@ it('reads the process environment by default', function (): void {
     putenv('VAULT_DECRYPTION_KEY_SVCTEST');
     unset($_SERVER['VAULT_SVC_PROBE']);
 });
+
+it('refuses to encrypt names of the declared public prefixes and allows the ones no longer declared', function (): void {
+    (new KeyManager($this->vault, $this->keys))->generate('staging');
+    $writer = new VaultWriter($this->vault);
+
+    file_put_contents($this->dir.'/config.json', '{"public": {"prefixes": ["VITE_", "PUSHER_"]}}');
+    expect(fn () => $writer->set('staging', 'PUSHER_X', 'x', false, null))->toThrow(VaultException::class, 'PUSHER_X would be public in the JS bundle (VITE_*/PUSHER_* are inlined');
+
+    file_put_contents($this->dir.'/config.json', '{"public": {"prefixes": ["VITE_"]}}');
+    $writer->set('staging', 'MIX_X', 'x', false, null);
+
+    expect($this->vault->entries('staging', null)['MIX_X']->encrypted)->toBeTrue();
+});

@@ -140,8 +140,8 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
                 throw new VaultException(sprintf('Vault: %s sets a secret in default.env; secrets belong to an environment (default.env is shared by all of them).', $where));
             }
 
-            if (Vault::isPublicName($name)) {
-                throw new VaultException(Vault::publicNameMessage($name));
+            if ($vault->isPublicName($name)) {
+                throw new VaultException($vault->publicNameMessage($name));
             }
         } elseif (Vault::isEncrypted($value)) {
             throw new VaultException(sprintf('Vault: %s sets a plain value starting with "vault:" (that prefix marks encrypted values).', $where));

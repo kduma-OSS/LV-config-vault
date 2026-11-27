@@ -91,7 +91,7 @@ it('rejects a save that introduces a problem and writes nothing', function (): v
     }
 });
 
-it('judges public references by vault/public-references, before and after the edit', function (): void {
+it('judges public references by vault/config.json, before and after the edit', function (): void {
     $set = fn () => ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'VITE_X', 'value' => '${APP_NAME}', 'mode' => 'expression']]);
     $etags = ['production.env' => ($this->etag)('production.env')];
 
@@ -102,7 +102,7 @@ it('judges public references by vault/public-references, before and after the ed
         expect(implode("\n", $e->messages))->toContain('VITE_X -> APP_NAME is neither exported nor allowed');
     }
 
-    file_put_contents($this->dir.'/public-references', "# public\nAPP_NAME\n");
+    file_put_contents($this->dir.'/config.json', '{"public": {"references": ["APP_NAME"]}}');
     $this->plan->save($etags, $set());
 
     expect(file_get_contents($this->dir.'/production.env'))->toContain('VITE_X=');
@@ -263,4 +263,17 @@ it('keeps unsectioned keys in queue order in an empty layer even when a section 
     expect($result->saved)->toBe(['staging.env'])
         ->and(strpos($content, 'A=1'))->toBeLessThan((int) strpos($content, 'B='))
         ->and(strpos($content, 'B='))->toBeLessThan((int) strpos($content, 'S1=2'));
+});
+
+it('judges public names by the prefixes of vault/config.json, in the checked copy too', function (): void {
+    file_put_contents($this->dir.'/config.json', '{"public": {"prefixes": ["PUSHER_"]}}');
+    $etags = ['production.env' => ($this->etag)('production.env')];
+    $set = fn () => ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'PUSHER_KEY', 'value' => '${APP_NAME}', 'mode' => 'expression']]);
+
+    try {
+        $this->plan->save($etags, $set());
+        $this->fail('expected a rejection');
+    } catch (SaveRejected $e) {
+        expect(implode("\n", $e->messages))->toContain('PUSHER_KEY -> APP_NAME is neither exported nor allowed');
+    }
 });

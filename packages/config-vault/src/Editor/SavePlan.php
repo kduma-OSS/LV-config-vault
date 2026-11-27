@@ -320,9 +320,9 @@ final readonly class SavePlan
                 $this->copy($source.'/.gitignore', $tmp.'/.gitignore');
             }
 
-            // the allow list of public references, so both checks judge ${VAR} references by the same list
-            if (is_file($source.'/'.Vault::PUBLIC_REFERENCES_FILE)) {
-                $this->copy($source.'/'.Vault::PUBLIC_REFERENCES_FILE, $tmp.'/'.Vault::PUBLIC_REFERENCES_FILE);
+            // the vault config (public prefixes and references), so both checks judge by the same settings
+            if (is_file($source.'/'.Vault::CONFIG_FILE)) {
+                $this->copy($source.'/'.Vault::CONFIG_FILE, $tmp.'/'.Vault::CONFIG_FILE);
             }
 
             foreach ($rendered as $file) {

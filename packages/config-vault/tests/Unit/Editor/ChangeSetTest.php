@@ -79,3 +79,13 @@ it('allows a VITE_ name as a plain value and never repeats values in messages', 
         expect($e->getMessage())->not->toContain('topsecret-value');
     }
 });
+
+it('judges secrets by the public prefixes of vault/config.json', function (): void {
+    $secret = fn (string $name) => ChangeSet::parse([['op' => 'set', 'column' => 'staging', 'name' => $name, 'value' => 'x', 'mode' => 'secret']], $this->vault);
+
+    file_put_contents($this->dir.'/config.json', '{"public": {"prefixes": ["VITE_", "PUSHER_"]}}');
+    expect(fn () => $secret('PUSHER_X'))->toThrow(VaultException::class, 'PUSHER_X would be public');
+
+    file_put_contents($this->dir.'/config.json', '{"public": {"prefixes": ["VITE_"]}}');
+    expect($secret('MIX_X'))->toHaveCount(1);
+});

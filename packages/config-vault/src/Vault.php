@@ -34,14 +34,29 @@ final readonly class Vault
     /** Names with these prefixes are inlined into the JS bundle by Vite/Mix, so they can never be secret. */
     public const array PUBLIC_PREFIXES = ['VITE_', 'MIX_'];
 
-    public static function isPublicName(string $name): bool
+    /**
+     * Whether the name starts with one of the vault's public prefixes (vault/config.json, the defaults without it).
+     * Reads the file on every call; hold {@see self::config()} yourself when asking in a loop.
+     */
+    public function isPublicName(string $name): bool
     {
-        return array_any(self::PUBLIC_PREFIXES, static fn (string $prefix): bool => str_starts_with($name, $prefix));
+        return self::startsWithAny($name, $this->config()->prefixes);
     }
 
-    public static function publicNameMessage(string $name): string
+    /** @param  list<string>  $prefixes */
+    private static function startsWithAny(string $name, array $prefixes): bool
     {
-        return sprintf('%s would be public in the JS bundle (VITE_*/MIX_* are inlined at build time); store it as a plain value.', $name);
+        return array_any($prefixes, static fn (string $prefix): bool => str_starts_with($name, $prefix));
+    }
+
+    /** @param  list<string>|null  $prefixes  the vault's public prefixes (read from the config when null) */
+    public function publicNameMessage(string $name, ?array $prefixes = null): string
+    {
+        return sprintf(
+            '%s would be public in the JS bundle (%s are inlined at build time); store it as a plain value.',
+            $name,
+            implode('/', array_map(static fn (string $prefix): string => $prefix.'*', $prefixes ?? $this->config()->prefixes)),
+        );
     }
 
     /** Patterns the vault's own .gitignore must contain: private keys, their backups and temporary write files. */
@@ -58,50 +73,16 @@ final readonly class Vault
         return (glob($this->directory.'/*.env') ?: []) !== [] || (glob($this->directory.'/*.public.key') ?: []) !== [];
     }
 
-    /** The committed allow list of names public entries may reference ({@see PublicReferences}); not a layer file. */
-    public const string PUBLIC_REFERENCES_FILE = 'public-references';
+    /** The committed vault settings (public prefixes and allowed references); not a layer. */
+    public const string CONFIG_FILE = 'config.json';
 
     /**
-     * Names from vault/public-references (one exact name per line, blank lines and # comments ignored, whitespace
-     * trimmed) and a problem per invalid line. Absent file: nothing. Never throws.
-     *
-     * @return array{names: list<string>, problems: list<string>}
+     * vault/config.json, read fresh on every call (never cached: the vault is a long-lived object and the file is
+     * edited by hand). Never throws; see {@see VaultConfig} for the problems and the fallbacks.
      */
-    public function publicReferenceFile(): array
+    public function config(): VaultConfig
     {
-        $path = $this->directory.'/'.self::PUBLIC_REFERENCES_FILE;
-        $content = is_file($path) ? @file_get_contents($path) : '';
-        $names = [];
-        $problems = [];
-
-        if ($content === false) {
-            return ['names' => [], 'problems' => [sprintf('Vault: %s cannot be read.', self::PUBLIC_REFERENCES_FILE)]];
-        }
-
-        foreach (preg_split('/\R/', $content) ?: [] as $index => $line) {
-            $name = trim($line);
-
-            if ($name === '' || $name[0] === '#') {
-                continue;
-            }
-
-            if (($problem = PublicReferences::allowProblem($name)) !== null) {
-                // the line itself only when it is a name: anything else could carry a value (NAME=secret) or unsafe bytes
-                $problems[] = self::isValidVariableName($name)
-                    ? sprintf('Vault: %s line %d: %s: %s', self::PUBLIC_REFERENCES_FILE, $index + 1, $name, $problem)
-                    : sprintf('Vault: %s line %d: %s (one exact name per line)', self::PUBLIC_REFERENCES_FILE, $index + 1, $problem);
-            } else {
-                $names[$name] = true;
-            }
-        }
-
-        return ['names' => array_map(strval(...), array_keys($names)), 'problems' => $problems];
-    }
-
-    /** @return list<string> the valid names of vault/public-references */
-    public function publicReferences(): array
-    {
-        return $this->publicReferenceFile()['names'];
+        return VaultConfig::read($this->directory.'/'.self::CONFIG_FILE);
     }
 
     public function gitignorePath(): string
@@ -294,7 +275,7 @@ final readonly class Vault
      * ciphertexts of another key than the current {env}.public.key, bad file names.
      *
      * Public names are checked against {@see PublicReferences}: what they reference through ${VAR} has to be exported
-     * itself or listed in vault/public-references or in $allowedReferences (the same lists the public export uses).
+     * itself or listed in public.references of vault/config.json or in $allowedReferences (the same lists the public export uses).
      *
      * @param  list<string>  $allowedReferences  exact names a public entry may reference without being public itself
      * @return list<string>
@@ -309,12 +290,12 @@ final readonly class Vault
             $this->assertLoadable($env, null);
         }
 
-        $file = $this->publicReferenceFile();
-        $allowedReferences = array_values(array_unique([...$file['names'], ...$allowedReferences]));
+        $config = $this->config();
+        $allowedReferences = array_values(array_unique([...$config->references, ...$allowedReferences]));
 
         $paths = glob($this->directory.'/*.env') ?: [];
         sort($paths);
-        $problems = $file['problems'];
+        $problems = $config->problems;
 
         if ($this->exists() && ($missing = $this->missingGitignorePatterns()) !== []) {
             $problems[] = sprintf('Vault: vault/.gitignore is missing or lacks %s; private keys could be committed (generating the keys of the environment creates it).', implode(', ', $missing));
@@ -362,8 +343,8 @@ final readonly class Vault
             }
 
             foreach ($entries as $entry) {
-                if ($entry->encrypted && self::isPublicName($entry->name)) {
-                    $problems[] = sprintf('Vault: %s (in %s)', self::publicNameMessage($entry->name), $file);
+                if ($entry->encrypted && self::startsWithAny($entry->name, $config->prefixes)) {
+                    $problems[] = sprintf('Vault: %s (in %s)', $this->publicNameMessage($entry->name, $config->prefixes), $file);
                 }
 
                 if (! $entry->encrypted || $layerEnv === null) {
@@ -387,7 +368,7 @@ final readonly class Vault
             }
         }
 
-        return [...$problems, ...$this->publicChainProblems(array_values($sets), $allowedReferences)];
+        return [...$problems, ...$this->publicChainProblems(array_values($sets), $config->prefixes, $allowedReferences)];
     }
 
     /**
@@ -400,10 +381,11 @@ final readonly class Vault
      * Encrypted public names are reported per layer file by check() itself.
      *
      * @param  list<array{0: string, 1: ?string}>  $sets  environment and variant of every existing layer set
+     * @param  list<string>  $prefixes  the vault's public prefixes
      * @param  list<string>  $allowedReferences
      * @return list<string>
      */
-    private function publicChainProblems(array $sets, array $allowedReferences): array
+    private function publicChainProblems(array $sets, array $prefixes, array $allowedReferences): array
     {
         $problems = [];
         $reported = [];
@@ -416,7 +398,7 @@ final readonly class Vault
             }
 
             $label = $env === null ? '' : sprintf(' [%s]', $variant === null ? $env : $env.'/'.$variant);
-            $public = array_values(array_filter(array_map(strval(...), array_keys($entries)), self::isPublicName(...)));
+            $public = array_values(array_filter(array_map(strval(...), array_keys($entries)), static fn (string $name): bool => self::startsWithAny($name, $prefixes)));
 
             foreach (PublicReferences::inspect($entries, $public, $allowedReferences, null, false)['violations'] as $violation) {
                 if (! isset($reported[$env.'|'.$violation])) {

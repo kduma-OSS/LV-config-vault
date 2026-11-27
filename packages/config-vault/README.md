@@ -76,7 +76,7 @@ MAIL_PASSWORD=vault:v1:3fa9c1d2:5e884898:Z2VuZXJhdGVkLWNpcGhlcnRleHQ...
   is loaded (`VaultFileEditor::formatExpression()`, `ValueMode::Expression`, `VaultWriter::set(..., expression: true)`; plain values only).
   Expressions must be single-line, must not start with `vault:` and must survive a dotenv round trip. `LayerEntry::$expression` is true when the
   dotenv parser records a `$` in the value (so also for a bare `$5`; only `${NAME}` is substituted).
-- Names starting with `VITE_` or `MIX_` are public in a JS bundle and must not be encrypted (`Vault::isPublicName()`, reported by `check()`).
+- Names starting with a public prefix (`VITE_`, `MIX_` by default; `public.prefixes` of `vault/config.json`) are public in a JS bundle and must not be encrypted (`$vault->isPublicName()`, reported by `check()`).
 - Ciphertexts are not padded, so their length reveals the approximate length of the secret.
 
 ## Private key sources
@@ -176,12 +176,31 @@ $path = Exporter::resolveOutputPath('out.env', forbiddenDirectories: [$publicDir
 $json = $exporter->render('production', null, only: ['VITE_'], format: 'json', public: true, allowedReferences: ['APP_NAME']);
 $exporter->publicViolations('production', null, ['VITE_'], ['APP_NAME']); // list<string>, e.g. 'VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle'
 $exporter->publicOverrides('production', null, ['VITE_']);                // list<string>: selected names whose value comes from the environment
-// $vault->check($env, allowedReferences: ['APP_NAME']) applies the same rule to every VITE_*/MIX_* entry.
-// Both also read vault/public-references (one exact name per line, # comments, blank lines ignored; committed, not a layer):
-// the recommended single place for the list, also used by the editor's save check. The argument adds to it.
-// An invalid line is a check() problem and makes the public export fail.
+// $vault->check($env, allowedReferences: ['APP_NAME']) applies the same rule to every entry with a public prefix.
+// Public mode reads vault/config.json (see below): with no $only it selects the vault's public prefixes (never everything),
+// each non-empty $only prefix must start with one of them (else VaultException:
+// "--only=X is not a public prefix of the vault; add it to public.prefixes in vault/config.json"), and the allow list is
+// public.references plus $allowedReferences. A problem in the "public" section makes it throw (fail closed).
+// A selected name that is itself a key (APP_KEY under an `APP_` prefix) is a violation: "APP_KEY is a key and can never be public".
 $exporter->write($path, $dotenv);                                                    // atomic, mode 0600
 ```
+
+**`vault/config.json`** (`Vault::config(): VaultConfig`, committed, not a layer, read fresh on every call, never throws):
+
+```json
+{
+    "public": {
+        "prefixes": ["VITE_", "PUSHER_"],
+        "references": ["APP_NAME", "CI_TOKEN"]
+    }
+}
+```
+
+- No file: `prefixes` = `Vault::PUBLIC_PREFIXES` (`VITE_`, `MIX_`), `references` = `[]`.
+- `public.prefixes` (omitted = the defaults) replaces the defaults; a non-empty array of unique strings matching `/^[A-Za-z_][A-Za-z0-9_.]*$/`. `APP_` is allowed; keys are protected by the key rule above.
+- `public.references`: exact names (no wildcards, never a key).
+- `VaultConfig` is a `final readonly` value with `prefixes`, `references`, `problems` (everything wrong, shown by `check()`) and `exportProblems` (the subset that fails the public export: invalid JSON, a wrong type, a bad `public` section or an unknown key inside `public`). An unknown top-level key is only in `problems`, so older readers keep working when a section appears. Problems name keys and positions, never values. With problems the fallback is the default prefixes and the valid references.
+- `Vault::isPublicName()` and `publicNameMessage()` are instance methods using the configured prefixes; `Vault::PUBLIC_PREFIXES` stays as the default.
 
 The core never references framework paths: the forbidden directories (web root, public storage) are passed by the caller.
 

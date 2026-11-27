@@ -38,7 +38,8 @@ final readonly class Exporter
     }
 
     /**
-     * @param  list<string>  $only  export only names starting with one of these prefixes (all when empty)
+     * @param  list<string>  $only  export only names starting with one of these prefixes (all when empty; in public mode empty means
+     *                              the vault's public prefixes and each one has to start with one of them)
      * @param  'dotenv'|'json'  $format
      * @param  bool  $public  the output is meant for a public JS bundle: never decrypts, throws when a selected entry is
      *                        encrypted or references something neither exported nor allowed (see {@see self::publicViolations()})
@@ -68,8 +69,16 @@ final readonly class Exporter
             throw new VaultException('Allowed references are only valid in public mode.');
         }
 
-        if ($public && ($violations = $this->publicViolations($env, $variant, $only, $allowedReferences)) !== []) {
-            throw new VaultException(implode("\n", $violations));
+        // public mode: the effective prefixes are decided once and feed both what is checked and what is written
+        $prefixes = $only;
+
+        if ($public) {
+            $config = $this->publicConfig($only);
+            $prefixes = $only === [] ? $config->prefixes : $only;
+
+            if (($violations = $this->inspectPublic($env, $variant, $prefixes, $config, $allowedReferences)['violations']) !== []) {
+                throw new VaultException(implode("\n", $violations));
+            }
         }
 
         // loaded like at boot (layers, decryption, ${VAR} interpolation) into a scratch repository
@@ -81,7 +90,7 @@ final readonly class Exporter
         }
 
         $repository = $builder->addReader($scratch)->addWriter($scratch)->make();
-        $matches = static fn (string $name): bool => $only === [] || array_any($only, static fn (string $prefix): bool => str_starts_with($name, $prefix));
+        $matches = static fn (string $name): bool => $prefixes === [] || array_any($prefixes, static fn (string $prefix): bool => str_starts_with($name, $prefix));
 
         // The private key is needed only when an encrypted entry is reachable from a selected one, directly or
         // through ${VAR} references. Encrypted values never interpolate, so only plain entries are followed;
@@ -158,7 +167,9 @@ final readonly class Exporter
      */
     public function publicViolations(string $env, ?string $variant, array $only = [], array $allowedReferences = []): array
     {
-        return $this->inspectPublic($env, $variant, $only, $allowedReferences)['violations'];
+        $config = $this->publicConfig($only);
+
+        return $this->inspectPublic($env, $variant, $only === [] ? $config->prefixes : $only, $config, $allowedReferences)['violations'];
     }
 
     /**
@@ -170,29 +181,50 @@ final readonly class Exporter
      */
     public function publicOverrides(string $env, ?string $variant, array $only = []): array
     {
-        return $this->inspectPublic($env, $variant, $only, [])['overrides'];
+        $config = $this->publicConfig($only);
+
+        return $this->inspectPublic($env, $variant, $only === [] ? $config->prefixes : $only, $config, [])['overrides'];
     }
 
     /**
+     * The vault's config for a public export; fails closed when it has a problem that decides what goes public, and
+     * when an $only prefix is not one of the vault's public prefixes.
+     *
      * @param  list<string>  $only
+     *
+     * @throws VaultException
+     */
+    private function publicConfig(array $only): VaultConfig
+    {
+        $config = $this->vault->config();
+
+        if ($config->exportProblems !== []) {
+            throw new VaultException(implode("\n", $config->exportProblems));
+        }
+
+        foreach ($only as $prefix) {
+            if (! array_any($config->prefixes, static fn (string $public): bool => str_starts_with($prefix, $public))) {
+                throw new VaultException(sprintf('--only=%s is not a public prefix of the vault; add it to public.prefixes in vault/config.json', $prefix));
+            }
+        }
+
+        return $config;
+    }
+
+    /**
+     * @param  list<string>  $prefixes  the effective public prefixes: what is selected
      * @param  list<string>  $allowedReferences
      * @return array{violations: list<string>, overrides: list<string>}
      */
-    private function inspectPublic(string $env, ?string $variant, array $only, array $allowedReferences): array
+    private function inspectPublic(string $env, ?string $variant, array $prefixes, VaultConfig $config, array $allowedReferences): array
     {
         PublicReferences::assertAllowList($allowedReferences);
 
-        $file = $this->vault->publicReferenceFile();
-
-        if ($file['problems'] !== []) {
-            throw new VaultException(implode("\n", $file['problems'])); // fail closed: the list is part of what decides what goes public
-        }
-
-        $allowedReferences = array_values(array_unique([...$file['names'], ...$allowedReferences]));
+        $allowedReferences = array_values(array_unique([...$config->references, ...$allowedReferences]));
         $entries = $this->vault->entries($env, $variant);
         $selected = array_values(array_filter(
             array_map(strval(...), array_keys($entries)),
-            static fn (string $name): bool => $only === [] || array_any($only, static fn (string $prefix): bool => str_starts_with($name, $prefix)),
+            static fn (string $name): bool => array_any($prefixes, static fn (string $prefix): bool => str_starts_with($name, $prefix)),
         ));
 
         return PublicReferences::inspect($entries, $selected, $allowedReferences, $this->environment);

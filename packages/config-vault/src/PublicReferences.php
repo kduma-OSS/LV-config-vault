@@ -11,6 +11,7 @@ use Dotenv\Repository\RepositoryInterface;
  * (public mode) and the vault check. Decisions are made on names, never on whether the environment currently
  * defines a value, so a build and a check always agree.
  *
+ * A selected entry that is itself a key (APP_KEY, ...) is a violation, whatever prefix selected it.
  * Per selected entry S, every name R it references (transitively) must be: a key never; an encrypted vault
  * entry never; another selected entry (walked on its own); or explicitly allowed (an allowed plain vault entry
  * is walked on, what it references has to pass too). Anything else is a violation.
@@ -76,6 +77,12 @@ final class PublicReferences
                 continue;
             }
 
+            if (self::isKeyName($start)) {
+                $violations[] = $start.' is a key and can never be public';
+
+                continue;
+            }
+
             if ($entry->encrypted) {
                 if ($reportEncryptedSelected) {
                     $violations[] = $start.' (encrypted) would be public in the bundle';
@@ -116,7 +123,7 @@ final class PublicReferences
                             $queue[] = [...$chain, $reference];
                         }
                     } else {
-                        $violations[] = sprintf('%s is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=%s (or add %s to vault/public-references) if it is meant to be public', $path, $reference, $reference);
+                        $violations[] = sprintf('%s is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=%s (or add %s to public.references in vault/config.json) if it is meant to be public', $path, $reference, $reference);
                     }
                 }
             }

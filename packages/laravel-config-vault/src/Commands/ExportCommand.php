@@ -13,11 +13,11 @@ class ExportCommand extends VaultCommand
     #[\Override]
     protected $signature = 'vault:export {env : Environment name}
         {--variant= : Server variant layer}
-        {--only=* : Export only names starting with this prefix (repeatable, e.g. --only=VITE_)}
+        {--only=* : Export only names starting with this prefix (repeatable, e.g. --only=VITE_); with --public: none means the public.prefixes of vault/config.json, and each prefix must start with one of them}
         {--format=dotenv : dotenv or json}
         {--public : For a public JS bundle: never decrypts, fails when a selected entry is encrypted or references anything that is neither exported nor allowed with --allow-ref, warns on stderr about values the environment overrides}
         {--strict : Assert strict public mode (only valid with --public, which is always strict in this version); lets a caller fail closed against an older version that does not know the option}
-        {--allow-ref=* : With --public: a name a public entry may reference without exporting it (repeatable, e.g. --allow-ref=APP_NAME)}
+        {--allow-ref=* : With --public: a name a public entry may reference without exporting it (repeatable, e.g. --allow-ref=APP_NAME); adds to public.references of vault/config.json}
         {--output= : Write to this file (0600) instead of stdout}';
 
     #[\Override]

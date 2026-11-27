@@ -219,8 +219,8 @@ it('reports encrypted VITE_ and MIX_ values as public', function (): void {
 
     expect($problems)->toHaveCount(2)
         ->and(implode("\n", $problems))->toContain('VITE_A would be public', 'MIX_B would be public')
-        ->and(Vault::isPublicName('VITE_X'))->toBeTrue()
-        ->and(Vault::isPublicName('APP_VITE_X'))->toBeFalse();
+        ->and((new Vault($this->dir))->isPublicName('VITE_X'))->toBeTrue()
+        ->and((new Vault($this->dir))->isPublicName('APP_VITE_X'))->toBeFalse();
 });
 
 it('lints public chains per variant set, so a later variant cannot mask an earlier one', function (): void {
@@ -256,53 +256,104 @@ it('flags an unlisted public reference and accepts it when allowed, validating t
     (new Vault($this->dir))->ensureGitignore();
     $vault = new Vault($this->dir);
 
-    expect($vault->check())->toBe(['Vault: VITE_NAME -> APP_NAME is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=APP_NAME (or add APP_NAME to vault/public-references) if it is meant to be public [production]'])
+    expect($vault->check())->toBe(['Vault: VITE_NAME -> APP_NAME is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=APP_NAME (or add APP_NAME to public.references in vault/config.json) if it is meant to be public [production]'])
         ->and($vault->check(null, ['APP_NAME']))->toBe([])
         ->and(fn () => $vault->check(null, ['APP_KEY']))->toThrow(VaultException::class, '--allow-ref=APP_KEY: a key can never be public');
 });
 
-it('reads vault/public-references: comments, blank lines, whitespace, union with the argument', function (): void {
+it('reads vault/config.json: defaults without a file, prefixes replace the defaults, references union with the argument', function (): void {
     file_put_contents($this->dir.'/production.env', "VITE_NAME=\"\${APP_NAME}\"\nVITE_B=\"\${OTHER}\"\n");
     (new Vault($this->dir))->ensureGitignore();
-    file_put_contents($this->dir.'/public-references', "# names meant to be public\n\n  APP_NAME  \n\t# OTHER\nAPP_NAME\n");
     $vault = new Vault($this->dir);
 
-    expect($vault->publicReferences())->toBe(['APP_NAME'])
+    expect($vault->config()->prefixes)->toBe(['VITE_', 'MIX_'])->and($vault->config()->references)->toBe([])->and($vault->config()->problems)->toBe([]);
+
+    file_put_contents($this->dir.'/config.json', '{"public": {"prefixes": ["VITE_", "PUSHER_"], "references": ["APP_NAME", "APP_NAME"]}}');
+
+    expect($vault->config()->prefixes)->toBe(['VITE_', 'PUSHER_'])
+        ->and($vault->config()->references)->toBe(['APP_NAME'])
         ->and($vault->check())->toHaveCount(1)->and($vault->check()[0])->toContain('VITE_B -> OTHER')
         ->and($vault->check(null, ['OTHER']))->toBe([])
-        ->and($vault->exists())->toBeTrue();
+        ->and($vault->isPublicName('PUSHER_X'))->toBeTrue()
+        ->and($vault->isPublicName('MIX_X'))->toBeFalse()
+        ->and($vault->publicNameMessage('PUSHER_X'))->toContain('(VITE_*/PUSHER_* are inlined');
 
-    unlink($this->dir.'/public-references');
-    expect($vault->publicReferences())->toBe([]);
+    unlink($this->dir.'/config.json'); // read fresh every time
+    expect($vault->config()->references)->toBe([])->and($vault->isPublicName('MIX_X'))->toBeTrue();
 });
 
-it('reports invalid vault/public-references lines as problems instead of throwing', function (): void {
+it('reports problems of vault/config.json instead of throwing, falling back to the defaults and valid references', function (): void {
     file_put_contents($this->dir.'/production.env', "A=1\n");
     (new Vault($this->dir))->ensureGitignore();
-    file_put_contents($this->dir.'/public-references', "OK_NAME\n# c\nAPP_KEY\nAPP_*\nnot valid\n");
+    file_put_contents($this->dir.'/config.json', '{"public": {"prefixes": ["VITE_", "a b"], "references": ["OK_NAME", "APP_KEY", "APP_*", "not valid", 5]}, "future": {}}');
     $vault = new Vault($this->dir);
 
-    expect($vault->publicReferences())->toBe(['OK_NAME'])
+    expect($vault->config()->prefixes)->toBe(['VITE_', 'MIX_'])
+        ->and($vault->config()->references)->toBe(['OK_NAME'])
         ->and($vault->check())->toBe([
-            'Vault: public-references line 3: APP_KEY: a key can never be public',
-            'Vault: public-references line 4: wildcards are not supported, list exact names (one exact name per line)',
-            'Vault: public-references line 5: not a valid variable name (one exact name per line)',
+            'Vault: config.json has an unknown key: future.',
+            'Vault: config.json: public.prefixes[1] is not a valid prefix (letters, digits, "_" and ".", not starting with a digit).',
+            'Vault: config.json: public.references[1]: APP_KEY: a key can never be public',
+            'Vault: config.json: public.references[2]: wildcards are not supported, list exact names',
+            'Vault: config.json: public.references[3]: not a valid variable name',
+            'Vault: config.json: public.references[4] must be a string.',
         ])
         ->and(fn () => $vault->check(null, ['APP_KEY']))->toThrow(VaultException::class, '--allow-ref=APP_KEY');
 });
 
-it('never echoes an invalid vault/public-references line (it could carry a value or unsafe bytes)', function (): void {
+it('reports invalid JSON, a non-object and an unknown top-level key as check problems; only the first two and "public" problems block the export', function (): void {
     file_put_contents($this->dir.'/production.env', "A=1\n");
     (new Vault($this->dir))->ensureGitignore();
-    file_put_contents($this->dir.'/public-references', "CI_TOKEN=s3cr3t-value\nBAD\xff\x1b[31mNAME\n");
+    $vault = new Vault($this->dir);
+
+    foreach (['{' => 'is not valid JSON', '[]' => 'must be a JSON object', '"x"' => 'must be a JSON object'] as $json => $problem) {
+        file_put_contents($this->dir.'/config.json', $json);
+        expect($vault->check()[0])->toContain($problem)->and($vault->config()->exportProblems)->not->toBe([])->and($vault->config()->prefixes)->toBe(['VITE_', 'MIX_']);
+    }
+
+    file_put_contents($this->dir.'/config.json', '{"ui": {}}');
+    expect($vault->check())->toBe(['Vault: config.json has an unknown key: ui.'])->and($vault->config()->exportProblems)->toBe([]);
+});
+
+it('never echoes a value or an unsafe key of vault/config.json', function (): void {
+    file_put_contents($this->dir.'/production.env', "A=1\n");
+    (new Vault($this->dir))->ensureGitignore();
+    file_put_contents($this->dir.'/config.json', json_encode([
+        "bad\xff\x1b[31mkey" => 1,
+        'public' => ['prefixes' => ['s3cr3t value', 'VITE_', 'VITE_'], 'references' => ['CI_TOKEN=s3cr3t-value', "BAD\xff\x1b[31mNAME"], "ev\x1bil" => 1],
+    ], JSON_INVALID_UTF8_SUBSTITUTE));
     $problems = (new Vault($this->dir))->check();
 
-    expect($problems)->toBe([
-        'Vault: public-references line 1: not a valid variable name (one exact name per line)',
-        'Vault: public-references line 2: not a valid variable name (one exact name per line)',
-    ])
-        ->and(implode("\n", $problems))->not->toContain('s3cr3t')
-        ->and(json_encode($problems, JSON_THROW_ON_ERROR))->toBeString();
+    expect(implode("\n", $problems))->not->toContain('s3cr3t')->and(implode("\n", $problems))->not->toContain("\x1b")
+        ->and(json_encode($problems, JSON_THROW_ON_ERROR))->toBeString()
+        ->and($problems)->toContain('Vault: config.json has an unknown key.')
+        ->and($problems)->toContain('Vault: config.json has an unknown key in "public".');
+});
+
+it('lints public chains of the declared prefixes and stops linting the ones no longer declared', function (): void {
+    $pair = KeyPair::generate();
+    $secret = KeyPair::seal('production', 'PUSHER_APP_SECRET', 'x', $pair->publicKey());
+    file_put_contents($this->dir.'/production.public.key', $pair->publicKey()."\n");
+    file_put_contents($this->dir.'/production.env', "PUSHER_KEY=\"\${PUSHER_APP_SECRET}\"\nPUSHER_APP_SECRET=$secret\nMIX_X=\"\${NOPE}\"\n");
+    (new Vault($this->dir))->ensureGitignore();
+    $vault = new Vault($this->dir);
+
+    expect(implode("\n", $vault->check()))->toContain('MIX_X -> NOPE')->not->toContain('PUSHER_KEY');
+
+    file_put_contents($this->dir.'/config.json', '{"public": {"prefixes": ["VITE_", "PUSHER_"]}}');
+    $problems = implode("\n", $vault->check());
+    expect($problems)->toContain('PUSHER_APP_SECRET would be public', 'PUSHER_KEY -> PUSHER_APP_SECRET (encrypted)')->not->toContain('MIX_X');
+
+    file_put_contents($this->dir.'/config.json', '{"public": {"prefixes": ["VITE_"]}}');
+    expect($vault->check())->toBe([]);
+});
+
+it('reports a key under a public prefix in check()', function (): void {
+    file_put_contents($this->dir.'/production.env', "APP_KEY=base64:abc\n");
+    file_put_contents($this->dir.'/config.json', '{"public": {"prefixes": ["APP_"]}}');
+    (new Vault($this->dir))->ensureGitignore();
+
+    expect((new Vault($this->dir))->check())->toBe(['Vault: APP_KEY is a key and can never be public [production]']);
 });
 
 it('lists environments and variants from valid files only', function (): void {
@@ -350,7 +401,7 @@ it('keeps command names out of its messages', function (): void {
 
     expect($problems)->toContain('generating the keys of the environment creates it')
         ->and($problems)->not->toMatch('/vault:(keys|set|check)/')
-        ->and(Vault::publicNameMessage('VITE_X'))->not->toContain('vault:');
+        ->and((new Vault($this->dir))->publicNameMessage('VITE_X'))->not->toContain('vault:');
 });
 
 it('describes a dotenv syntax error without the offending text and without a dangling "at"', function (): void {

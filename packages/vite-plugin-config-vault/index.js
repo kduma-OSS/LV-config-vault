@@ -1,6 +1,9 @@
-// Vite plugin: makes the plain VITE_* / MIX_* entries of the config vault available as import.meta.env.*.
+// Vite plugin: makes the plain public entries of the config vault (public.prefixes in vault/config.json, default VITE_ and MIX_) available as import.meta.env.*.
+// vault/config.json is the source of truth for the public prefixes and allowed references. By default (no `prefixes` option) no --only is sent and the
+// vault decides; an explicit `prefixes` is sent as --only and can only narrow it (PHP fails for a prefix that is not public in the vault).
+// `allowedReferences` adds to public.references.
 // Vite reads its env at build time from .env* files and the process env, never from the PHP vault, so this
-// asks `php artisan vault:export` for the matching entries and inlines them with `define`.
+// asks `php artisan vault:export` for the public entries and inlines them with `define`.
 // Real env and .env files win over the vault, exactly like at runtime (their value is the one inlined). "Win" is judged against the
 // env Vite itself loads (its envDir, or the process env only for envDir/envFile false), while APP_ENV / VAULT_VARIANT are read from the
 // Laravel root. Names listed in process.env.VAULT_LOADED (set by a PHP process that booted the vault and spawned this build) are
@@ -15,7 +18,7 @@
 // `allowedReferences` option (passed as --allow-ref=NAME; exact names, never keys). A name whose value comes from the environment (PHP's, or
 // Vite's own env / .env, which win) overrides the vault and is public: one console.warn per such name, except names Vite exposes anyway
 // through its envPrefix. Other stderr lines of PHP are forwarded to console.warn (names only, never values).
-// Without a vault, or with an empty `prefixes` list, it does not run PHP.
+// Without a vault, or with an explicit empty `prefixes` list, it does not run PHP.
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -49,9 +52,11 @@ const oldPackageHint = 'The Laravel package is too old for this plugin: update k
 const overrideLine = /^\[config-vault\] ([A-Za-z0-9_.]+) is set by the environment and overrides the vault; that value will be public$/;
 
 export default function configVault(options = {}) {
-    const prefixes = options.prefixes === undefined ? ['VITE_', 'MIX_'] : options.prefixes;
+    // undefined: the vault decides (public.prefixes in vault/config.json, default VITE_ and MIX_), no --only is sent.
+    // An explicit list is sent as --only and can only narrow it: PHP rejects a prefix that is not public in the vault.
+    const prefixes = options.prefixes;
 
-    if (!Array.isArray(prefixes) || prefixes.some((prefix) => typeof prefix !== 'string' || prefix === '')) {
+    if (prefixes !== undefined && (!Array.isArray(prefixes) || prefixes.some((prefix) => typeof prefix !== 'string' || prefix === ''))) {
         throw new Error('[config-vault] the "prefixes" option must be an array of non-empty strings.');
     }
 
@@ -86,8 +91,8 @@ export default function configVault(options = {}) {
             const deny = [...defaultDeny, `${globEscape(resolve(root, 'vault'))}/**`].filter((pattern) => !(Array.isArray(userDeny) && userDeny.includes(pattern)));
             const security = { server: { fs: { deny } } };
 
-            // no prefixes means nothing to inline; without --only artisan would export every vault name
-            if (prefixes.length === 0) {
+            // an explicit empty list means nothing to inline (without --only the vault's own public prefixes would be exported)
+            if (prefixes !== undefined && prefixes.length === 0) {
                 return security;
             }
 
@@ -101,7 +106,7 @@ export default function configVault(options = {}) {
             const variant = options.variant ?? all.VAULT_VARIANT;
 
             if (!env) {
-                console.warn('[config-vault] vault/ found but APP_ENV is not set; VITE_*/MIX_* values from the vault are skipped.');
+                console.warn('[config-vault] vault/ found but APP_ENV is not set; public values from the vault are skipped.');
 
                 return security;
             }
@@ -114,7 +119,7 @@ export default function configVault(options = {}) {
                 '--public',
                 '--strict', // an older kduma/laravel-config-vault does not know it and fails closed instead of exporting non-strictly
                 ...allowed.map((name) => `--allow-ref=${name}`),
-                ...prefixes.map((prefix) => `--only=${prefix}`),
+                ...(prefixes ?? []).map((prefix) => `--only=${prefix}`),
                 '--format=json',
             ];
             const php = options.php ?? process.env.PHP_BINARY ?? 'php';
@@ -127,7 +132,7 @@ export default function configVault(options = {}) {
                 const hints = [];
 
                 if (output.includes('--allow-ref=')) {
-                    hints.push('Add the name to vault/public-references (or to the allowedReferences option of configVault() in vite.config) if it is meant to be public.');
+                    hints.push('Add the name to public.references in vault/config.json (or to the allowedReferences option of configVault() in vite.config) if it is meant to be public.');
                 }
 
                 // Symfony: The "--strict" option does not exist. (an older PHP package that only has the non-strict --public)

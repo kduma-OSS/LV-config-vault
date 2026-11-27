@@ -13,6 +13,23 @@ The package is published to a private [Serverless Registry](https://opensource.d
 Point the `@kduma` scope at it first, see the [repository README](../../README.md#consuming-the-packages).
 Requires Node 20+, Vite 5 or newer (peer dependency) and a Laravel application with `kduma/laravel-config-vault` (the plugin runs `php artisan`).
 
+## Where the public names are declared
+
+`vault/config.json` in the Laravel application is the source of truth for what may be public (the PHP side reads it for `vault:export --public`, `vault:check`, the editor and the TUI):
+
+```json
+{
+    "public": {
+        "prefixes": ["VITE_", "PUSHER_"],
+        "references": ["APP_NAME", "CI_TOKEN"]
+    }
+}
+```
+
+- `public.prefixes` are the name prefixes that go into the bundle (default `VITE_` and `MIX_` when the file or the key is missing). When present, the list replaces the defaults.
+- `public.references` are the names a public entry may reference via `${VAR}` without exporting them.
+- The plugin's `prefixes` and `allowedReferences` options only narrow / extend this, see [Options](#options).
+
 ## Usage
 
 ```js
@@ -26,14 +43,14 @@ export default defineConfig({
 ```
 
 - Such values end up in the public bundle, so they must be **plain** entries (`php artisan vault:set production VITE_APP_TITLE "..." --plain`).
-- The plugin runs `php artisan vault:export <env> [--variant=] --public --only=VITE_ --only=MIX_ --format=json` and inlines the result as `import.meta.env.*`.
+- The plugin runs `php artisan vault:export <env> [--variant=] --public --strict --format=json` (no `--only` by default: the vault's `public.prefixes` decide; an explicit `prefixes` option adds `--only=` per prefix) and inlines the result as `import.meta.env.*`.
   Names already defined in `.env*` files or the process environment take their value from there, so real env and `.env` win like at runtime.
   `${VAR}` references in the values are resolved like at runtime too: against the real environment and `.env` first, then the vault.
 - The plugin never changes Vite's `envPrefix`, so it does not expose any other `.env`/process variable. Every name exported from the vault is inlined
   through `define`; if the same name exists in `.env*` or the process env, that value is inlined instead of the vault one (e.g. `MIX_FOO` from `.env` wins).
 - "Wins" is judged against the env Vite itself loads: its `envDir` (default: the Vite root; none, only the process env, for `envDir: false`),
   even when `cwd` points elsewhere. `APP_ENV` and `VAULT_VARIANT` are still read from the Laravel root (`cwd`).
-- `--public` means the export never decrypts anything: an encrypted entry matching `prefixes`, or a plain one that references an encrypted entry
+- `--public` means the export never decrypts anything: an encrypted entry matching the public prefixes, or a plain one that references an encrypted entry
   through `${VAR}`, fails the build with PHP's output.
 - The export is **strict** about `${VAR}` references: a public entry may reference only names that are exported themselves or listed in
   `allowedReferences` (see below). A reference to anything else fails the build.
@@ -45,7 +62,7 @@ export default defineConfig({
 - **Vite's own `.env` expansion.** `.env` files are expanded by Vite itself (dotenv-expand), outside the vault export, so `VITE_X=${SECRET}` in `.env`
   is public through Vite; the plugin cannot block that. For `MIX_*` or custom-prefix names that the vault exports, a `${SECRET}` expanded in `.env`
   is published by the plugin's `define` (the `.env` value wins); the override warning is the only guard there. `allowedReferences` does not cover `.env` files.
-- **Every vault name matching `prefixes` becomes public**, in the bundle. Choose prefixes narrowly: `'PUSHER_'` would also cover `PUSHER_APP_SECRET`.
+- **Every vault name matching the public prefixes becomes public**, in the bundle. Choose prefixes narrowly in `vault/config.json`: `PUSHER_` would also cover `PUSHER_APP_SECRET`.
 - Names listed in the `VAULT_LOADED` environment variable (comma-separated, set by a PHP process that booted the vault and spawned the build)
   hold values inherited from the vault, not real env. The plugin deletes them from `process.env` as soon as it is created (when `configVault()` is called,
   so code after it in `vite.config` and other plugins' factories already see a clean env) and again at the start of its `config()` hook (before Vite loads its env),
@@ -64,10 +81,10 @@ export default defineConfig({
 | --- | --- | --- |
 | `env` | `APP_ENV` | vault environment |
 | `variant` | `VAULT_VARIANT` | vault variant |
-| `prefixes` | `['VITE_', 'MIX_']` | exported name prefixes; must be an array of non-empty strings (otherwise the plugin throws). An empty array disables the plugin: it never runs PHP |
+| `prefixes` | not set (the vault's `public.prefixes`) | only narrows the vault's public prefixes: sent as `--only=` per prefix, and each must start with one of them, otherwise the export fails (`--only=X is not a public prefix of the vault; add it to public.prefixes in vault/config.json`). Must be an array of non-empty strings (otherwise the plugin throws). An empty array disables the plugin: it never runs PHP |
 | `php` | `$PHP_BINARY` or `php` | PHP executable |
 | `artisan` | `artisan` | path of the artisan script |
-| `allowedReferences` | `[]` | names a public entry may reference via `${VAR}` without exporting them, passed as `--allow-ref=NAME` (see below) |
+| `allowedReferences` | `[]` | adds to `public.references` in `vault/config.json`: names a public entry may reference via `${VAR}` without exporting them, passed as `--allow-ref=NAME` (see below) |
 | `cwd` | the Vite root | directory with `vault/` and `artisan` (the denied `vault/` directory is `<cwd>/vault`) |
 
 ## Allowed references
@@ -82,13 +99,19 @@ configVault({ allowedReferences: ['APP_NAME'] })
 - Exact names only (`/^[A-Za-z_][A-Za-z0-9_.]*$/`), no wildcards. Anything else throws when the plugin is created.
 - Keys (`APP_KEY`, `APP_PREVIOUS_KEYS`, `VAULT_DECRYPTION_KEY`, `VAULT_DECRYPTION_KEY_*`) can never be listed: a key can never be public.
 - Listing a name does not cover what it references itself, and encrypted entries always fail, listed or not.
-- The recommended single place for the list is the committed file `vault/public-references` (one exact name per line, `#` comments, blank lines ignored). The export, `vault:check`, the editor and the TUI all read it, so nothing needs to be kept in sync in CI. `allowedReferences` adds to it.
-- When the build fails because of a missing allowance, the error ends with a hint to add the name to `allowedReferences`.
+- The recommended single place for the list is `public.references` in the committed `vault/config.json`. The export, `vault:check`, the editor and the TUI all read it, so nothing needs to be kept in sync in CI. `allowedReferences` adds to it.
+- When the build fails because of a missing allowance, the error ends with the hint `Add the name to public.references in vault/config.json (or to the allowedReferences option of configVault() in vite.config) if it is meant to be public.`
 
 ## Requirements
 
 The plugin always runs `vault:export --public --strict`, so it requires a `kduma/laravel-config-vault` with strict public export (`--strict`, `--allow-ref`). With an older package the build fails closed (the option does not exist) instead of exporting non-strictly,
 and the error ends with `The Laravel package is too old for this plugin: update kduma/laravel-config-vault (strict public export, --allow-ref).` Update both packages together.
+
+## Breaking changes
+
+- `vault/public-references` is gone, replaced by `public.references` in `vault/config.json` (it was never released).
+- Without a `prefixes` option the plugin sends no `--only`, and `vault:export --public` without `--only` exports the vault's public prefixes (not everything).
+- An explicit `prefixes` option outside the vault's `public.prefixes` now fails the build. Declare custom prefixes such as `PUSHER_` in `vault/config.json` instead of (only) in the plugin options.
 
 ## Testing
 
