@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace KDuma\ConfigVault;
 
+use KDuma\ConfigVault\Layer\SetValue;
+use KDuma\ConfigVault\Layer\ValueMode;
+
 /**
  * Sets values in a layer file: name rules, plain vs. encrypted, overlap with other layers.
  * Reading the value (prompt, stdin, argument) is up to the caller.
@@ -19,14 +22,19 @@ final readonly class VaultWriter
      * Everything that can be checked before the value is known (so the caller can fail before prompting).
      *
      * @param  bool  $create  with $plain, allow creating a new environment
+     * @param  bool  $expression  with $plain, keep ${VAR} references in the value (they interpolate when loaded)
      * @return string the layer file the value would be written to
      *
      * @throws VaultException
      */
-    public function prepare(string $env, string $name, bool $plain, ?string $variant, bool $create = false): string
+    public function prepare(string $env, string $name, bool $plain, ?string $variant, bool $create = false, bool $expression = false): string
     {
         if (! Vault::isValidVariableName($name)) {
             throw new VaultException('Invalid key name, expected /^[A-Z_][A-Z0-9_]*$/.');
+        }
+
+        if ($expression && ! $plain) {
+            throw new VaultException('Expressions are for plain values only (encrypted values are never interpolated).');
         }
 
         if (! $plain && Vault::isPublicName($name)) {
@@ -51,9 +59,9 @@ final readonly class VaultWriter
      *
      * @throws VaultException
      */
-    public function set(string $env, string $name, #[\SensitiveParameter] string $value, bool $plain, ?string $variant, bool $create = false): SetResult
+    public function set(string $env, string $name, #[\SensitiveParameter] string $value, bool $plain, ?string $variant, bool $create = false, bool $expression = false): SetResult
     {
-        $path = $this->prepare($env, $name, $plain, $variant, $create);
+        $path = $this->prepare($env, $name, $plain, $variant, $create, $expression);
 
         if ($plain && str_starts_with($value, 'vault:')) {
             throw new VaultException('A plain value must not start with "vault:" (that prefix marks encrypted values); drop --plain to encrypt it.');
@@ -63,7 +71,11 @@ final readonly class VaultWriter
             $this->vault->ensureGitignore();
         }
 
-        $this->editor->set($path, $name, $plain ? $value : $this->vault->encrypt($env, $name, $value));
+        if ($expression) {
+            $this->editor->apply($path, [new SetValue($name, $value, ValueMode::Expression)]);
+        } else {
+            $this->editor->set($path, $name, $plain ? $value : $this->vault->encrypt($env, $name, $value));
+        }
 
         return new SetResult($path, $plain, $this->overlaps($env, $name, $path));
     }

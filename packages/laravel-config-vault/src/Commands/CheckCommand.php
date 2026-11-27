@@ -29,7 +29,7 @@ class CheckCommand extends VaultCommand
             $env = is_string($appEnv) && $appEnv !== '' ? $appEnv : null;
 
             if ($env === null) {
-                throw new VaultException('Vault: --decrypt needs the environment: set APP_ENV or pass it, e.g. vault:check production --decrypt.');
+                throw new VaultException('Vault: --decrypt needs the environment: set APP_ENV or pass the environment explicitly.');
             }
         }
 

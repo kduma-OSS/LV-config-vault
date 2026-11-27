@@ -1,0 +1,38 @@
+<?php
+
+declare(strict_types=1);
+
+namespace KDuma\ConfigVault\Matrix;
+
+/** A value of one name in one layer. Holds a value only when it is plain; never any plaintext of an encrypted value. */
+final readonly class MatrixCell
+{
+    /**
+     * @param  ?string  $value  plain values only (also inherited from a plain one)
+     * @param  bool  $expression  the plain value references other variables with ${VAR}
+     * @param  ?string  $kid  key id of the ciphertext
+     * @param  ?string  $fingerprint  of the value (plain) or of the ciphertext (see KeyPair::fingerprint())
+     * @param  ?string  $inheritedFrom  id of the column the effective value comes from
+     */
+    public function __construct(
+        public CellState $state,
+        public ?string $value = null,
+        public bool $expression = false,
+        public ?string $kid = null,
+        public ?string $fingerprint = null,
+        public ?string $inheritedFrom = null,
+    ) {}
+
+    /** @return array<string, mixed> */
+    public function toArray(): array
+    {
+        return [
+            'state' => $this->state->value,
+            'value' => $this->value,
+            'expression' => $this->expression,
+            'kid' => $this->kid,
+            'fingerprint' => $this->fingerprint,
+            'inheritedFrom' => $this->inheritedFrom,
+        ];
+    }
+}

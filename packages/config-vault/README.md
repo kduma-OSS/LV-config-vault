@@ -45,6 +45,10 @@ Layers are merged, lowest priority first: `default.env` < `{env}.env` < `{env}.{
   a `.decrypt.key.age` file may be committed, it is useless without the age identity.
 - Environment and variant names may contain `A-Za-z0-9_-` only (`default` is not an environment).
 - Files use dotenv syntax (parsed by phpdotenv); `VaultFileEditor` preserves comments and unrelated lines when it edits them.
+- A comment of the form `# == Name ==` starts a **section**: the entries below it (until the next header) belong to it. Comment lines directly above an
+  entry (no blank line between) are that entry's comments. Both are only structure for editors, the loader ignores them.
+- Row order (used by editors and `VaultMatrix`): the names of `default.env` in file order, then the names not seen yet in order of first appearance,
+  going through `{env}.env` and its variants, environment after environment. A row takes its section and comments from the first layer that defines it.
 
 ## Value format
 
@@ -68,6 +72,10 @@ MAIL_PASSWORD=vault:v1:3fa9c1d2:5e884898:Z2VuZXJhdGVkLWNpcGhlcnRleHQ...
   Caveat: it is a truncated unkeyed hash; anyone with the repository can guess low-entropy secrets offline against it. A false "same" has a chance of about 1 in 4 billion (32 bits).
 - Anything starting with `vault:` is a ciphertext; a malformed one is an error, never a literal. A plain value cannot start with `vault:`.
 - `${VAR}` interpolation works in plain values and across layers. Decrypted values are inserted literally.
+- Plain values are written as **literals** by default: `$` is escaped, so `${VAR}` stays text. An **expression** keeps `${VAR}` and interpolates when the vault
+  is loaded (`VaultFileEditor::formatExpression()`, `ValueMode::Expression`, `VaultWriter::set(..., expression: true)`; plain values only).
+  Expressions must be single-line, must not start with `vault:` and must survive a dotenv round trip. `LayerEntry::$expression` is true when the
+  dotenv parser records a `$` in the value (so also for a bare `$5`; only `${NAME}` is substituted).
 - Names starting with `VITE_` or `MIX_` are public in a JS bundle and must not be encrypted (`Vault::isPublicName()`, reported by `check()`).
 - Ciphertexts are not padded, so their length reveals the approximate length of the secret.
 
@@ -109,7 +117,11 @@ $vault->exists();                              // any layer or public key
 $vault->entries('production', 'web');          // array<string, VaultEntry>, merged, with the layer of each entry
 $vault->decrypt('production', $entries, $keys); // name => plaintext (the key is looked up only if something is encrypted)
 $vault->check('production');                   // list<string> problems, needs no private key
+$vault->environments();                        // list<string>: sorted names found in valid {env}.env, {env}.{variant}.env and {env}.public.key files
+$vault->variants('production');                // list<string>: sorted variants of {env}.{variant}.env
 ```
+
+Files with invalid names are ignored by `environments()` and `variants()`; `check()` reports them.
 
 **`VaultLoader`** (what an application boot does): loads the merged vault into a phpdotenv `RepositoryInterface`.
 Names already present in the repository win; plain values are interpolated (respecting dependencies between layers), decrypted ones stay literal.
@@ -167,6 +179,51 @@ $exporter->write($path, $dotenv);                                               
 ```
 
 The core never references framework paths: the forbidden directories (web root, public storage) are passed by the caller.
+
+**`LayerDocument`** (`KDuma\ConfigVault\Layer`): structural model of one layer file for editors. Lines are kept byte for byte (line endings included).
+
+```php
+$doc = LayerDocument::read($vault->layerPath('production', null));   // a missing file is an empty document; ::parse($file, $content) for strings
+$doc->entries();    // list<LayerEntry>: name, value, expression, section, comments, line
+$doc->sections();   // list<string>
+$doc->etag();       // sha256 of the content, to detect concurrent changes
+$doc->editable();   // false (with reason(), never a value) for invalid dotenv, unknown lines, multi-line values, repeated section names
+```
+
+Duplicate keys are allowed (the last one wins, `check()` reports them).
+
+**Structural edits**: `VaultFileEditor::renderEdits()` returns the new content, `apply()` writes it atomically. Edits apply in order, only to editable
+documents, inserted lines use the line ending of the file, and the result is verified with the dotenv parser (only the requested entries change).
+Replacing an existing key keeps its indentation, `export ` prefix and trailing inline comment (`A=1 # note` becomes `A=x # note`); the legacy
+`set()`/`render()` still replace the whole line. A literal value starting with `vault:` is refused. `Position::start()` and `AddSection(before:)`
+insert above the comment lines directly over a section header, so those comments stay with it.
+
+```php
+$editor->apply($path, [
+    new SetValue('MAIL_HOST', 'smtp.example.com', ValueMode::Literal, Position::inSection('Mail')), // existing key: replaced in place, position ignored
+    new SetValue('APP_URL', '${SCHEME}://example.com', ValueMode::Expression),
+    new SetValue('SECRET', $ciphertext, ValueMode::Ciphertext),                                       // must be a valid vault:v1 value
+    new RemoveKey('OLD'),                                                                              // comments above it stay
+    new AddSection('Mail', before: 'App'),                                                             // "# == Mail =="; appended at the end without $before
+    new RemoveSection('Unused'),                                                                       // only without entries
+]);
+```
+
+`Position`: `end()` (default), `start()` (before the first entry, with its comments, or section header), `inSection($name)` (after its last entry),
+`after($key)`. Unknown sections or keys are an error.
+
+**`VaultMatrix`** (`KDuma\ConfigVault\Matrix`): names x layers for a spreadsheet-like editor, built without any private key.
+
+```php
+$matrix = VaultMatrix::build($vault);
+$matrix->columns();                       // default, then each environment followed by its variants: id, env, variant, file, exists, etag, editable, reason
+$matrix->rows();                          // MatrixRow: name, section, comments, in the row order described above
+$cell = $matrix->cell('MAIL_HOST', 'production.web');   // MatrixCell: state (plain|encrypted|inherited|missing), value, expression, kid, fingerprint, inheritedFrom
+json_encode($matrix->toArray());
+```
+
+Inheritance is `{env}.{variant}` -> `{env}` -> `default`. Only plain values are exposed (`value`); encrypted cells carry `kid` and `fingerprint` only, so the model
+cannot leak a secret. A layer that cannot be read is a column with `editable = false` and a `reason`, and contributes no values.
 
 Also: `VaultFileEditor` (comment-preserving edits and the round-trip check), `AtomicFile` (write through a temp file with the final mode), `VaultException`
 (messages contain key names and paths, never values or keys).

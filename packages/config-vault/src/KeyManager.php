@@ -51,7 +51,7 @@ final readonly class KeyManager
         }
 
         if ($rotate && ! $exists) {
-            throw new VaultException(sprintf('No public key for "%s" yet, nothing to rotate. Run vault:keys %s first.', $env, $env));
+            throw new VaultException(sprintf('No public key for "%s" yet, nothing to rotate. Generate the key pair of the environment first.', $env));
         }
 
         if ($exists && ! $rotate) {

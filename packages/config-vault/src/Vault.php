@@ -20,7 +20,7 @@ final readonly class Vault
         return preg_match('/^'.self::NAME_PATTERN.'\z/', $name) === 1;
     }
 
-    /** Variable names accepted by vault:set. */
+    /** Variable names accepted for writing. */
     public static function isValidVariableName(string $name): bool
     {
         return preg_match('/^[A-Z_][A-Z0-9_]*\z/', $name) === 1;
@@ -41,7 +41,7 @@ final readonly class Vault
 
     public static function publicNameMessage(string $name): string
     {
-        return sprintf('%s would be public in the JS bundle (VITE_*/MIX_* are inlined at build time); store it plain (vault:set ... --plain).', $name);
+        return sprintf('%s would be public in the JS bundle (VITE_*/MIX_* are inlined at build time); store it as a plain value.', $name);
     }
 
     /** Patterns the vault's own .gitignore must contain: private keys, their backups and temporary write files. */
@@ -260,7 +260,7 @@ final readonly class Vault
         $problems = [];
 
         if ($this->exists() && ($missing = $this->missingGitignorePatterns()) !== []) {
-            $problems[] = sprintf('Vault: vault/.gitignore is missing or lacks %s; private keys could be committed (vault:keys creates it).', implode(', ', $missing));
+            $problems[] = sprintf('Vault: vault/.gitignore is missing or lacks %s; private keys could be committed (generating the keys of the environment creates it).', implode(', ', $missing));
         }
         $keyIds = [];
         $sets = []; // effective layer sets to lint: "env" or "env/variant" => [env, variant]
@@ -268,19 +268,22 @@ final readonly class Vault
         foreach ($paths as $path) {
             $file = basename($path);
 
-            if ($file === 'default.env') {
-                $layerEnv = null;
-            } elseif (preg_match('/^('.self::NAME_PATTERN.')(\.'.self::NAME_PATTERN.')?\.env\z/', $file, $m) === 1 && $m[1] !== 'default') {
-                $layerEnv = $m[1];
-                $sets[$m[1]] ??= [$m[1], null];
+            $classified = $this->classifyLayerFile($file);
 
-                if (isset($m[2])) {
-                    $sets[$m[1].'/'.substr($m[2], 1)] = [$m[1], substr($m[2], 1)];
-                }
-            } else {
+            if ($classified === null) {
                 $problems[] = sprintf('Vault: %s is not a valid layer file name ({env}.env or {env}.{variant}.env).', $file);
 
                 continue;
+            }
+
+            [$layerEnv, $layerVariant] = $classified;
+
+            if ($layerEnv !== null) {
+                $sets[$layerEnv] ??= [$layerEnv, null];
+
+                if ($layerVariant !== null) {
+                    $sets[$layerEnv.'/'.$layerVariant] = [$layerEnv, $layerVariant];
+                }
             }
 
             if ($env !== null && $layerEnv !== null && $layerEnv !== $env) {
@@ -322,7 +325,7 @@ final readonly class Vault
                 $kid = KeyPair::ciphertextKeyId($entry->rawValue);
 
                 if ($keyIds[$layerEnv] !== null && $kid !== $keyIds[$layerEnv]) {
-                    $problems[] = sprintf('Vault: %s in %s was encrypted with a different key (kid %s, current %s); re-encrypt it with vault:set or rotate.', $entry->name, $file, $kid, $keyIds[$layerEnv]);
+                    $problems[] = sprintf('Vault: %s in %s was encrypted with a different key (kid %s, current %s); re-encrypt it or rotate the key.', $entry->name, $file, $kid, $keyIds[$layerEnv]);
                 }
             }
         }
@@ -393,6 +396,79 @@ final readonly class Vault
         }
 
         return $problems;
+    }
+
+    /**
+     * Environments that have a valid layer file or public key, sorted; files with invalid names are ignored (check() reports them).
+     *
+     * @return list<string>
+     */
+    public function environments(): array
+    {
+        $names = [];
+
+        foreach (glob($this->directory.'/*.env') ?: [] as $path) {
+            $classified = $this->classifyLayerFile(basename($path));
+
+            if ($classified !== null && $classified[0] !== null) {
+                $names[$classified[0]] = true;
+            }
+        }
+
+        foreach (glob($this->directory.'/*.public.key') ?: [] as $path) {
+            $name = substr(basename($path), 0, -strlen('.public.key'));
+
+            if ($name !== 'default' && self::isValidName($name)) {
+                $names[$name] = true;
+            }
+        }
+
+        $names = array_map(strval(...), array_keys($names));
+        sort($names);
+
+        return $names;
+    }
+
+    /**
+     * Variants of the environment ({env}.{variant}.env files), sorted.
+     *
+     * @return list<string>
+     */
+    public function variants(string $env): array
+    {
+        if (! self::isValidName($env)) {
+            throw VaultException::invalidName('environment', $env);
+        }
+
+        $variants = [];
+
+        foreach (glob($this->directory.'/'.$env.'.*.env') ?: [] as $path) {
+            $classified = $this->classifyLayerFile(basename($path));
+
+            if ($classified !== null && $classified[0] === $env && $classified[1] !== null) {
+                $variants[] = $classified[1];
+            }
+        }
+
+        sort($variants);
+
+        return $variants;
+    }
+
+    /**
+     * @return array{0: ?string, 1: ?string}|null [environment, variant] of a layer file name; [null, null] for default.env, null for an invalid name
+     */
+    private function classifyLayerFile(string $file): ?array
+    {
+        if ($file === 'default.env') {
+            return [null, null];
+        }
+
+        if (preg_match('/^('.self::NAME_PATTERN.')(?:\.('.self::NAME_PATTERN.'))?\.env\z/', $file, $m) !== 1 || $m[1] === 'default') {
+            return null;
+        }
+
+        return [$m[1], ($m[2] ?? '') === '' ? null : $m[2]];
     }
 
     public function publicKey(string $env): string
