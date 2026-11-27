@@ -10,8 +10,8 @@
             "options": {
                 "symlink": true,
                 "versions": {
-                    "kduma/config-vault": "0.2.0",
-                    "kduma/laravel-config-vault": "0.2.0"
+                    "kduma/config-vault": "0.2.1",
+                    "kduma/laravel-config-vault": "0.2.1"
                 }
             }
         }
