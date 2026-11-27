@@ -384,6 +384,33 @@ it('rejects --allow-ref without --public and keys in the list', function (): voi
     expect($code)->toBe(1)->and($stdout.$stderr)->toContain('--allow-ref=APP_KEY: a key can never be public');
 });
 
+it('accepts --strict only together with --public', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_A=1\n");
+
+    [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--strict' => true, '--only' => ['VITE_'], '--format' => 'json']);
+    expect($code)->toBe(1)->and($stdout.$stderr)->toContain('--strict is only valid with --public');
+
+    [$code, $stdout] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--public' => true, '--strict' => true, '--only' => ['VITE_'], '--format' => 'json']);
+    expect($code)->toBe(0)->and(json_decode($stdout, true, flags: JSON_THROW_ON_ERROR))->toBe(['VITE_A' => '1']);
+
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_A=\"\${NOPE}\"\n");
+    [$code] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--public' => true, '--strict' => true, '--only' => ['VITE_'], '--format' => 'json']);
+    expect($code)->toBe(1);
+});
+
+it('reports every public violation on its own error line', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_A=\"\${NOPE}\"\nVITE_B=\"\${NOPE2}\"\n");
+
+    [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--public' => true, '--strict' => true, '--only' => ['VITE_'], '--format' => 'json']);
+    $lines = array_values(array_filter(array_map('trim', explode("\n", $stdout.$stderr))));
+
+    expect($code)->toBe(1)
+        ->and($lines)->toContain(
+            'ERROR  VITE_A -> NOPE is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=NOPE if it is meant to be public.',
+            'ERROR  VITE_B -> NOPE2 is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=NOPE2 if it is meant to be public.',
+        );
+});
+
 it('fails --public when a selected entry references an encrypted one', function (): void {
     file_put_contents(vaultTestDir().'/staging.env', "VITE_DSN=\"https://\${DB_PASSWORD}@x\"\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'hunter 2', $this->pair->publicKey())."\n");
 

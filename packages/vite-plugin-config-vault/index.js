@@ -10,7 +10,7 @@
 // config() always (also for empty `prefixes` and without a vault/ directory) returns `server.fs.deny` with <Laravel root>/vault/** added, so
 // the dev server never serves the vault files (private keys, *.env). Returning a deny list replaces Vite's default one, so the defaults are
 // repeated. The plugin never touches Vite's envPrefix, so no other .env/process variable
-// becomes client-visible. It always runs `vault:export --public`: nothing is decrypted, encrypted entries (or references to them) fail the
+// becomes client-visible. It always runs `vault:export --public --strict` (--strict makes an older Laravel package without strict public mode fail instead of exporting non-strictly): nothing is decrypted, encrypted entries (or references to them) fail the
 // build. The export is strict: a public entry may reference via ${VAR} only names that are exported themselves or listed in the
 // `allowedReferences` option (passed as --allow-ref=NAME; exact names, never keys). A name whose value comes from the environment (PHP's, or
 // Vite's own env / .env, which win) overrides the vault and is public: one console.warn per such name, except names Vite exposes anyway
@@ -45,6 +45,7 @@ const hasVault = (dir) => {
 };
 
 const keyName = /^(APP_KEY|APP_PREVIOUS_KEYS|VAULT_DECRYPTION_KEY(_.*)?)$/;
+const oldPackageHint = 'The Laravel package is too old for this plugin: update kduma/laravel-config-vault (strict public export, --allow-ref).';
 const overrideLine = /^\[config-vault\] ([A-Za-z0-9_.]+) is set by the environment and overrides the vault; that value will be public$/;
 
 export default function configVault(options = {}) {
@@ -111,6 +112,7 @@ export default function configVault(options = {}) {
                 env,
                 ...(variant ? [`--variant=${variant}`] : []),
                 '--public',
+                '--strict', // an older kduma/laravel-config-vault does not know it and fails closed instead of exporting non-strictly
                 ...allowed.map((name) => `--allow-ref=${name}`),
                 ...prefixes.map((prefix) => `--only=${prefix}`),
                 '--format=json',
@@ -122,7 +124,18 @@ export default function configVault(options = {}) {
                 const output = [result.stderr, result.stdout].filter((part) => typeof part === 'string' && part.trim() !== '').join('\n').trim();
                 const cause = result.error ?? new Error(`exit status ${result.status ?? `signal ${result.signal}`}`);
 
-                const hint = output.includes('--allow-ref=') ? '\nAdd the name to the allowedReferences option of configVault() in vite.config if it is meant to be public.' : '';
+                const hints = [];
+
+                if (output.includes('--allow-ref=')) {
+                    hints.push('Add the name to the allowedReferences option of configVault() in vite.config if it is meant to be public.');
+                }
+
+                // Symfony: The "--strict" option does not exist. (an older PHP package that only has the non-strict --public)
+                if (/"--strict" option does not exist/.test(output)) {
+                    hints.push(oldPackageHint);
+                }
+
+                const hint = hints.map((line) => `\n${line}`).join('');
 
                 throw new Error(`[config-vault] ${php} ${args.join(' ')} failed${output ? `:\n${output}` : ` (${cause.message})`}${hint}`, { cause });
             }

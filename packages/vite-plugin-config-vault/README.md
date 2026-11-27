@@ -84,8 +84,11 @@ configVault({ allowedReferences: ['APP_NAME'] })
 - Listing a name does not cover what it references itself, and encrypted entries always fail, listed or not.
 - Pass the same list to `php artisan vault:check --allow-ref=APP_NAME` in CI.
 - When the build fails because of a missing allowance, the error ends with a hint to add the name to `allowedReferences`.
-- Using the option requires a `kduma/laravel-config-vault` with `--allow-ref` support (the next release). Without the option, the argument is not passed,
-  so an older PHP package keeps working.
+
+## Requirements
+
+The plugin always runs `vault:export --public --strict`, so it requires a `kduma/laravel-config-vault` with strict public export (`--strict`, `--allow-ref`). With an older package the build fails closed (the option does not exist) instead of exporting non-strictly,
+and the error ends with `The Laravel package is too old for this plugin: update kduma/laravel-config-vault (strict public export, --allow-ref).` Update both packages together.
 
 ## Testing
 

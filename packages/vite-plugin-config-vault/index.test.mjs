@@ -57,7 +57,7 @@ test('defines the exported values and passes env, variant and prefixes to artisa
     });
     assert.equal(
         readArgs(),
-        'artisan vault:export local --variant=web --public --only=VITE_ --only=MIX_ --format=json',
+        'artisan vault:export local --variant=web --public --strict --only=VITE_ --only=MIX_ --format=json',
     );
 });
 
@@ -372,12 +372,36 @@ test('passes --public and fails with the output of a public-mode violation', () 
     assert.match(readArgs(), / --public /);
 });
 
-test('passes --allow-ref=NAME after --public only when allowedReferences is set', () => {
+test('always passes --strict right after --public', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+
+    run({ env: 'local' });
+    assert.match(readArgs(), / --public --strict --only=VITE_ /);
+
+    run({ env: 'local', allowedReferences: ['APP_NAME'] });
+    assert.match(readArgs(), / --public --strict --allow-ref=APP_NAME --only=VITE_ /);
+});
+
+test('an older Laravel package that does not know --strict gets the update hint', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.FAKE_FAIL = '1';
+    // Laravel's console formatting of Symfony's error (padding around the line)
+    process.env.FAKE_FAIL_OUTPUT = '\n                                        \n  The "--strict" option does not exist.  \n                                        \n';
+
+    assert.throws(() => run({ env: 'local' }), (error) => error.message.endsWith('\nThe Laravel package is too old for this plugin: update kduma/laravel-config-vault (strict public export, --allow-ref).') && !error.message.includes('allowedReferences'));
+
+    process.env.FAKE_FAIL_OUTPUT = 'The "--bogus" option does not exist.';
+    assert.throws(() => run({ env: 'local' }), (error) => !error.message.includes('too old'));
+});
+
+test('passes --allow-ref=NAME after --public --strict only when allowedReferences is set', () => {
     mkdirSync(join(dir, 'vault'));
     writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
 
     run({ env: 'local', allowedReferences: ['APP_NAME', 'CI.X'] });
-    assert.match(readArgs(), / --public --allow-ref=APP_NAME --allow-ref=CI\.X --only=VITE_ /);
+    assert.match(readArgs(), / --public --strict --allow-ref=APP_NAME --allow-ref=CI\.X --only=VITE_ /);
 
     run({ env: 'local' });
     assert.doesNotMatch(readArgs(), /--allow-ref/);
@@ -389,6 +413,15 @@ test('invalid allowedReferences throw when the plugin is created', () => {
     }
 
     assert.throws(() => configVault({ allowedReferences: ['APP_KEY'] }), /a key can never be public/);
+});
+
+test('Laravel error formatting of a real multi-violation failure keeps the hint trigger and the override lines parse', (t) => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.FAKE_FAIL = '1';
+    process.env.FAKE_FAIL_OUTPUT = '\n   ERROR  VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle.  \n\n   ERROR  MIX_LABEL -> CI_TOKEN is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=CI_TOKEN if it is meant to be public.  \n';
+
+    assert.throws(() => run({ env: 'local' }), /ERROR {2}VITE_DSN -> DB_PASSWORD \(encrypted\)[\s\S]*--allow-ref=CI_TOKEN if it is meant to be public\.\nAdd the name to the allowedReferences option/);
 });
 
 test('a failure mentioning --allow-ref= gets the allowedReferences hint, others do not', () => {

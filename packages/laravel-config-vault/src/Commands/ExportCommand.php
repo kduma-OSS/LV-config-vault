@@ -16,6 +16,7 @@ class ExportCommand extends VaultCommand
         {--only=* : Export only names starting with this prefix (repeatable, e.g. --only=VITE_)}
         {--format=dotenv : dotenv or json}
         {--public : For a public JS bundle: never decrypts, fails when a selected entry is encrypted or references anything that is neither exported nor allowed with --allow-ref, warns on stderr about values the environment overrides}
+        {--strict : Assert strict public mode (only valid with --public, which is always strict in this version); lets a caller fail closed against an older version that does not know the option}
         {--allow-ref=* : With --public: a name a public entry may reference without exporting it (repeatable, e.g. --allow-ref=APP_NAME)}
         {--output= : Write to this file (0600) instead of stdout}';
 
@@ -28,6 +29,10 @@ class ExportCommand extends VaultCommand
         $env = $this->envArgument();
         $format = (string) $this->option('format');
         $allowed = array_values(array_filter((array) $this->option('allow-ref'), static fn (mixed $name): bool => is_string($name) && $name !== ''));
+
+        if ($this->option('strict') && ! $this->option('public')) {
+            throw new VaultException('--strict is only valid with --public');
+        }
 
         if ($allowed !== [] && ! $this->option('public')) {
             throw new VaultException('--allow-ref is only valid with --public');

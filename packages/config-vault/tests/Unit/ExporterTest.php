@@ -254,6 +254,25 @@ describe('public mode', function (): void {
             ->and(fn () => ($this->pub)()->publicViolations('production', null, ['VITE_'], ['app']))->toThrow(VaultException::class, 'not a valid variable name');
     });
 
+    it('exempts only exported vault entries: a prefix-matching name that only the environment defines is a violation', function (): void {
+        ($this->write)("PUSHER_KEY=\"\${PUSHER_APP_SECRET}\"\n");
+        $exporter = ($this->pub)(['PUSHER_APP_SECRET' => 'env-secret'], ['PUSHER_']);
+
+        expect($exporter->publicViolations('production', null, ['PUSHER_']))->toBe([
+            'PUSHER_KEY -> PUSHER_APP_SECRET is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=PUSHER_APP_SECRET if it is meant to be public',
+        ])
+            ->and(fn () => $exporter->render('production', null, ['PUSHER_'], 'json', true))->toThrow(VaultException::class, '--allow-ref=PUSHER_APP_SECRET');
+    });
+
+    it('fails when the prefix-matching referenced name is an encrypted vault entry', function (): void {
+        ($this->write)("PUSHER_KEY=\"\${PUSHER_APP_SECRET}\"\nPUSHER_APP_SECRET=".($this->seal)('PUSHER_APP_SECRET', 'secret-value')."\n");
+
+        expect(($this->pub)(['PUSHER_APP_SECRET' => 'env-secret'], ['PUSHER_'])->publicViolations('production', null, ['PUSHER_']))->toContain(
+            'PUSHER_APP_SECRET (encrypted) would be public in the bundle',
+            'PUSHER_KEY -> PUSHER_APP_SECRET (encrypted) would be public in the bundle',
+        );
+    });
+
     it('terminates on reference cycles', function (): void {
         ($this->write)("VITE_A=\"\${B}\"\nB=\"\${C}\"\nC=\"\${B}\"\n");
 
