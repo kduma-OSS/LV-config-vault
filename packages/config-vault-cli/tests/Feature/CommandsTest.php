@@ -156,3 +156,25 @@ it('fails on an empty --wrap-age and writes no key files', function () {
         ->and($project->path('vault/dev.public.key'))->not->toBeFile()
         ->and($project->path('vault/dev.decrypt.key'))->not->toBeFile();
 });
+
+it('re-wraps the private key from source and refuses without recipients', function () {
+    $project = new CliProject;
+    $bin = $project->path('bin');
+    mkdir($bin);
+    file_put_contents($bin.'/age', "#!/bin/sh\ncat >/dev/null\necho '-----BEGIN AGE ENCRYPTED FILE-----'\n");
+    chmod($bin.'/age', 0755);
+    $path = $bin.':'.getenv('PATH');
+
+    expect($project->run(['keys', 'test'])->exitCode)->toBe(0);
+
+    $refused = $project->run(['keys', 'test', '--rewrap'], ['PATH' => $path]);
+    expect($refused->exitCode)->not->toBe(0)->and($refused->text())->toContain('--rewrap needs at least one');
+
+    $result = $project->run(['keys', 'test', '--rewrap', '--wrap-age=age1abc'], ['PATH' => $path]);
+
+    expect($result->exitCode)->toBe(0)
+        ->and($result->output)->toContain('Re-wrapped the private key of "test" for 1 recipient(s)')
+        ->and($result->output)->not->toContain(trim($project->read('vault/test.decrypt.key')))
+        ->and($project->read('vault/test.decrypt.key.age'))->toContain('BEGIN AGE ENCRYPTED FILE')
+        ->and($result->output)->toContain('still exists in plain text');
+});

@@ -36,18 +36,7 @@ final readonly class KeyManager
         $age = null;
 
         if ($ageRecipients !== []) {
-            foreach ($ageRecipients as $recipient) {
-                if (trim($recipient) === '') {
-                    throw new VaultException('An age recipient is empty (age1...); is the variable it came from unset?');
-                }
-
-                if (preg_match(self::AGE_RECIPIENT_PATTERN, $recipient) !== 1) {
-                    throw new VaultException('Invalid age recipient: '.$recipient);
-                }
-            }
-
-            $age = (new ExecutableFinder)->find('age')
-                ?? throw new VaultException('The "age" binary is not installed (https://github.com/FiloSottile/age); it is required for --wrap-age.');
+            $age = $this->requireAge($ageRecipients);
         }
 
         if (($rotate || $force) && $ageRecipients === [] && is_file($vault->directory().'/'.$env.'.decrypt.key.age')) {
@@ -110,6 +99,63 @@ final readonly class KeyManager
         }
 
         return new KeyResult($pair, $rotate, $wrapped !== null, count($layers), $removedStaleKey);
+    }
+
+    /**
+     * Re-encrypts the current private key for a new set of age recipients (adds or removes a YubiKey) without
+     * rotating: the key pair, the layers and the secrets stay untouched.
+     *
+     * @param  list<string>  $ageRecipients  the complete new recipient set (at least one)
+     * @return string path of the written {env}.decrypt.key.age
+     *
+     * @throws VaultException on every precondition that is not met
+     */
+    public function rewrap(string $env, array $ageRecipients, KeyResolver $keys): string
+    {
+        $vault = $this->vault;
+
+        if (! is_file($vault->publicKeyPath($env))) {
+            throw new VaultException(sprintf('No public key for "%s" yet, nothing to re-wrap. Generate the key pair of the environment first.', $env));
+        }
+
+        if ($ageRecipients === []) {
+            throw new VaultException('Re-wrapping needs at least one age recipient (age1...).');
+        }
+
+        $age = $this->requireAge($ageRecipients);
+        $pair = $keys->resolve($env) ?? throw VaultException::missingKeyForRewrap($env, $keys->ignoredGenericKey($env));
+        $wrapped = $this->wrapWithAge($age, $ageRecipients, $pair);
+
+        if (! str_contains($wrapped, '-----BEGIN AGE ENCRYPTED FILE-----')) {
+            throw new VaultException('Vault: age did not produce an armored encrypted file.');
+        }
+
+        $path = $vault->directory().'/'.$env.'.decrypt.key.age';
+        $vault->ensureGitignore();
+        AtomicFile::write($path, $wrapped, 0644);
+
+        return $path;
+    }
+
+    /**
+     * Validates the recipients and finds the age binary.
+     *
+     * @param  list<string>  $ageRecipients
+     */
+    private function requireAge(array $ageRecipients): string
+    {
+        foreach ($ageRecipients as $recipient) {
+            if (trim($recipient) === '') {
+                throw new VaultException('An age recipient is empty (age1...); is the variable it came from unset?');
+            }
+
+            if (preg_match(self::AGE_RECIPIENT_PATTERN, $recipient) !== 1) {
+                throw new VaultException('Invalid age recipient: '.$recipient);
+            }
+        }
+
+        return (new ExecutableFinder)->find('age')
+            ?? throw new VaultException('The "age" binary is not installed (https://github.com/FiloSottile/age); it is required for --wrap-age.');
     }
 
     /**
