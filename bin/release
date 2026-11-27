@@ -4,6 +4,7 @@
 # Used by .github/workflows/prepare-release.yml; can be dry-run locally. See README.md ("Releasing").
 #
 #   bin/release --package all --bump minor --reason "First release" [--force] [--dry-run] [--yes]
+#   bin/release --package all --version 0.5.0 --reason "..."   (exact version instead of --bump)
 set -euo pipefail
 
 # Dependencies come before their dependents (asserted below). TYPE: composer (version from the tag, root composer.json
@@ -14,13 +15,13 @@ declare -A TYPE=([config-vault]=composer [laravel-config-vault]=composer [config
 declare -A DEPS=([laravel-config-vault]="config-vault" [config-vault-cli]="config-vault laravel-config-vault")
 BRANCH=${RELEASE_BRANCH:-main}
 
-package=all bump='' reason='' force=0 dry_run=0 yes=0
+package=all bump='' version='' reason='' force=0 dry_run=0 yes=0
 
 usage() {
-    sed -n '3,6p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,7p' "$0" | sed 's/^# \{0,1\}//'
     local IFS='|'
     echo "  --package all|${PACKAGES[*]}   (default: all)"
-    echo "  --bump patch|minor|major   --reason TEXT   --force   --dry-run   --yes (required for a real run outside CI)"
+    echo "  --bump patch|minor|major | --version X.Y.Z   --reason TEXT   --force   --dry-run   --yes (required for a real run outside CI)"
 }
 die() { echo "release: $*" >&2; exit 1; }
 
@@ -28,6 +29,7 @@ while (($#)); do
     case $1 in
         --package) package=${2:?}; shift 2 ;;
         --bump) bump=${2:?}; shift 2 ;;
+        --version) version=${2:?}; version=${version#v}; shift 2 ;;
         --reason) reason=${2:?}; shift 2 ;;
         --force) force=1; shift ;;
         --dry-run) dry_run=1; shift ;;
@@ -37,7 +39,10 @@ while (($#)); do
     esac
 done
 
-[[ $bump =~ ^(patch|minor|major)$ ]] || die "--bump must be patch, minor or major"
+[[ -z $bump || -z $version ]] || die "use either --bump or --version"
+[[ -n $bump || -n $version ]] || die "--bump or --version is required"
+[[ -z $bump || $bump =~ ^(patch|minor|major)$ ]] || die "--bump must be patch, minor or major"
+[[ -z $version || $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "--version must be X.Y.Z"
 [[ -n ${reason//[[:space:]]/} ]] || die "--reason is required"
 [[ $package == all || " ${PACKAGES[*]} " == *" $package "* ]] || die "unknown package: $package"
 
@@ -124,6 +129,18 @@ caret() { # version -> ^MAJOR (>=1) or ^0.MINOR
     if ((M > 0)); then echo "^$M"; else echo "^0.$m"; fi
 }
 
+target_version() { # pkg: the version it is released as (needs prev and highest from the plan below)
+    [[ -z $version ]] || { echo "$version"; return; }
+    case $bump in
+        patch)
+            if [[ ${prev[$1]} != none ]]; then bump_version "${prev[$1]}" patch
+            elif [[ $highest =~ ^0\.0\. || -z $highest ]]; then echo "0.0.1" # no v0.0.0 tags
+            else echo "${highest%.*}.0" # joins the shared line
+            fi ;;
+        *) bump_version "${highest:-0.0.0}" "$bump" ;; # minor/major: one shared version
+    esac
+}
+
 jq_edit() { # file jq-args...: rewrite JSON in composer.json style (4 spaces)
     local file=$1 tmp; shift
     tmp=$(mktemp)
@@ -140,11 +157,17 @@ if [[ $package == all ]]; then selected=("${PACKAGES[@]}"); else selected=("$pac
 declare -A prev next last_tag changed action floor # floor is keyed "<package>:<dependency>"
 needs_release() { [[ -n ${next[$1]:-} ]]; }
 
+highest='' # highest last version over all packages, selected or not
 for pkg in "${PACKAGES[@]}"; do
     v=$(last_version "$pkg")
     prev[$pkg]=${v:-none}
     last_tag[$pkg]=${v:+$pkg-v$v}
-    if [[ -z $v ]]; then
+    [[ -z $v ]] || highest=$(printf '%s\n%s\n' "$highest" "$v" | sed '/^$/d' | sort -V | tail -n1)
+done
+
+for pkg in "${PACKAGES[@]}"; do
+    v=${prev[$pkg]}
+    if [[ $v == none ]]; then
         changed[$pkg]=new
     elif [[ -n $(changed_files "$pkg" "${last_tag[$pkg]}") ]]; then
         changed[$pkg]=yes
@@ -156,13 +179,13 @@ for pkg in "${PACKAGES[@]}"; do
     elif [[ ${changed[$pkg]} == no ]] && ((!force)); then
         action[$pkg]="skip (no changes)"
     else
-        next[$pkg]=$(bump_version "${v:-0.0.0}" "$bump")
+        next[$pkg]=$(target_version "$pkg")
         action[$pkg]="release"
         [[ ${changed[$pkg]} == no ]] && action[$pkg]="release (forced)"
     fi
 
     # Dependencies come first, so their fate is known. A released dependency that the dependent's constraint does not
-    # allow releases the dependent too (same bump); a bundle is released with every dependency whatever the constraint says.
+    # allow releases the dependent too (same version rule); a bundle is released with every dependency whatever the constraint says.
     for d in ${DEPS[$pkg]:-}; do
         needs_release "$d" || continue
         file=packages/$pkg/composer.json
@@ -170,8 +193,7 @@ for pkg in "${PACKAGES[@]}"; do
         c=$(jq -r --arg n "kduma/$d" '.require[$n] // empty' "$file")
         [[ -n $c ]] || die "$file does not require kduma/$d"
         if ! needs_release "$pkg" && { [[ ${TYPE[$pkg]} == bundle ]] || ! constraint_ok "$c" "${next[$d]}"; }; then
-            v=${prev[$pkg]}; [[ $v == none ]] && v=0.0.0
-            next[$pkg]=$(bump_version "$v" "$bump")
+            next[$pkg]=$(target_version "$pkg")
             action[$pkg]="release"
         fi
     done
@@ -205,15 +227,29 @@ for pkg in "${PACKAGES[@]}"; do
     [[ -z $blockers ]] || blocked+="${blocked:+; }$pkg depends on $blockers"
 done
 
+# --version must be above the last release of every package it releases; refused after the plan is printed, like the above.
+not_above=''
+if [[ -n $version ]]; then
+    for pkg in "${PACKAGES[@]}"; do
+        needs_release "$pkg" && [[ ${prev[$pkg]} != none ]] || continue
+        (($(vnum "$version") > $(vnum "${prev[$pkg]}"))) || not_above+="${not_above:+, }$pkg (${prev[$pkg]})"
+    done
+fi
+
 summary=$'| Package | Previous | Next | Changed | Action |\n| --- | --- | --- | --- | --- |'
 for pkg in "${PACKAGES[@]}"; do
     summary+=$'\n'"| $pkg | ${prev[$pkg]} | ${next[$pkg]:--} | ${changed[$pkg]} | ${action[$pkg]} |"
 done
 mode=''; ((dry_run)) && mode=' (dry run, nothing changed)'
-report=$'### Release plan'"$mode"$'\n\n'"Bump: $bump, reason: $reason"$'\n\n'"$summary"$'\n'
+if [[ -n $version ]]; then headline="Version: $version, reason: $reason"
+elif [[ $bump == patch ]]; then headline="Bump: patch, reason: $reason"
+else headline="Bump: $bump (shared version $(bump_version "${highest:-0.0.0}" "$bump")), reason: $reason"
+fi
+report=$'### Release plan'"$mode"$'\n\n'"$headline"$'\n\n'"$summary"$'\n'
 echo "$report"
 [[ -z ${GITHUB_STEP_SUMMARY:-} ]] || echo "$report" >>"$GITHUB_STEP_SUMMARY"
 [[ -z $blocked ]] || die "dependencies with unreleased changes that are not part of this release ($blocked): use --package all (or release the dependencies together with it)"
+[[ -z $not_above ]] || die "--version $version is not above the last release of: $not_above"
 
 order=()
 for pkg in "${PACKAGES[@]}"; do

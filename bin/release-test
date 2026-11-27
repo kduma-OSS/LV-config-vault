@@ -333,8 +333,109 @@ env -u RELEASE_SKIP_LOCK bin/release --reason Why --package config-vault --bump 
 eq "composer update: root and cli" "$(tr '\n' ';' <"$COMPOSER_LOG")" "update kduma/* --no-install --no-scripts --no-interaction --ignore-platform-reqs;update kduma/* --no-install --no-scripts --no-interaction --ignore-platform-reqs -d packages/config-vault-cli;"
 rm "$WORK/fakebin/composer"
 
+echo "# shared minor/major line: divergent tags"
+tagv() { local p=$1; shift; for v in "$@"; do git tag -a "$p-v$v" -m r; done; } # tagv pkg versions...
+divergent() { # core 0.1.3, laravel 0.1.0, cli 0.1.1, vite 0.0.2, all changed since
+    mkrepo
+    tagv config-vault 0.1.3; tagv laravel-config-vault 0.1.0; tagv config-vault-cli 0.1.1; tagv vite-plugin-config-vault 0.0.2
+    for p in config-vault laravel-config-vault config-vault-cli vite-plugin-config-vault; do touch_src "$p"; done
+}
+tags_of() { git tag | sort -V | tr '\n' ' '; }
+divergent
+out=$(rel --package all --bump minor --dry-run)
+check "minor header names the shared version" grep -q '^Bump: minor (shared version 0.2.0), reason: Why$' <<<"$out"
+eq "minor: all four planned 0.2.0" "$(grep -c '| [a-z-]* | [0-9.]* | 0.2.0 | yes | release' <<<"$out")" 4
+check "minor: vite skips 0.1.x" grep -q '| vite-plugin-config-vault | 0.0.2 | 0.2.0 |' <<<"$out"
+rel --package all --bump minor --yes >/dev/null
+eq "minor: tags created" "$(git tag -l '*-v0.2.0' | sort | tr '\n' ' ')" "config-vault-cli-v0.2.0 config-vault-v0.2.0 laravel-config-vault-v0.2.0 vite-plugin-config-vault-v0.2.0 "
+eq "minor: cli floors" "$(cli_req)" '^0.2.0,^0.2.0'
+eq "minor: laravel floor" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '^0.2.0'
+eq "minor: npm version" "$(jqr .version packages/vite-plugin-config-vault/package.json)" 0.2.0
+
+echo "# shared line: a lagging package alone"
+lagging() { mkrepo; tagv config-vault 0.2.0; tagv laravel-config-vault 0.2.0; tagv config-vault-cli 0.2.0; tagv vite-plugin-config-vault 0.0.2; touch_src vite-plugin-config-vault; }
+lagging
+out=$(rel --package vite-plugin-config-vault --bump minor --dry-run)
+check "vite alone minor: above the highest" grep -q '| vite-plugin-config-vault | 0.0.2 | 0.3.0 | yes | release |' <<<"$out"
+check "vite alone minor: header" grep -q '^Bump: minor (shared version 0.3.0), reason: Why$' <<<"$out"
+rel --package vite-plugin-config-vault --bump minor --yes >/dev/null
+check "vite alone minor: tag" git rev-parse -q --verify refs/tags/vite-plugin-config-vault-v0.3.0
+lagging
+rel --package vite-plugin-config-vault --bump major --yes >/dev/null
+check "vite alone major: 1.0.0 from the highest" git rev-parse -q --verify refs/tags/vite-plugin-config-vault-v1.0.0
+lagging
+rel --package vite-plugin-config-vault --bump patch --yes >/dev/null
+check "vite alone patch: from its own tag" git rev-parse -q --verify refs/tags/vite-plugin-config-vault-v0.0.3
+
+echo "# shared minor cascades to the dependents"
+mkrepo; tagv config-vault 0.1.3; tagv laravel-config-vault 0.1.0; tagv config-vault-cli 0.1.1; tagv vite-plugin-config-vault 0.0.2
+touch_src config-vault
+out=$(rel --package config-vault --bump minor --dry-run)
+check "cascade plan: laravel and cli 0.2.0" bash -c 'grep -q "| laravel-config-vault | 0.1.0 | 0.2.0 | no | release (requires config-vault ^0.2.0) |" <<<"$1" && grep -q "| config-vault-cli | 0.1.1 | 0.2.0 | no | release" <<<"$1"' _ "$out"
+rel --package config-vault --bump minor --yes >/dev/null
+eq "cascade: tags" "$(git tag -l '*-v0.2.0' | sort | tr '\n' ' ')" "config-vault-cli-v0.2.0 config-vault-v0.2.0 laravel-config-vault-v0.2.0 "
+eq "cascade: vite untouched" "$(git tag -l 'vite*' | tr '\n' ' ')" "vite-plugin-config-vault-v0.0.2 "
+eq "cascade: cli floors" "$(cli_req)" '^0.2.0,^0.2.0'
+
+echo "# a never-released package joins the shared line"
+newcli() { mkrepo; tagv config-vault 0.1.2; tagv laravel-config-vault 0.1.0; tagv vite-plugin-config-vault 0.1.0; }
+newcli
+out=$(rel --package config-vault-cli --bump patch --dry-run)
+check "new + patch: X.Y.0 of the highest" grep -q '| config-vault-cli | none | 0.1.0 | new | release (requires config-vault ^0.1.2) (requires laravel-config-vault ^0.1.0) |' <<<"$out"
+check "new + patch: header" grep -q '^Bump: patch, reason: Why$' <<<"$out"
+rel --package config-vault-cli --bump patch --yes >/dev/null
+eq "new + patch: tag" "$(git tag -l 'config-vault-cli-v*' | tr '\n' ' ')" "config-vault-cli-v0.1.0 "
+newcli
+out=$(rel --package config-vault-cli --bump minor --dry-run)
+check "new + minor: the shared version" grep -q '| config-vault-cli | none | 0.2.0 | new |' <<<"$out"
+rel --package config-vault-cli --bump minor --yes >/dev/null
+eq "new + minor: tag" "$(git tag -l 'config-vault-cli-v*' | tr '\n' ' ')" "config-vault-cli-v0.2.0 "
+mkrepo
+out=$(rel --package all --bump patch --dry-run)
+eq "nothing tagged + patch: all 0.0.1" "$(grep -c '| none | 0.0.1 | new |' <<<"$out")" 4
+mkrepo; tagv config-vault 0.0.2; tagv laravel-config-vault 0.0.1; tagv vite-plugin-config-vault 0.0.1
+out=$(rel --package config-vault-cli --bump patch --dry-run)
+check "line 0.0.x + patch: 0.0.1" grep -q '| config-vault-cli | none | 0.0.1 | new |' <<<"$out"
+
+echo "# --version"
+divergent
+out=$(rel --package all --version 0.5.0 --dry-run)
+check "version header" grep -q '^Version: 0.5.0, reason: Why$' <<<"$out"
+eq "version: all four planned 0.5.0" "$(grep -c '| 0.5.0 | yes | release' <<<"$out")" 4
+rel --package all --version 0.5.0 --yes >/dev/null
+eq "version: tags created" "$(git tag -l '*-v0.5.0' | sort | tr '\n' ' ')" "config-vault-cli-v0.5.0 config-vault-v0.5.0 laravel-config-vault-v0.5.0 vite-plugin-config-vault-v0.5.0 "
+eq "version: cli floors" "$(cli_req)" '^0.5.0,^0.5.0'
+eq "version: npm version" "$(jqr .version packages/vite-plugin-config-vault/package.json)" 0.5.0
+mkrepo; tagv config-vault 0.1.3; tagv laravel-config-vault 0.1.0; tagv config-vault-cli 0.1.1; tagv vite-plugin-config-vault 0.0.2
+touch_src config-vault
+rel --package config-vault --version v0.5.0 --yes >/dev/null
+eq "version v-prefix + cascade: tags" "$(git tag -l '*-v0.5.0' | sort | tr '\n' ' ')" "config-vault-cli-v0.5.0 config-vault-v0.5.0 laravel-config-vault-v0.5.0 "
+eq "version cascade: vite untouched" "$(git tag -l 'vite*' | tr '\n' ' ')" "vite-plugin-config-vault-v0.0.2 "
+echo "# --version must be above the last tags"
+divergent
+before=$(tags_of); head=$(git rev-parse HEAD)
+for extra in --dry-run --yes; do
+    out=$(bin/release --reason r --package all --version 0.1.3 "$extra" 2>&1) && rc=0 || rc=$?
+    eq "version not above: refused ($extra)" "$rc" 1
+    check "version not above: plan printed ($extra)" grep -q '^| config-vault | 0.1.3 | 0.1.3 | yes | release' <<<"$out"
+    check "version not above: message ($extra)" grep -q -- '--version 0.1.3 is not above the last release of: config-vault (0.1.3)$' <<<"$out"
+done
+eq "version not above: nothing tagged" "$(tags_of)" "$before"
+eq "version not above: HEAD unchanged" "$(git rev-parse HEAD)" "$head"
+eq "version not above: no gh calls" "$(wc -c <"$GH_LOG" | tr -d ' ')" 0
+check "version below the last tag refused" bash -c '! bin/release --reason r --package all --version 0.0.9 --dry-run'
+check "only released packages count: below another package's tag is fine" rel --package vite-plugin-config-vault --version 0.1.0 --dry-run
+for bad in 1.2 01.2.3 1.2.3.4 abc 1.2.x ''; do
+    check "bad version '$bad' refused" bash -c '! bin/release --reason r --package all --version "$1" --dry-run' _ "$bad"
+done
+msg=$(bin/release --reason r --package all --bump patch --version 0.5.0 --dry-run 2>&1 || true)
+check "bump and version together refused" grep -q 'use either --bump or --version' <<<"$msg"
+msg=$(bin/release --reason r --package all --dry-run 2>&1 || true)
+check "neither bump nor version refused" grep -q -- '--bump or --version is required' <<<"$msg"
+
 echo "# usage lists the packages"
 check "usage" bash -c 'bin/release --help | grep -q -- "--package all|config-vault|laravel-config-vault|config-vault-cli|vite-plugin-config-vault"'
+check "usage mentions --version" bash -c 'bin/release --help | grep -q -- "--version X.Y.Z"'
 
 echo
 if ((fails == 0)); then echo "All $n assertions passed"; else echo "$fails of $n failed"; exit 1; fi

@@ -15,6 +15,10 @@ on:
         type: choice
         options: [patch, minor, major]
         default: patch
+      version:
+        description: Exact version X.Y.Z for every released package (optional; overrides the bump)
+        type: string
+        default: ''
       reason:
         description: Release description (tag annotation and GitHub Release notes)
         type: string
@@ -66,11 +70,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PACKAGE: ${{ inputs.package }}
           BUMP: ${{ inputs.bump }}
+          VERSION: ${{ inputs.version }}
           REASON: ${{ inputs.reason }}
           FORCE: ${{ inputs.force }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          args=(--package "$PACKAGE" --bump "$BUMP" --reason "$REASON")
+          args=(--package "$PACKAGE" --reason "$REASON")
+          if [[ -n $VERSION ]]; then args+=(--version "$VERSION"); else args+=(--bump "$BUMP"); fi
           [[ $FORCE == true ]] && args+=(--force)
           [[ $DRY_RUN == true ]] && args+=(--dry-run)
           bin/release "${args[@]}"

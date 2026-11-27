@@ -57,7 +57,8 @@ Actions -> **Prepare release** -> Run workflow (on `main`), inputs:
 | Input | Meaning |
 | --- | --- |
 | `package` | `all` (default) or one of the four packages |
-| `bump` | `patch`, `minor` or `major`, applied to the last tag of each released package |
+| `bump` | `patch` (each released package from its own last tag), `minor` or `major` (one shared version for all, from the highest last tag of any package) |
+| `version` | optional exact `X.Y.Z` (a leading `v` is accepted) for every released package; overrides `bump`, refused unless above their last tags |
 | `reason` | required; description used as the tag annotation and the GitHub Release notes |
 | `force` | release packages even without changes since their last tag (default: they are skipped) |
 | `dry_run` | print the plan (table in the job summary) and change nothing |
@@ -66,8 +67,14 @@ What happens:
 
 1. The tests (`tests.yml`, reused as a called workflow) must pass.
 2. For each selected package (order: `config-vault`, `laravel-config-vault`, `config-vault-cli`, `vite-plugin-config-vault`; dependencies first) the last `<package>-vX.Y.Z` tag is found
-   (none means base `0.0.0`) and the files changed under `packages/<package>/` since it are checked; `tests/` and `*.test.mjs` do not count.
-   Unchanged packages are skipped unless `force`. The next version is the bump of the last one.
+   (none means never released) and the files changed under `packages/<package>/` since it are checked; `tests/` and `*.test.mjs` do not count.
+   Unchanged packages are skipped unless `force`. The next version depends on the input:
+   - `version`: exactly that, for every released package (a package whose last tag is not below it aborts the run, after the plan is printed
+     and also in a dry run).
+   - `bump` = `minor` or `major`: the bump of the highest last tag over all packages (selected or not), the same for every released package,
+     so they stay on one line (`0.1.3`, `0.1.0` and `0.0.2` with `minor` all become `0.2.0`).
+   - `bump` = `patch`: the last tag of the package plus one patch. A package without a tag joins the shared line instead: `X.Y.0` of the
+     highest tag (`0.0.1` when nothing is tagged yet or the highest is `0.0.x`).
 3. Version files are updated: `version` in the npm `package.json` and `package-lock.json`, and the `versions` map and the `require-dev`
    constraints of the path repositories in the root `composer.json` (then `composer.lock` is refreshed). The `versions` maps of the path
    repositories in `packages/*/composer.json` that list a released package (the CLI's, for `config-vault` and `laravel-config-vault`) are set
@@ -78,7 +85,7 @@ What happens:
    - Whenever a dependent is released, its `kduma/<dependency>` constraint gets as lower bound the dependency version it is built against: the new
      version when the dependency is released in the same run, otherwise its last tag. The form is `~0.0.2` for 0.0.x (Composer reads
      `^0.0.2` as that patch only), `^0.1.0` for 0.x, `^1.0.0` for 1.x and up; the plan shows it as `(requires config-vault ~0.0.2)`.
-   - If a new version of a dependency is outside the dependent's current constraint, the dependent is released too, with the same bump,
+   - If a new version of a dependency is outside the dependent's current constraint, the dependent is released too, with the same version rule,
      even when it was not selected.
    - Releasing a dependent while a dependency has unreleased changes (and is not released in the same run) aborts, after the plan is printed
      and also in a dry run; all such dependencies are listed. Use `package` = `all`, so they are released together.
@@ -95,7 +102,7 @@ What happens:
    with an explicit `version` from the tag (no `tag-prefix`: the directory is not the tag's package directory).
    A hand-pushed tag `git push origin <package>-vX.Y.Z` triggers the same workflow. Re-running is safe (`skip-existing`; the Release is created once).
 
-**First release:** done for the three published packages (now at `0.0.2`, the base for the next bump). `config-vault-cli` has no tag yet: with `bump=patch` its first release is `0.0.1`, `minor` gives `0.1.0`.
+**Shared line:** all four packages are released and at `0.1.0`. A package that has never been tagged joins the shared line: `patch` gives it `X.Y.0` of the highest tag, `minor` and `major` give it the shared version like everyone else.
 
 Registry versions are immutable, so a published version cannot be redone: release the next one. `main` must accept pushes from `github-actions[bot]`
 (no required PR for it), otherwise the push of the release commit fails and nothing is tagged. Two release runs never overlap (`concurrency`). The run also refuses when `main` moved while the tests ran (`local branch differs from origin/main`): just re-run the workflow.
