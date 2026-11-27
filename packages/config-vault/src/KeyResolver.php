@@ -69,6 +69,24 @@ final class KeyResolver
         return $this->resolved[$env] = $this->find($env);
     }
 
+    /** True when the key of $env was already looked up (memoized), so resolve() will not run a key command again. */
+    public function isResolved(string $env): bool
+    {
+        return array_key_exists($env, $this->resolved);
+    }
+
+    /** True when resolve($env) would run a key command (VAULT_DECRYPTION_KEY_COMMAND_{ENV} set and no explicit VAULT_DECRYPTION_KEY_{ENV}). */
+    public function usesCommand(string $env): bool
+    {
+        if (! Vault::isValidName($env)) {
+            return false;
+        }
+
+        $suffix = self::variableSuffix($env);
+
+        return $this->read('VAULT_DECRYPTION_KEY_'.$suffix) === null && $this->read('VAULT_DECRYPTION_KEY_COMMAND_'.$suffix) !== null;
+    }
+
     /** Drops the memoized key pairs of $env (null = all), so the next resolve() looks the key up again (key commands run again). */
     public function forget(?string $env = null): void
     {

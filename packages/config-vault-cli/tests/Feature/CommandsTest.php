@@ -145,3 +145,14 @@ it('prints the version', function () {
 
     expect($result->exitCode)->toBe(0)->and($result->output)->toContain('config-vault');
 });
+
+it('fails on an empty --wrap-age and writes no key files', function () {
+    $project = new CliProject;
+
+    $result = $project->run(['keys', 'dev', '--wrap-age=']);
+
+    expect($result->exitCode)->not->toBe(0)
+        ->and($result->output)->toContain('--wrap-age needs an age recipient')
+        ->and($project->path('vault/dev.public.key'))->not->toBeFile()
+        ->and($project->path('vault/dev.decrypt.key'))->not->toBeFile();
+});

@@ -763,6 +763,12 @@ class TuiCommand extends VaultCommand
             return;
         }
 
+        $env = ChangeSet::columns($this->vault())[$columnId][0] ?? null;
+
+        if ($env !== null) {
+            $this->noteKeyResolution($env);
+        }
+
         $value = $this->revealer->reveal($columnId, $name);
 
         // The value is printed once and not kept; control characters and console tags are made harmless.

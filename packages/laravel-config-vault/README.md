@@ -168,6 +168,7 @@ Generates the key pair of an environment.
 
 - Writes `{env}.public.key` and the private key to `{env}.decrypt.key` (0600), or with `--wrap-age` only encrypted to `{env}.decrypt.key.age`.
 - Prints the private key only with `--wrap-age` (servers need the value) or `--show`.
+- An empty `--wrap-age=` value (typically an unset shell variable) is an error and writes nothing; it never falls back to a plain `{env}.decrypt.key`.
 - Refuses when a key exists. `--rotate` re-encrypts all layers with a new key, `--force` overwrites the pair without rotation (existing secrets become unreadable).
 - Rotation needs the old key (via the usual sources). Everything is computed in memory first, so an error before writing changes nothing.
   Writes are sequential, not atomic: private key, layers, public key. The old private key is copied to `{env}.decrypt.key.bak` and removed on success. If a write fails midway the command tells
@@ -193,6 +194,8 @@ php artisan vault:set production APP_NAME "My App" --plain
 Removes an entry from a layer keeping the rest of the file. Refuses (and changes nothing) when the file was edited in a way the parser cannot preserve (e.g. multi-line values).
 
 ### `vault:list {env} [--variant=] [--reveal]`
+
+With `--reveal`, when the key comes from a key command (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`) and is not resolved yet, one line "Resolving the private key for {env}… the terminal or YubiKey may ask for a PIN or touch." is printed first. `vault:tui --reveal` prints the same line before its first reveal.
 
 Shows the effective keys, their value fingerprint (see Value format), their source layer and an "Overridden by env" column (already defined in the environment or `.env`, so the vault will not override it). `--reveal` decrypts (needs the key).
 

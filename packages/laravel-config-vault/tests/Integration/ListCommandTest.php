@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Support\Env;
 use KDuma\ConfigVault\KeyPair;
+use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
@@ -125,4 +126,32 @@ it('marks revealed values whose control characters were replaced', function (): 
 it('has no notice when no value was altered', function (): void {
     expect(Artisan::call('vault:list', ['env' => 'staging', '--reveal' => true]))->toBe(0)
         ->and(Artisan::output())->not->toContain('control characters');
+});
+
+it('notes that a key command is running before revealing, once, and only then', function (): void {
+    Env::getRepository()->set('VAULT_DECRYPTION_KEY_COMMAND_STAGING', 'echo '.escapeshellarg($this->pair->secretKey()));
+
+    try {
+        $this->artisan('vault:list', ['env' => 'staging', '--reveal' => true])
+            ->expectsOutputToContain('Resolving the private key for staging… the terminal or YubiKey may ask for a PIN or touch.')
+            ->assertSuccessful();
+
+        // memoized now: the shared resolver does not run the command again, so no note
+        $this->artisan('vault:list', ['env' => 'staging', '--reveal' => true])
+            ->doesntExpectOutputToContain('Resolving the private key')
+            ->assertSuccessful();
+
+        app()->forgetInstance(KeyResolver::class);
+
+        // without --reveal no key is needed, so no note
+        $this->artisan('vault:list', ['env' => 'staging'])->doesntExpectOutputToContain('Resolving the private key')->assertSuccessful();
+    } finally {
+        Env::getRepository()->clear('VAULT_DECRYPTION_KEY_COMMAND_STAGING');
+    }
+});
+
+it('prints no key note when no key command is configured', function (): void {
+    $this->artisan('vault:list', ['env' => 'staging', '--reveal' => true])
+        ->doesntExpectOutputToContain('Resolving the private key')
+        ->assertSuccessful();
 });

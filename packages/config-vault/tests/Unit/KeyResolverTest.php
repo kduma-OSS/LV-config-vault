@@ -202,3 +202,29 @@ it('names the key file when it is malformed', function (): void {
 
     (new KeyResolver($this->dir, ($this->reader)([])))->resolve('local');
 })->throws(VaultException::class, 'local.decrypt.key is not a valid key');
+
+it('tells whether a key command is configured and whether the key is memoized', function (): void {
+    $dir = sys_get_temp_dir().'/kr-'.bin2hex(random_bytes(4));
+    mkdir($dir);
+    $pair = KeyPair::generate();
+    file_put_contents($dir.'/dev.public.key', $pair->publicKey()."\n");
+    $env = ['VAULT_DECRYPTION_KEY_COMMAND_DEV' => 'echo '.escapeshellarg($pair->secretKey())];
+    $resolver = new KeyResolver($dir, function (string $k) use (&$env): ?string {
+        return $env[$k] ?? null;
+    });
+
+    expect($resolver->usesCommand('dev'))->toBeTrue()
+        ->and($resolver->usesCommand('other'))->toBeFalse()
+        ->and($resolver->isResolved('dev'))->toBeFalse();
+
+    $resolver->resolve('dev');
+    expect($resolver->isResolved('dev'))->toBeTrue();
+    $resolver->forget('dev');
+    expect($resolver->isResolved('dev'))->toBeFalse();
+
+    $env['VAULT_DECRYPTION_KEY_DEV'] = $pair->secretKey();
+    expect($resolver->usesCommand('dev'))->toBeFalse();
+
+    unlink($dir.'/dev.public.key');
+    rmdir($dir);
+});

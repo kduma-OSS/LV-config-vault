@@ -20,7 +20,14 @@ class KeysCommand extends VaultCommand
     {
         $env = $this->envArgument(mustExist: false);
         $rotate = (bool) $this->option('rotate');
-        $recipients = array_values(array_filter(array_map(strval(...), (array) $this->option('wrap-age'))));
+        $recipients = array_map(strval(...), (array) $this->option('wrap-age'));
+
+        // `--wrap-age=` (an unset shell variable) must not silently produce a plain private key
+        if (($recipients === [] && $this->input->hasParameterOption('--wrap-age')) || array_filter($recipients, static fn (string $r): bool => trim($r) === '') !== []) {
+            $this->components->error('--wrap-age needs an age recipient (age1…); is the variable empty?');
+
+            return self::FAILURE;
+        }
 
         $result = $this->keyManager()->generate(
             $env,

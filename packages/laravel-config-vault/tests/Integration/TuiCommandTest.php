@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Support\Env;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
@@ -656,4 +657,23 @@ it('stops with a warning and exit code 1 when the input is gone with queued chan
     expect(Artisan::call('vault:tui'))->toBe(1)
         ->and(Prompt::strippedContent())->toContain('Input closed; 1 pending change(s) were discarded, nothing was written.')
         ->and(file_get_contents(vaultTestDir().'/staging.env'))->toBe($before);
+});
+
+it('notes that a key command is running before the first reveal', function (): void {
+    $pair = tuiSeed();
+    Env::getRepository()->set('VAULT_DECRYPTION_KEY_COMMAND_STAGING', 'echo '.escapeshellarg($pair->secretKey()));
+
+    try {
+        $this->artisan('vault:tui', ['--reveal' => true])
+            ->expectsQuestion('Action', 'edit')
+            ->expectsSearch('Variable', 'API_TOKEN', 'API', ['API_TOKEN'])
+            ->expectsQuestion('Column', 'staging')
+            ->expectsQuestion('API_TOKEN in staging', 'reveal')
+            ->expectsOutputToContain('Resolving the private key for staging… the terminal or YubiKey may ask for a PIN or touch.')
+            ->expectsOutputToContain(TUI_SECRET)
+            ->expectsQuestion('Action', 'quit')
+            ->assertSuccessful();
+    } finally {
+        Env::getRepository()->clear('VAULT_DECRYPTION_KEY_COMMAND_STAGING');
+    }
 });

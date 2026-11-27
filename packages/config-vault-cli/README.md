@@ -28,6 +28,7 @@ Run it in the project directory (the one that contains `vault/`):
 ```bash
 config-vault keys dev                         # generate the key pair of the "dev" environment (creates vault/ and vault/.gitignore)
 config-vault keys production --wrap-age=age1...   # private key only as age-encrypted file, printed once
+# (an empty --wrap-age= value, e.g. an unset variable, is an error and writes nothing)
 config-vault keys dev --rotate                # new key pair, re-encrypts every layer of the environment
 
 config-vault set dev APP_NAME MyApp --plain   # plain value, readable in the repository

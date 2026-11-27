@@ -45,3 +45,32 @@ it('has an app.css without imports or external urls', function (): void {
         ->and($css)->not->toMatch('#https?://#i')
         ->and($css)->not->toMatch('#url\(\s*[\'"]?\s*(//|[a-z]+:)#i');
 });
+
+it('keeps password managers away from secret inputs', function (): void {
+    $js = editorAsset('app.js');
+    $css = editorAsset('app.css');
+
+    // type=password only as the feature-detected fallback, never as a literal default
+    expect($js)->not->toContain("type: 'password'")
+        ->and($js)->toContain("type: textSecurity ? 'text' : 'password'")
+        ->and($js)->toContain("CSS.supports('-webkit-text-security', 'disc')")
+        ->and($js)->toContain("autocomplete: 'off'")
+        ->and($js)->toContain("'data-1p-ignore'")
+        ->and($js)->toContain("'data-lpignore'")
+        ->and($js)->toContain("'data-bwignore'")
+        ->and($js)->toContain("'data-form-type': 'other'")
+        ->and($js)->toContain("name: 'vault-secret-'")
+        ->and($css)->toContain('-webkit-text-security: disc');
+
+    // the secret editor is not a form, and its labels never mention "password"
+    $start = strpos($js, 'function secretEditor(');
+    $end = strpos($js, 'function describe(');
+    $editor = substr($js, (int) $start, (int) $end - (int) $start);
+    expect($editor)->not->toContain("el('form'")
+        ->and($editor)->not->toMatch('#(placeholder|aria-label|name)[^\n]*[Pp]ass(word|wd)?\b#');
+});
+
+it('shows a waiting note while a reveal is in flight', function (): void {
+    expect(editorAsset('app.js'))->toContain('Waiting for the private key')
+        ->and(editorAsset('index.html'))->toContain('id="reveal-wait"');
+});
