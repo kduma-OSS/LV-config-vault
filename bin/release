@@ -72,8 +72,8 @@ for i in "${!PACKAGES[@]}"; do # dependencies must precede their dependents
     done
 done
 
-last_version() { # highest X.Y.Z of tags <pkg>-vX.Y.Z, empty when none
-    git tag -l "$1-v*" | sed -n "s/^$1-v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p" | sort -V | tail -n1
+last_version() { # highest X.Y.Z of tags vX.Y.Z-<pkg>, empty when none (anchored: other packages' names share suffixes)
+    git tag -l "v*-$1" | sed -n "s/^v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)-$1$/\1/p" | sort -V | tail -n1
 }
 
 bump_version() { # version level
@@ -161,7 +161,7 @@ highest='' # highest last version over all packages, selected or not
 for pkg in "${PACKAGES[@]}"; do
     v=$(last_version "$pkg")
     prev[$pkg]=${v:-none}
-    last_tag[$pkg]=${v:+$pkg-v$v}
+    last_tag[$pkg]=${v:+v$v-$pkg}
     [[ -z $v ]] || highest=$(printf '%s\n%s\n' "$highest" "$v" | sed '/^$/d' | sort -V | tail -n1)
 done
 
@@ -343,7 +343,7 @@ fi
 
 tags=()
 for pkg in "${order[@]}"; do
-    tag="$pkg-v${next[$pkg]}"
+    tag="v${next[$pkg]}-$pkg"
     git "${git_id[@]}" tag -a "$tag" -F "$msgdir/$pkg"
     tags+=("$tag")
     refs+=("refs/tags/$tag")
