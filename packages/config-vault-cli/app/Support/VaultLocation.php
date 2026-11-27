@@ -18,12 +18,13 @@ final class VaultLocation
     ) {}
 
     /** @param list<string> $argv */
-    public static function fromArgv(array $argv, string $cwd): self
+    public static function fromArgv(array $argv, string $cwd, ?bool $windows = null): self
     {
+        $windows ??= PHP_OS_FAMILY === 'Windows';
         $option = (new ArgvInput($argv))->getParameterOption('--vault-dir', null, true);
         $path = is_string($option) && $option !== '' ? $option : 'vault';
 
-        $vault = self::normalize(self::isAbsolute($path) ? $path : $cwd.'/'.$path);
+        $vault = self::normalize(self::isAbsolute($path, $windows) ? $path : $cwd.'/'.$path, $windows);
 
         return new self($vault, dirname($vault));
     }
@@ -56,9 +57,9 @@ final class VaultLocation
         return $normalized;
     }
 
-    private static function isAbsolute(string $path): bool
+    private static function isAbsolute(string $path, bool $windows): bool
     {
-        if (PHP_OS_FAMILY === 'Windows') {
+        if ($windows) {
             return str_starts_with($path, '/') || str_starts_with($path, '\\') || preg_match('~^[A-Za-z]:[\\\\/]~', $path) === 1;
         }
 
@@ -70,17 +71,20 @@ final class VaultLocation
      * the link target, not the directory holding the link), the rest does not exist and is collapsed lexically.
      * A backslash separates directories only on Windows, on POSIX it is a character of the name.
      */
-    private static function normalize(string $path): string
+    private static function normalize(string $path, bool $windows): string
     {
-        if (PHP_OS_FAMILY === 'Windows') {
+        if ($windows) {
             $path = str_replace('\\', '/', $path);
         }
 
         $prefix = '';
 
-        if (preg_match('~^([A-Za-z]:)?/~', $path, $match) === 1 && (PHP_OS_FAMILY === 'Windows' || $match[0] === '/')) {
-            $prefix = $match[0];
-            $path = substr($path, strlen($prefix));
+        // On Windows the root is a drive (`C:/`), a UNC share (`//server/share/`) or the current drive (`/`)
+        $pattern = $windows ? '~^(?://[^/]+/[^/]+(?=/|$)|[A-Za-z]:(?=/))?/?~' : '~^/~';
+
+        if (preg_match($pattern, $path, $match) === 1 && $match[0] !== '') {
+            $prefix = str_ends_with($match[0], '/') ? $match[0] : $match[0].'/';
+            $path = substr($path, strlen($match[0]));
         }
 
         $parts = array_values(array_filter(explode('/', $path), static fn (string $part): bool => $part !== '' && $part !== '.'));
@@ -96,7 +100,7 @@ final class VaultLocation
             $real = realpath($prefix.implode('/', array_slice($parts, 0, $length)));
 
             if ($real !== false && is_dir($real)) {
-                $base = str_replace('\\', '/', $real);
+                $base = $windows ? str_replace('\\', '/', $real) : $real;
                 $rest = array_slice($parts, $length);
 
                 break;
@@ -107,7 +111,12 @@ final class VaultLocation
 
         foreach ($rest as $part) {
             if ($part === '..') {
-                array_pop($resolved);
+                if ($resolved !== []) {
+                    array_pop($resolved);
+                } elseif (rtrim($base, '/') !== rtrim($prefix, '/')) {
+                    // nothing collected: go up from the resolved base, never above the root
+                    $base = dirname($base);
+                }
 
                 continue;
             }

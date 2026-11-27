@@ -55,17 +55,26 @@ sha256() {
     sha256sum "$1" | cut -d' ' -f1
 }
 
-# Only a previously staged package may be replaced, never an arbitrary directory.
-remove_previous_output() {
+# --out is accepted only if it does not exist, is empty or holds nothing but the files this script creates
+# (never a checkout of a distribution repository: .git, other files and hidden files make it refuse).
+check_output_directory() {
     [[ -e $out || -L $out ]] || return 0
-    # an empty directory holds nothing to lose
-    if [[ -d $out && ! -L $out && -z $(ls -A "$out") ]]; then
-        return 0
+    if [[ -L $out || ! -d $out ]]; then
+        echo "$out exists and is not a directory: refusing to use it" >&2
+        exit 1
     fi
-    if [[ -d $out && ! -L $out && -f $out/bin/config-vault ]] && grep -q '"name": "kduma/config-vault-cli"' "$out/composer.json" 2>/dev/null; then
-        rm -rf "$out"
-    else
-        echo "$out exists and is not a package staged by this script (composer.json kduma/config-vault-cli and bin/config-vault): not removing it" >&2
+    local entry
+    while IFS= read -r entry; do
+        case $entry in
+            composer.json | bin | bin/config-vault | README.md | LICENSE.md) ;;
+            *)
+                echo "$out contains '$entry', which is not part of a package staged by this script (only composer.json, bin/config-vault, README.md, LICENSE.md): refusing to touch it" >&2
+                exit 1
+                ;;
+        esac
+    done < <(cd "$out" && find . -mindepth 1 | sed 's|^\./||')
+    if [[ -e $out/bin && (-L $out/bin || ! -d $out/bin) ]]; then
+        echo "$out/bin is not a directory: refusing to touch it" >&2
         exit 1
     fi
 }
@@ -73,7 +82,7 @@ remove_previous_output() {
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-remove_previous_output # fail before the build, not after it
+check_output_directory # fail before the build, not after it
 
 # --- Box, pinned and verified ------------------------------------------------------------------------------------
 if [[ -z $box ]]; then
@@ -155,16 +164,17 @@ if [[ $reported != *" $version" ]]; then
 fi
 
 # --- The Composer package ------------------------------------------------------------------------------------------
-remove_previous_output
-mkdir -p "$out/bin"
-cp "$phar" "$out/bin/config-vault"
-chmod 0755 "$out/bin/config-vault"
+# Staged in a temporary directory first: the previous package is only replaced once everything succeeded.
+pkg="$work/package"
+mkdir -p "$pkg/bin"
+cp "$phar" "$pkg/bin/config-vault"
+chmod 0755 "$pkg/bin/config-vault"
 # From the same source as the PHAR: HEAD, or the working tree with --worktree.
 for doc in packages/config-vault-cli/README.md:README.md LICENSE.md:LICENSE.md; do
     if ((worktree)); then
-        cp "$repo/${doc%%:*}" "$out/${doc##*:}"
+        cp "$repo/${doc%%:*}" "$pkg/${doc##*:}"
     else
-        git -C "$repo" show "HEAD:${doc%%:*}" >"$out/${doc##*:}"
+        git -C "$repo" show "HEAD:${doc%%:*}" >"$pkg/${doc##*:}"
     fi
 done
 # The requirements are the ones the PHAR enforces itself: Box's requirement checker (.box/.requirements.php inside the PHAR)
@@ -201,7 +211,14 @@ done
     }
     $package["bin"] = ["bin/config-vault"];
     file_put_contents($target, json_encode($package, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)."\n");
-' "$phar" "$out/composer.json"
+' "$phar" "$pkg/composer.json"
+
+# Verified: replace the managed files of the output directory.
+check_output_directory
+mkdir -p "$out/bin"
+rm -f "$out/composer.json" "$out/bin/config-vault" "$out/README.md" "$out/LICENSE.md"
+mv "$pkg/bin/config-vault" "$out/bin/config-vault"
+mv "$pkg/README.md" "$pkg/LICENSE.md" "$pkg/composer.json" "$out/"
 
 echo "config-vault-cli $version: $out"
 echo "  bin/config-vault sha256 $first"

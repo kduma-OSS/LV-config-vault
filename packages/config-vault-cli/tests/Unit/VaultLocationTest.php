@@ -73,3 +73,42 @@ it('does not resolve a vault directory that is itself a symlink', function () {
 
     expect($viaAlias->vaultDirectory)->toBe($project->path('proj/vault'))->and($viaAlias->projectDirectory)->toBe($project->path('proj'));
 });
+
+it('keeps a backslash in the name of an existing directory on POSIX', function () {
+    if (PHP_OS_FAMILY === 'Windows') {
+        $this->markTestSkipped('POSIX only');
+    }
+
+    $project = project();
+    mkdir($project->path('my\\project'), 0700, true);
+
+    $location = VaultLocation::fromArgv(['cv', '--vault-dir=my\\project/vault'], $project->path());
+
+    expect($location->vaultDirectory)->toBe($project->path('my\\project/vault'))->and($location->projectDirectory)->toBe($project->path('my\\project'));
+});
+
+it('goes up from the resolved base when `..` outnumbers the missing components', function (string $option, string $expected) {
+    $project = project();
+    mkdir($project->path('p/a'), 0700, true);
+
+    expect(VaultLocation::fromArgv(['cv', '--vault-dir='.$option], $project->path('p/a'))->vaultDirectory)->toBe($project->path($expected));
+})->with([
+    'one missing, two up' => ['missing/../../vault', 'p/vault'],
+    'two missing, three up' => ['m/n/../../../vault', 'p/vault'],
+    'only ups' => ['../../x', 'x'],
+]);
+
+it('never goes above the root', function () {
+    expect(VaultLocation::fromArgv(['cv', '--vault-dir=/../../x'], '/work')->vaultDirectory)->toBe('/x')
+        ->and(VaultLocation::fromArgv(['cv', '--vault-dir=/nonexistent-a/../../../x'], '/work')->vaultDirectory)->toBe('/x');
+});
+
+it('keeps a UNC share as the root on Windows', function (string $option, string $expected) {
+    expect(VaultLocation::fromArgv(['cv', '--vault-dir='.$option], 'C:/work', true)->vaultDirectory)->toBe($expected);
+})->with([
+    'backslashes' => ['\\\\server\\share\\proj\\vault', '//server/share/proj/vault'],
+    'slashes' => ['//server/share/proj/vault', '//server/share/proj/vault'],
+    'up past the share' => ['//server/share/proj/../../../vault', '//server/share/vault'],
+    'drive' => ['D:\\proj\\..\\..\\vault', 'D:/vault'],
+    'current drive' => ['/proj/vault', '/proj/vault'],
+]);
