@@ -14,6 +14,8 @@ The vault fills the environment right after `.env` is loaded, so `env()` in `con
 - Private key from an env var, from a command (age, YubiKey, 1Password, ...) or from a file.
 - Preflight command (`vault:check --decrypt`) for deploys, key rotation, export for debugging.
 
+The same commands (`keys`, `set`, `remove`, `show`, `export`, `check`) are also available standalone, without a Laravel application, from the [`kduma/config-vault-cli`](../config-vault-cli/README.md) PHAR.
+
 Requirements: PHP 8.5+, `ext-sodium`, Laravel 12 components. The package depends on `illuminate/console`, `illuminate/contracts` and `illuminate/support`
 (not on `laravel/framework`), so it can be used from other applications built on them. Only `ConfigVault::register()` and `VaultBootstrapper` need
 `Illuminate\Foundation\Application`, provided by `laravel/framework` (listed in `suggest`) or by a compatible foundation package such as the one in Laravel Zero.

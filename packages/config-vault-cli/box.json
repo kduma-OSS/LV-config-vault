@@ -1,0 +1,30 @@
+{
+    "$schema": "https://raw.githubusercontent.com/box-project/box/4.7.1/res/schema.json",
+    "main": "config-vault",
+    "alias": "config-vault.phar",
+    "output": "builds/config-vault.phar",
+    "finder": [
+        {
+            "in": ["app", "bootstrap", "config", "vendor"],
+            "notPath": [
+                "jolicode/jolinotif/bin",
+                "laravel-zero/framework/bin",
+                "#/[Tt]ests/#"
+            ]
+        }
+    ],
+    "files": [
+        "composer.json",
+        "VERSION"
+    ],
+    "exclude-composer-files": false,
+    "dump-autoload": false,
+    "compactors": [],
+    "compression": "NONE",
+    "algorithm": "SHA512",
+    "banner": false,
+    "check-requirements": true,
+    "timestamp": "2026-01-01T00:00:00+00:00",
+    "chmod": "0755",
+    "shebang": "#!/usr/bin/env php"
+}

@@ -1,0 +1,5 @@
+/vendor/
+/builds/
+/VERSION
+/.phpunit.cache
+/.phpunit.result.cache
