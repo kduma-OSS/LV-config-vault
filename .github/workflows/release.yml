@@ -1,7 +1,8 @@
 name: Release
 
-# Publishes one package per run. One tag per package: config-vault-v1.2.3, laravel-config-vault-v1.2.3, vite-plugin-config-vault-v1.2.3.
-# The version is taken from the tag (tag-prefix). Publishing uses GitHub Actions OIDC, no stored secrets:
+# Publishes one package per run. One tag per package: config-vault-v1.2.3, laravel-config-vault-v1.2.3, config-vault-cli-v1.2.3,
+# vite-plugin-config-vault-v1.2.3. The version is taken from the tag (tag-prefix; the CLI job passes it explicitly).
+# Publishing uses GitHub Actions OIDC, no stored secrets:
 # the registry needs a credential with the `publish` role and a `gh` secret that trusts this repository
 # (ref refs/tags/*, workflow .github/workflows/release.yml).
 #
@@ -12,6 +13,7 @@ on:
     tags:
       - 'config-vault-v*'
       - 'laravel-config-vault-v*'
+      - 'config-vault-cli-v*'
       - 'vite-plugin-config-vault-v*'
   workflow_dispatch:
 
@@ -63,6 +65,54 @@ jobs:
           registry: ${{ steps.registry.outputs.url }}
           path: packages/laravel-config-vault
           tag-prefix: laravel-config-vault-v
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: bin/release-notes "$TAG"
+
+  config-vault-cli:
+    if: startsWith(github.ref, 'refs/tags/') && startsWith(github.ref_name, 'config-vault-cli-v')
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: sodium, mbstring
+          coverage: none
+          tools: composer:v2
+      - name: Version from the tag
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: echo "version=${TAG#config-vault-cli-v}" >> "$GITHUB_OUTPUT"
+      - name: Build the PHAR and stage the Composer package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PHP: php
+        run: bin/build-cli-package "$VERSION"
+      - name: Smoke test
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          build/composer-package/bin/config-vault --version | tee /dev/stderr | grep -F -- "$VERSION"
+          build/composer-package/bin/config-vault list --raw
+      - name: Normalise the registry URL
+        id: registry
+        env:
+          REGISTRY_URL: ${{ vars.REGISTRY_URL }}
+        run: echo "url=${REGISTRY_URL%/}" >> "$GITHUB_OUTPUT"
+      # the staged directory is not the tag's package directory and has no tag of its own: explicit version, no tag-prefix
+      - uses: kduma-OSS/serverless-registry-action/publish@v1
+        with:
+          ecosystem: composer
+          registry: ${{ steps.registry.outputs.url }}
+          path: build/composer-package
+          version: ${{ steps.version.outputs.version }}
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
