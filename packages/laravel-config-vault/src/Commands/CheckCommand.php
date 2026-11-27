@@ -12,7 +12,8 @@ class CheckCommand extends VaultCommand
     #[\Override]
     protected $signature = 'vault:check {env? : Check only this environment (with --decrypt defaults to APP_ENV)}
         {--decrypt : Also resolve the key and decrypt every entry that would be loaded (preflight before config:cache)}
-        {--variant= : Variant for --decrypt (default: VAULT_VARIANT)}';
+        {--variant= : Variant for --decrypt (default: VAULT_VARIANT)}
+        {--allow-ref=* : Name a public (VITE_*/MIX_*) entry may reference without being exported; keep in sync with the build (repeatable)}';
 
     #[\Override]
     protected $description = 'Check the config vault files for consistency (without --decrypt needs no private key, safe for CI)';
@@ -33,7 +34,7 @@ class CheckCommand extends VaultCommand
             }
         }
 
-        $problems = $this->vault()->check($env);
+        $problems = $this->vault()->check($env, array_values(array_filter((array) $this->option('allow-ref'), static fn (mixed $name): bool => is_string($name) && $name !== '')));
 
         foreach ($problems as $problem) {
             $this->components->error(OutputSafe::message($problem));

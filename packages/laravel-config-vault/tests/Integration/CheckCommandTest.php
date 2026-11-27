@@ -117,10 +117,36 @@ it('fails on a public name that references an encrypted entry, directly or throu
     $pair = vaultTestKeys('staging');
     file_put_contents(vaultTestDir().'/staging.env', "VITE_DSN=\"https://\${DB_URL}\"\nDB_URL=\"\${DB_PASSWORD}@x\"\nMIX_OK=\"\${PLAIN}\"\nPLAIN=1\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'x', $pair->publicKey())."\n");
 
-    $this->artisan('vault:check')->expectsOutputToContain('VITE_DSN -> DB_URL -> DB_PASSWORD (encrypted) would be public in the bundle')->assertFailed();
+    $this->artisan('vault:check', ['--allow-ref' => ['DB_URL', 'PLAIN']])->expectsOutputToContain('VITE_DSN -> DB_URL -> DB_PASSWORD (encrypted) would be public in the bundle')->assertFailed();
 
     file_put_contents(vaultTestDir().'/staging.env', "VITE_DSN=\"\${PLAIN}\"\nPLAIN=1\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'x', $pair->publicKey())."\n");
+    $this->artisan('vault:check', ['--allow-ref' => ['PLAIN']])->assertSuccessful();
+});
+
+it('fails on a public reference that is neither exported nor allowed, unless --allow-ref lists it', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_NAME=\"\${APP_NAME}\"\n");
+
+    $this->artisan('vault:check')->expectsOutputToContain('--allow-ref=APP_NAME')->assertFailed();
+    $this->artisan('vault:check', ['--allow-ref' => ['APP_NAME']])->assertSuccessful();
+    $this->artisan('vault:check', ['--allow-ref' => ['APP_KEY']])->expectsOutputToContain('a key can never be public')->assertFailed();
+});
+
+it('accepts public references listed in vault/config.json without flags, and reports its problems', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_NAME=\"\${APP_NAME}\"\n");
+    file_put_contents(vaultTestDir().'/config.json', '{"public": {"references": ["APP_NAME"]}}');
+
     $this->artisan('vault:check')->assertSuccessful();
+
+    file_put_contents(vaultTestDir().'/config.json', '{"public": {"references": ["APP_KEY"]}}');
+    $this->artisan('vault:check')->expectsOutputToContain('public.references[0]: APP_KEY: a key can never be public')->assertFailed();
+});
+
+it('lints the public prefixes declared in vault/config.json', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "PUSHER_KEY=\"\${NOPE}\"\n");
+    $this->artisan('vault:check')->assertSuccessful();
+
+    file_put_contents(vaultTestDir().'/config.json', '{"public": {"prefixes": ["PUSHER_"]}}');
+    $this->artisan('vault:check')->expectsOutputToContain('PUSHER_KEY -> NOPE')->assertFailed();
 });
 
 it('prints file names with console tags and escapes literally and safely', function (): void {

@@ -13,7 +13,7 @@ const saved = { ...process.env };
 // a fake "php": records its arguments and prints $FAKE_JSON (or fails with $FAKE_FAIL)
 const fakePhp = () => {
     const file = join(dir, 'fake-php');
-    writeFileSync(file, '#!/bin/sh\necho "$@" > "$(dirname "$0")/args"\nif [ -n "$FAKE_FAIL" ]; then echo "boom" >&2; exit 3; fi\n[ -n "$FAKE_STDERR" ] && printf "%s\\n" "$FAKE_STDERR" >&2\nprintf "%s" "$FAKE_JSON"\n');
+    writeFileSync(file, '#!/bin/sh\necho "$@" > "$(dirname "$0")/args"\nif [ -n "$FAKE_FAIL" ]; then echo "${FAKE_FAIL_OUTPUT:-boom}" >&2; exit 3; fi\n[ -n "$FAKE_STDERR" ] && printf "%s\\n" "$FAKE_STDERR" >&2\nprintf "%s" "$FAKE_JSON"\n');
     chmodSync(file, 0o755);
 
     return file;
@@ -23,7 +23,7 @@ const run = (options = {}, mode = 'production', userConfig = {}) => configVault(
 
 beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'config-vault-'));
-    for (const key of ['APP_ENV', 'VAULT_VARIANT', 'VITE_OWN', 'VITE_API_URL', 'VAULT_LOADED', 'OTHER', 'FAKE_FAIL', 'FAKE_STDERR', 'VITE_INHERITED']) delete process.env[key];
+    for (const key of ['APP_ENV', 'VAULT_VARIANT', 'VITE_OWN', 'VITE_API_URL', 'VAULT_LOADED', 'OTHER', 'FAKE_FAIL', 'FAKE_STDERR', 'FAKE_FAIL_OUTPUT', 'VITE_INHERITED', 'MIX_Y']) delete process.env[key];
     process.env.FAKE_JSON = '{"VITE_TITLE":"Hello \\"w\\"","VITE_OWN":"vault","MIX_X":"1"}';
 });
 afterEach(() => {
@@ -57,8 +57,28 @@ test('defines the exported values and passes env, variant and prefixes to artisa
     });
     assert.equal(
         readArgs(),
-        'artisan vault:export local --variant=web --public --only=VITE_ --only=MIX_ --format=json',
+        'artisan vault:export local --variant=web --public --strict --format=json',
     );
+});
+
+test('explicit prefixes are sent as --only, none by default', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+
+    run({ env: 'local' });
+    assert.doesNotMatch(readArgs(), /--only/);
+
+    run({ env: 'local', prefixes: ['VITE_', 'PUSHER_'] });
+    assert.match(readArgs(), / --public --strict --only=VITE_ --only=PUSHER_ --format=json$/);
+});
+
+test('a not-a-public-prefix failure of the vault is surfaced in the error', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.FAKE_FAIL = '1';
+    process.env.FAKE_FAIL_OUTPUT = '--only=PUSHER_ is not a public prefix of the vault; add it to public.prefixes in vault/config.json';
+
+    assert.throws(() => run({ env: 'local', prefixes: ['PUSHER_'] }), /failed:\n--only=PUSHER_ is not a public prefix of the vault; add it to public\.prefixes in vault\/config\.json$/);
 });
 
 test('reads APP_ENV from .env files and lets .env values win over the vault', () => {
@@ -336,13 +356,13 @@ test('the dev server does not serve the vault directory, .env files, and still s
 test('forwards stderr lines of a successful export to console.warn without doubling the prefix', (t) => {
     mkdirSync(join(dir, 'vault'));
     writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
-    process.env.FAKE_STDERR = '[config-vault] MIX_LABEL references CI_TOKEN from the environment; its value will be public\n\nplain line';
+    process.env.FAKE_STDERR = '[config-vault] some PHP notice\n\nplain line';
     const warn = t.mock.method(console, 'warn', () => {});
 
     run({ env: 'local' });
 
     assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), [
-        '[config-vault] MIX_LABEL references CI_TOKEN from the environment; its value will be public',
+        '[config-vault] some PHP notice',
         '[config-vault] plain line',
     ]);
 });
@@ -370,6 +390,108 @@ test('passes --public and fails with the output of a public-mode violation', () 
 
     assert.throws(() => run({ env: 'local' }), /failed:\nboom/);
     assert.match(readArgs(), / --public /);
+});
+
+test('always passes --strict right after --public', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+
+    run({ env: 'local' });
+    assert.match(readArgs(), / --public --strict --format=json$/);
+
+    run({ env: 'local', allowedReferences: ['APP_NAME'] });
+    assert.match(readArgs(), / --public --strict --allow-ref=APP_NAME --format=json$/);
+});
+
+test('an older Laravel package that does not know --strict gets the update hint', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.FAKE_FAIL = '1';
+    // Laravel's console formatting of Symfony's error (padding around the line)
+    process.env.FAKE_FAIL_OUTPUT = '\n                                        \n  The "--strict" option does not exist.  \n                                        \n';
+
+    assert.throws(() => run({ env: 'local' }), (error) => error.message.endsWith('\nThe Laravel package is too old for this plugin: update kduma/laravel-config-vault (strict public export, --allow-ref).') && !error.message.includes('allowedReferences'));
+
+    process.env.FAKE_FAIL_OUTPUT = 'The "--bogus" option does not exist.';
+    assert.throws(() => run({ env: 'local' }), (error) => !error.message.includes('too old'));
+});
+
+test('passes --allow-ref=NAME after --public --strict only when allowedReferences is set', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+
+    run({ env: 'local', allowedReferences: ['APP_NAME', 'CI.X'] });
+    assert.match(readArgs(), / --public --strict --allow-ref=APP_NAME --allow-ref=CI\.X --format=json$/);
+
+    run({ env: 'local' });
+    assert.doesNotMatch(readArgs(), /--allow-ref/);
+});
+
+test('invalid allowedReferences throw when the plugin is created', () => {
+    for (const allowedReferences of [['APP_*'], [''], ['APP_KEY'], ['APP_PREVIOUS_KEYS'], ['VAULT_DECRYPTION_KEY'], ['VAULT_DECRYPTION_KEY_PROD'], ['1A'], [1], 'APP_NAME', null]) {
+        assert.throws(() => configVault({ allowedReferences }), /\[config-vault\] .*allowedReferences/, JSON.stringify(allowedReferences));
+    }
+
+    assert.throws(() => configVault({ allowedReferences: ['APP_KEY'] }), /a key can never be public/);
+});
+
+test('Laravel error formatting of a real multi-violation failure keeps the hint trigger and the override lines parse', (t) => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.FAKE_FAIL = '1';
+    process.env.FAKE_FAIL_OUTPUT = '\n   ERROR  VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle.  \n\n   ERROR  MIX_LABEL -> CI_TOKEN is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=CI_TOKEN if it is meant to be public.  \n';
+
+    assert.throws(() => run({ env: 'local' }), /ERROR {2}VITE_DSN -> DB_PASSWORD \(encrypted\)[\s\S]*--allow-ref=CI_TOKEN if it is meant to be public\.\nAdd the name to public\.references in vault\/config\.json/);
+});
+
+test('a failure mentioning --allow-ref= gets the allowedReferences hint, others do not', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.FAKE_FAIL = '1';
+    process.env.FAKE_FAIL_OUTPUT = 'MIX_LABEL -> CI_TOKEN is neither exported nor allowed; Allow it with --allow-ref=CI_TOKEN if it is meant to be public';
+
+    assert.throws(() => run({ env: 'local' }), /--allow-ref=CI_TOKEN if it is meant to be public\nAdd the name to public\.references in vault\/config\.json \(or to the allowedReferences option of configVault\(\) in vite\.config\) if it is meant to be public\.$/);
+
+    process.env.FAKE_FAIL_OUTPUT = 'something else';
+    assert.throws(() => run({ env: 'local' }), (error) => /something else$/.test(error.message) && !error.message.includes('allowedReferences'));
+});
+
+const overrideText = (name) => `[config-vault] ${name} is set by the environment and overrides the vault; that value will be public`;
+
+test('warns once per overriding name, from PHP and from Vite env, sorted, without forwarding raw lines', (t) => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.MIX_Y = 'real';
+    process.env.FAKE_JSON = '{"MIX_X":"1","MIX_Y":"2","VITE_OWN":"v"}';
+    process.env.VITE_OWN = 'real';
+    process.env.FAKE_STDERR = `${overrideText('MIX_Y')}\n${overrideText('MIX_X')}\n${overrideText('VITE_PHP')}\nunrelated line`;
+    const warn = t.mock.method(console, 'warn', () => {});
+
+    run({ env: 'local' });
+
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), [
+        '[config-vault] unrelated line',
+        overrideText('MIX_X'),
+        overrideText('MIX_Y'),
+    ]);
+});
+
+test('names covered by a custom envPrefix are not warned about', (t) => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.MIX_Y = 'real';
+    process.env.FAKE_JSON = '{"MIX_X":"1","MIX_Y":"2"}';
+    process.env.FAKE_STDERR = overrideText('MIX_X');
+    const warn = t.mock.method(console, 'warn', () => {});
+
+    run({ env: 'local' }, 'production', { envPrefix: ['VITE_', 'MIX_'] });
+    assert.equal(warn.mock.calls.length, 0);
+
+    run({ env: 'local' }, 'production', { envPrefix: 'MIX_' });
+    assert.equal(warn.mock.calls.length, 0);
+
+    run({ env: 'local' }, 'production', { envPrefix: 'APP_' });
+    assert.equal(warn.mock.calls.length, 2);
 });
 
 function readArgs() {

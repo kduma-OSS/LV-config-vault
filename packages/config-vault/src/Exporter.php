@@ -38,15 +38,17 @@ final readonly class Exporter
     }
 
     /**
-     * @param  list<string>  $only  export only names starting with one of these prefixes (all when empty)
+     * @param  list<string>  $only  export only names starting with one of these prefixes (all when empty; in public mode empty means
+     *                              the vault's public prefixes and each one has to start with one of them)
      * @param  'dotenv'|'json'  $format
      * @param  bool  $public  the output is meant for a public JS bundle: never decrypts, throws when a selected entry is
-     *                        encrypted or references one (see {@see self::publicViolations()})
+     *                        encrypted or references something neither exported nor allowed (see {@see self::publicViolations()})
+     * @param  list<string>  $allowedReferences  public mode: names a selected entry may reference without exporting them
      * @return string the file content (dotenv is verified to load back to exactly these values)
      */
-    public function render(string $env, ?string $variant, array $only = [], string $format = 'dotenv', bool $public = false): string
+    public function render(string $env, ?string $variant, array $only = [], string $format = 'dotenv', bool $public = false, array $allowedReferences = []): string
     {
-        return implode('', $this->chunks($env, $variant, $only, $format, $public));
+        return implode('', $this->chunks($env, $variant, $only, $format, $public, $allowedReferences));
     }
 
     /**
@@ -54,16 +56,29 @@ final readonly class Exporter
      *
      * @param  list<string>  $only
      * @param  'dotenv'|'json'  $format
+     * @param  list<string>  $allowedReferences
      * @return list<string>
      */
-    public function chunks(string $env, ?string $variant, array $only = [], string $format = 'dotenv', bool $public = false): array
+    public function chunks(string $env, ?string $variant, array $only = [], string $format = 'dotenv', bool $public = false, array $allowedReferences = []): array
     {
         if (! in_array($format, self::FORMATS, true)) {
             throw new VaultException('Unknown --format, expected dotenv or json.');
         }
 
-        if ($public && ($violations = $this->publicViolations($env, $variant, $only)) !== []) {
-            throw new VaultException(implode("\n", $violations));
+        if (! $public && $allowedReferences !== []) {
+            throw new VaultException('Allowed references are only valid in public mode.');
+        }
+
+        // public mode: the effective prefixes are decided once and feed both what is checked and what is written
+        $prefixes = $only;
+
+        if ($public) {
+            $config = $this->publicConfig($only);
+            $prefixes = $only === [] ? $config->prefixes : $only;
+
+            if (($violations = $this->inspectPublic($env, $variant, $prefixes, $config, $allowedReferences)['violations']) !== []) {
+                throw new VaultException(implode("\n", $violations));
+            }
         }
 
         // loaded like at boot (layers, decryption, ${VAR} interpolation) into a scratch repository
@@ -75,7 +90,8 @@ final readonly class Exporter
         }
 
         $repository = $builder->addReader($scratch)->addWriter($scratch)->make();
-        $matches = static fn (string $name): bool => $only === [] || array_any($only, static fn (string $prefix): bool => str_starts_with($name, $prefix));
+        // public mode never falls back to "everything": no prefix selects nothing (only a non-public export may mean all)
+        $matches = static fn (string $name): bool => (! $public && $prefixes === []) || array_any($prefixes, static fn (string $prefix): bool => str_starts_with($name, $prefix));
 
         // The private key is needed only when an encrypted entry is reachable from a selected one, directly or
         // through ${VAR} references. Encrypted values never interpolate, so only plain entries are followed;
@@ -138,106 +154,81 @@ final readonly class Exporter
     }
 
     /**
-     * Public mode: the chains by which a secret would end up in the output. A selected entry is a violation when it is
-     * encrypted, or reaches an encrypted vault entry through ${VAR} references (transitively through plain entries),
-     * whether or not the environment overrides that entry: encrypted means classified secret. Names only, no values.
+     * Public mode: why the output may not go public. A selected entry is a violation when it is encrypted; every name
+     * it references through ${VAR} (transitively through plain entries) must be itself exported or listed in
+     * $allowedReferences, must not be a key (APP_KEY, VAULT_DECRYPTION_KEY*, never allowed) and must not be an
+     * encrypted vault entry (also when listed, also when the environment overrides it). Decided on names, not on
+     * whether the environment defines a value. Names only, no values.
      *
      * @param  list<string>  $only
+     * @param  list<string>  $allowedReferences  exact names that may be referenced without being exported
      * @return list<string> e.g. "VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle"
+     *
+     * @throws VaultException on an invalid allow list
      */
-    public function publicViolations(string $env, ?string $variant, array $only = []): array
+    public function publicViolations(string $env, ?string $variant, array $only = [], array $allowedReferences = []): array
     {
-        $violations = [];
+        $config = $this->publicConfig($only);
 
-        foreach ($this->walkPublic($env, $variant, $only) as [$chain, $kind]) {
-            if ($kind === 'encrypted') {
-                $violations[] = implode(' -> ', $chain).' (encrypted) would be public in the bundle';
-            }
-        }
-
-        return $violations;
+        return $this->inspectPublic($env, $variant, $only === [] ? $config->prefixes : $only, $config, $allowedReferences)['violations'];
     }
 
     /**
-     * Public mode: names of environment-provided values (not in the vault, or overriding a plain vault entry) that
-     * selected entries reference, directly or through plain vault entries. Their values will be public. Names only.
+     * Public mode: selected names whose exported value comes from the environment instead of the vault; that value
+     * will be public. Names only.
      *
      * @param  list<string>  $only
-     * @return list<string> e.g. "MIX_LABEL references CI_TOKEN from the environment; its value will be public"
+     * @return list<string>
      */
-    public function publicWarnings(string $env, ?string $variant, array $only = []): array
+    public function publicOverrides(string $env, ?string $variant, array $only = []): array
     {
-        $warnings = [];
+        $config = $this->publicConfig($only);
 
-        foreach ($this->walkPublic($env, $variant, $only) as [$chain, $kind]) {
-            if ($kind === 'environment') {
-                $selected = $chain[0];
-                $name = $chain[count($chain) - 1];
-                $via = count($chain) > 2 ? ' (via '.implode(' -> ', array_slice($chain, 1, -1)).')' : '';
-                $warnings[] = sprintf('%s references %s%s from the environment; its value will be public', $selected, $name, $via);
-            }
-        }
-
-        return $warnings;
+        return $this->inspectPublic($env, $variant, $only === [] ? $config->prefixes : $only, $config, [])['overrides'];
     }
 
     /**
+     * The vault's config for a public export; fails closed when it has a problem that decides what goes public, and
+     * when an $only prefix is not one of the vault's public prefixes.
+     *
      * @param  list<string>  $only
-     * @return list<array{0: non-empty-list<string>, 1: 'encrypted'|'environment'}> the chain from a selected name to the offending one
+     *
+     * @throws VaultException
      */
-    private function walkPublic(string $env, ?string $variant, array $only): array
+    private function publicConfig(array $only): VaultConfig
     {
-        $entries = $this->vault->entries($env, $variant);
-        $overridden = fn (string $name): bool => $this->environment?->has($name) === true;
-        $found = [];
+        $config = $this->vault->config();
 
-        foreach ($entries as $selected => $entry) {
-            $selected = (string) $selected;
+        if ($config->exportProblems !== []) {
+            throw new VaultException(implode("\n", $config->exportProblems));
+        }
 
-            if ($only !== [] && ! array_any($only, static fn (string $prefix): bool => str_starts_with($selected, $prefix))) {
-                continue;
-            }
-
-            if ($entry->encrypted) {
-                $found[] = [[$selected], 'encrypted'];
-
-                continue;
-            }
-
-            if ($overridden($selected)) {
-                continue; // the environment value is exported, the vault value is not used
-            }
-
-            $seen = [$selected => true];
-            $queue = [[$selected]];
-
-            while ($queue !== []) {
-                $chain = array_shift($queue);
-
-                foreach ($entries[end($chain)]->references() as $reference) {
-                    if (isset($seen[$reference])) {
-                        continue;
-                    }
-
-                    $seen[$reference] = true;
-                    $next = [...$chain, $reference];
-
-                    if (! isset($entries[$reference])) {
-                        if ($overridden($reference)) {
-                            $found[] = [$next, 'environment'];
-                        }
-                    } elseif ($entries[$reference]->encrypted) {
-                        $found[] = [$next, 'encrypted'];
-                    } elseif ($overridden($reference)) {
-                        $found[] = [$next, 'environment'];
-                    } else {
-                        $queue[] = $next;
-                    }
-                }
+        foreach ($only as $prefix) {
+            if (! array_any($config->prefixes, static fn (string $public): bool => str_starts_with($prefix, $public))) {
+                throw new VaultException(sprintf('--only=%s is not a public prefix of the vault; add it to public.prefixes in vault/config.json', $prefix));
             }
         }
 
-        return $found;
+        return $config;
+    }
+
+    /**
+     * @param  list<string>  $prefixes  the effective public prefixes: what is selected
+     * @param  list<string>  $allowedReferences
+     * @return array{violations: list<string>, overrides: list<string>}
+     */
+    private function inspectPublic(string $env, ?string $variant, array $prefixes, VaultConfig $config, array $allowedReferences): array
+    {
+        PublicReferences::assertAllowList($allowedReferences);
+
+        $allowedReferences = array_values(array_unique([...$config->references, ...$allowedReferences]));
+        $entries = $this->vault->entries($env, $variant);
+        $selected = array_values(array_filter(
+            array_map(strval(...), array_keys($entries)),
+            static fn (string $name): bool => array_any($prefixes, static fn (string $prefix): bool => str_starts_with($name, $prefix)),
+        ));
+
+        return PublicReferences::inspect($entries, $selected, $allowedReferences, $this->environment);
     }
 
     /** Writes the export (mode 0600, atomically). */

@@ -83,7 +83,7 @@ fingerprints, `${VAR}` interpolation and the key sources are framework-agnostic 
 [core README](../config-vault/README.md) (`kduma/config-vault`). Short version: `default.env` < `{env}.env` < `{env}.{variant}.env`,
 `{env}.public.key` is committed, the private key comes from an env var, a command or `vault/{env}.decrypt.key`.
 
-Laravel-specific: names starting with `VITE_` or `MIX_` are inlined into the JavaScript bundle, so they cannot be encrypted:
+Laravel-specific: names starting with a public prefix (`VITE_` or `MIX_` by default, see [Public prefixes and allowed references](#public-prefixes-and-allowed-references)) are inlined into the JavaScript bundle, so they cannot be encrypted:
 `vault:set` refuses and `vault:check` reports them. See [Vite plugin](#vite-plugin). A value starting with `-` must follow `--`:
 `vault:set production NEG -- -1`.
 
@@ -196,22 +196,56 @@ Removes an entry from a layer keeping the rest of the file. Refuses (and changes
 
 Shows the effective keys, their value fingerprint (see Value format), their source layer and an "Overridden by env" column (already defined in the environment or `.env`, so the vault will not override it). `--reveal` decrypts (needs the key).
 
-### `vault:export {env} [--variant=] [--only=*] [--format=dotenv|json] [--public] [--output=]`
+### `vault:export {env} [--variant=] [--only=*] [--format=dotenv|json] [--public] [--strict] [--allow-ref=*] [--output=]`
 
 Prints the merged `.env` with **resolved** values (interpolated and decrypted) as literals. A `${VAR}` reference to a variable outside the vault is resolved against the real environment and `.env` (the command boots with them), exactly like the application does at boot;
 values defined there win over the vault, also for names the vault has too (the exported value is the one the application sees). Only names of vault entries are exported, never the rest of the environment. Values the running application loaded from the vault at boot (e.g. `Artisan::call('vault:export')` from a worker) are not treated as environment overrides, also in a child process (`php artisan vault:export` run by the worker), thanks to the `VAULT_LOADED` marker the boot sets. For debugging and comparisons.
 
-- `--only=<prefix>` (repeatable) exports only matching names, e.g. `--only=VITE_ --only=MIX_`; the private key is needed only if a matching entry is encrypted. `--format=json` prints one JSON object (used by the Vite plugin).
-- `--public` is the mode for output that ends up in a JS bundle. It never decrypts (no key is needed or read) and fails with a non-zero exit when a selected entry is encrypted, or references an encrypted entry through `${VAR}` (also transitively through plain entries, and also when the environment overrides that name), e.g. `VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle`. On success, every selected value that comes from the environment through a reference (a name the vault lacks, or a plain vault entry the environment overrides) is reported on **stderr**, one line each, as `[config-vault] MIX_LABEL references CI_TOKEN from the environment; its value will be public`. Stdout stays the pure export. Messages contain names only, never values.
+- `--only=<prefix>` (repeatable) exports only matching names, e.g. `--only=VITE_ --only=MIX_`. With `--public` the vault decides: without `--only` it exports the `public.prefixes` of `vault/config.json` (never every entry), and each `--only` prefix must start with one of them (`--only=X is not a public prefix of the vault; add it to public.prefixes in vault/config.json`), so it can only narrow. The private key is needed only if a matching entry is encrypted. `--format=json` prints one JSON object (used by the Vite plugin).
+- `--public` is the mode for output that ends up in a JS bundle. It never decrypts (no key is needed or read) and is **strict**: it exits with 1 (nothing on stdout) unless every selected entry passes. Names only, never values. A selected entry fails when:
+  - it is encrypted: `VITE_KEY (encrypted) would be public in the bundle`;
+  - it references (`${VAR}`, transitively) an encrypted vault entry, even when listed or overridden by the environment: `VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle`;
+  - it is a key itself (`APP_KEY` selected through an `APP_` prefix): `APP_KEY is a key and can never be public`;
+  - it references a key (`APP_KEY`, `APP_PREVIOUS_KEYS`, `VAULT_DECRYPTION_KEY`, `VAULT_DECRYPTION_KEY_*`), never allowed: `VITE_A -> APP_KEY is a key and can never be public`;
+  - it references a name that is neither exported (selected by `--only`) nor allowed: `VITE_LABEL -> CI_TOKEN is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=CI_TOKEN (or add CI_TOKEN to public.references in vault/config.json) if it is meant to be public`. This is decided on names, whether the vault, the environment or nothing defines them, so a build and `vault:check` agree.
+- `--strict` asserts strict public mode. It is only valid with `--public` (otherwise exit 1 with `--strict is only valid with --public`); `--public` is always strict in this version, so it changes nothing. Callers pass it so that an older version, which does not know the option and fails with `The "--strict" option does not exist.`, fails closed instead of exporting non-strictly (the Vite plugin always passes it). Each violation is printed as its own `ERROR` line.
+- `public.references` of `vault/config.json` is the recommended place for the allowed names (see [Public prefixes and allowed references](#public-prefixes-and-allowed-references)); `--allow-ref=NAME` adds to it (repeatable, exact names, only valid with `--public`, otherwise exit 1 with `--allow-ref is only valid with --public`) allows a public entry to reference `NAME` without exporting it. It covers only that name: what `NAME` itself references (when it is a plain vault entry) must be exported or allowed too. Keys and wildcards are rejected (`--allow-ref=APP_KEY: a key can never be public`).
+- When a selected name's value comes from the environment instead of the vault, `--public` writes one line per name to **stderr** on success: `[config-vault] NAME is set by the environment and overrides the vault; that value will be public`. Stdout stays the pure export.
 - Without `--output` it prints plain text to stdout.
 - `--output` writes a 0600 file in an existing directory; the container paths `path.public` and `path.storage`/app/public are refused (`Exporter::resolveOutputPath()` takes the forbidden directories as a parameter). Delete the file after use.
 - The result is parsed back and compared with the values; a value that does not round-trip is an error instead of a wrong file.
 
-### `vault:check [{env}] [--decrypt] [--variant=]`
+### Public prefixes and allowed references
+
+`vault/config.json` is a committed JSON file (not a layer, no `.gitignore` entry) and the single source of truth for what is public in a JS bundle:
+
+```json
+{
+    "public": {
+        "prefixes": ["VITE_", "PUSHER_"],
+        "references": ["APP_NAME", "CI_TOKEN"]
+    }
+}
+```
+
+- `public.prefixes`: the name prefixes that end up in the bundle. Omitted (or no file) means `VITE_` and `MIX_`; when present it **replaces** them. A non-empty array of unique strings matching `/^[A-Za-z_][A-Za-z0-9_.]*$/`. A name that is itself a key (`APP_KEY`, `VAULT_DECRYPTION_KEY*`) is never public, whatever prefix selects it.
+- `public.references`: exact names a public entry may reference through `${VAR}` without being exported itself. Keys and wildcards are invalid.
+- An unknown key inside `public`, invalid JSON or a wrong type is a problem and fails the public export (fail closed). An unknown top-level key is only reported by `vault:check`. Problems name keys and positions, never values.
+- The file is read on every operation. `vault:check`, `vault:set`, `vault:export --public` (so the Vite build), the editor and the TUI all use it. `--allow-ref` and the Vite plugin's `allowedReferences` add to the references.
+
+Breaking changes in this release (use a minor bump):
+
+- `vault/public-references` is replaced by `vault/config.json` (it was never released): move its names to `public.references`.
+- `vault:export --public` without `--only` exports the vault's public prefixes, no longer every entry.
+- An explicit `--only` (or Vite `prefixes`) outside the vault's `public.prefixes` fails; custom prefixes have to be declared in `vault/config.json`.
+- `Vault::isPublicName()` and `Vault::publicNameMessage()` are instance methods.
+
+### `vault:check [{env}] [--decrypt] [--variant=] [--allow-ref=*]`
 
 Validates the vault files **without the private key**: every layer parses, `default.env` has no encrypted values, every `vault:` value matches
 `vault:v1:<kid>:<fp>:<base64>`, the `kid` of each ciphertext matches the current `{env}.public.key`, the public key is valid, file names are valid (`default.{x}.env` is not a layer),
-no duplicate keys in a file, no encrypted `VITE_*`/`MIX_*` value, no `VITE_*`/`MIX_*` entry that references an encrypted one through `${VAR}` (directly or via plain entries). An unknown environment is an error. Exits with 1 and lists problems; succeeds without a `vault/` directory. Safe in CI.
+no duplicate keys in a file, no encrypted value with a public prefix (the vault's `public.prefixes`, `VITE_*`/`MIX_*` by default), and the same strict reference rule as `vault:export --public` for every public entry (per environment and variant): it may reference through `${VAR}` only other public entries or names given with `--allow-ref=NAME`, never an encrypted entry or a key.
+Names listed in `public.references` of `vault/config.json` (and `--allow-ref=NAME`, which adds to it) are allowed; the build, the editor and the TUI read the same file, so no flags are needed in CI. Problems of `vault/config.json` are reported (those in `public` also fail the public export). An unknown environment is an error. Exits with 1 and lists problems; succeeds without a `vault/` directory. Safe in CI.
 
 With `--decrypt` (and no `{env}` it uses the application's `APP_ENV`) it also finds the private key (`--variant` or `VAULT_VARIANT` selects the layers) and decrypts every entry that would be loaded.
 It writes nothing and does not touch the config cache; a missing/wrong key or missing variant file exits with 1. This is the deploy preflight.

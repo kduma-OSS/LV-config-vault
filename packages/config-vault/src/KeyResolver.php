@@ -48,6 +48,12 @@ final class KeyResolver
         return is_string($value) ? $value : null;
     }
 
+    /** True for the names this resolver reads keys or key commands from: VAULT_DECRYPTION_KEY and VAULT_DECRYPTION_KEY_*. */
+    public static function isKeyVariable(string $name): bool
+    {
+        return $name === 'VAULT_DECRYPTION_KEY' || str_starts_with($name, 'VAULT_DECRYPTION_KEY_');
+    }
+
     /** Suffix of the per-environment variables, e.g. "web-1" becomes "WEB_1". */
     public static function variableSuffix(string $env): string
     {

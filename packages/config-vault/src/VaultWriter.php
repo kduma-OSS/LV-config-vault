@@ -37,8 +37,8 @@ final readonly class VaultWriter
             throw new VaultException('Expressions are for plain values only (encrypted values are never interpolated).');
         }
 
-        if (! $plain && Vault::isPublicName($name)) {
-            throw new VaultException(Vault::publicNameMessage($name));
+        if (! $plain && $this->vault->isPublicName($name)) {
+            throw new VaultException($this->vault->publicNameMessage($name));
         }
 
         $path = $this->vault->layerPath($env, $variant);

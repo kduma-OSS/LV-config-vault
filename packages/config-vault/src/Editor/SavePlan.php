@@ -320,6 +320,11 @@ final readonly class SavePlan
                 $this->copy($source.'/.gitignore', $tmp.'/.gitignore');
             }
 
+            // the vault config (public prefixes and references), so both checks judge by the same settings
+            if (is_file($source.'/'.Vault::CONFIG_FILE)) {
+                $this->copy($source.'/'.Vault::CONFIG_FILE, $tmp.'/'.Vault::CONFIG_FILE);
+            }
+
             foreach ($rendered as $file) {
                 file_put_contents($tmp.'/'.$file['file'], $file['new']);
                 chmod($tmp.'/'.$file['file'], 0600);
