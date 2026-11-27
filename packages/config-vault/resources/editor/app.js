@@ -305,12 +305,29 @@
   }
 
   let revealInFlight = 0;
+  let revealWaitTimer = null;
+
+  function setRevealWait(on) {
+    const n = $('reveal-wait');
+    if (!n) return;
+    n.textContent = on ? 'Waiting for the private key\u2026 check the terminal where the editor runs (PIN / YubiKey touch).' : '';
+    n.hidden = !on;
+  }
 
   async function revealCell(at, originCol, name) {
     const token = ++revealInFlight;
     hideReveal();
     if (!state.revealKey) { toast('Reveal is available only in the first page load; restart the editor.', true); return; }
-    const { status, ok, json } = await api('/api/reveal', { column: originCol, name }, { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true });
+    // the server may wait for a PIN / YubiKey touch in its terminal: tell the user after a short delay
+    clearTimeout(revealWaitTimer);
+    revealWaitTimer = setTimeout(() => { if (token === revealInFlight) setRevealWait(true); }, 400);
+    let res;
+    try {
+      res = await api('/api/reveal', { column: originCol, name }, { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true });
+    } finally {
+      if (token === revealInFlight) { clearTimeout(revealWaitTimer); setRevealWait(false); }
+    }
+    const { status, ok, json } = res;
     if (token !== revealInFlight) { if (json) json.value = ''; return; } // a newer request superseded this one
     if (status === 403) { toast('Reveal key rejected. Restart the editor.', true); return; }
     if (status === 422) { toast((json && json.messages && json.messages[0]) || (json && json.message) || 'Cannot reveal this value.', true); return; }
@@ -630,8 +647,39 @@
     return el('div', { class: 'editor' }, [input, exprLabel, btn('save', 'Save (Enter)', save, 'Save value of ' + label), btn('cancel', 'Cancel (Escape)', cancel, 'Cancel editing ' + label)]);
   }
 
+  // Secrets are masked with CSS (text-security) instead of type=password, so password managers
+  // (Safari "Save Password?", "Strong Password", 1Password, Bitwarden, LastPass, Chrome) stay out.
+  // Browsers without text-security fall back to type=password: masking matters more than the prompt.
+  const textSecurity = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('-webkit-text-security', 'disc');
+
   function secretEditor(col, row, label) {
-    const input = el('input', { type: 'password', autocomplete: 'off', 'aria-label': 'New secret for ' + label, placeholder: 'new secret' });
+    const rnd = Math.random().toString(36).slice(2, 10);
+    const input = el('input', {
+      type: textSecurity ? 'text' : 'password',
+      class: 'secret-input',
+      name: 'vault-secret-' + rnd,
+      autocomplete: 'off',
+      autocorrect: 'off',
+      autocapitalize: 'off',
+      spellcheck: 'false',
+      'data-1p-ignore': '',
+      'data-lpignore': 'true',
+      'data-bwignore': '',
+      'data-form-type': 'other',
+      'aria-label': 'New secret value for ' + label,
+      placeholder: 'secret value',
+    });
+    let masked = true;
+    const toggle = el('button', { type: 'button', class: 'secret-toggle', text: '👁', title: 'Show the secret value', 'aria-label': 'Show secret value', 'aria-pressed': 'false' });
+    toggle.addEventListener('click', () => {
+      masked = !masked;
+      if (textSecurity) input.classList.toggle('unmasked', !masked);
+      else input.type = masked ? 'password' : 'text';
+      toggle.setAttribute('aria-pressed', masked ? 'false' : 'true');
+      toggle.title = masked ? 'Show the secret value' : 'Hide the secret value';
+      toggle.setAttribute('aria-label', masked ? 'Show secret value' : 'Hide secret value');
+      input.focus();
+    });
     const save = () => {
       if (input.value === '') { toast('A secret cannot be empty.', true); return; }
       const value = input.value;
@@ -644,7 +692,8 @@
       else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
     });
     focusTarget = input;
-    return el('form', { class: 'editor', autocomplete: 'off', on: { submit: (e) => e.preventDefault() } }, [el('span', { text: '🔒' }), input, btn('save', 'Save (Enter)', save, 'Save secret for ' + label), btn('cancel', 'Cancel (Escape)', cancel, 'Cancel editing ' + label)]);
+    // a plain div, not a form: nothing here can look like a login form or be submitted
+    return el('div', { class: 'editor', role: 'group', 'aria-label': 'New secret for ' + label }, [el('span', { text: '🔒' }), input, toggle, btn('save', 'Save (Enter)', save, 'Save secret for ' + label), btn('cancel', 'Cancel (Escape)', cancel, 'Cancel editing ' + label)]);
   }
 
   function describe(change) {

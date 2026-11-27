@@ -2,9 +2,12 @@
 
 declare(strict_types=1);
 
+use KDuma\ConfigVault\KeyManager;
 use KDuma\ConfigVault\KeyPair;
+use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
+use KDuma\ConfigVault\VaultFileEditor;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
 
@@ -310,4 +313,19 @@ it('appends only the missing patterns to an existing vault/.gitignore', function
 
     $this->artisan('vault:keys', ['env' => 'staging', '--force' => true])->expectsConfirmation('Overwriting the key pair makes every existing encrypted value of this environment unreadable. Continue?', 'yes')->assertSuccessful();
     expect(file_get_contents(vaultTestDir().'/.gitignore'))->toBe($content);
+});
+
+it('fails on an empty --wrap-age and writes nothing', function (string $option): void {
+    $this->artisan('vault:keys', ['env' => 'staging', '--wrap-age' => [$option]])
+        ->expectsOutputToContain('--wrap-age needs an age recipient')
+        ->assertFailed();
+
+    expect(glob(vaultTestDir().'/staging.*'))->toBe([]);
+})->with(['empty' => [''], 'blank' => ['  ']]);
+
+it('rejects empty age recipients in KeyManager::generate()', function (): void {
+    $manager = new KeyManager(app(Vault::class), app(KeyResolver::class), new VaultFileEditor);
+
+    expect(fn () => $manager->generate('staging', false, false, ['']))->toThrow(VaultException::class);
+    expect(glob(vaultTestDir().'/staging.*'))->toBe([]);
 });

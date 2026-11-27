@@ -49,6 +49,16 @@ abstract class VaultCommand extends Command
         return $this->laravel->make(KeyResolver::class);
     }
 
+    /** One line before a key command may prompt for a PIN or a touch; silent when the key is memoized already or no command is configured. */
+    protected function noteKeyResolution(string $env): void
+    {
+        $resolver = $this->resolver();
+
+        if (! $resolver->isResolved($env) && $resolver->usesCommand($env)) {
+            $this->line(OutputSafe::message(sprintf('Resolving the private key for %s… the terminal or YubiKey may ask for a PIN or touch.', $env)));
+        }
+    }
+
     protected function keyManager(): KeyManager
     {
         return new KeyManager($this->vault(), $this->resolver(), $this->editor());

@@ -37,6 +37,10 @@ final readonly class KeyManager
 
         if ($ageRecipients !== []) {
             foreach ($ageRecipients as $recipient) {
+                if (trim($recipient) === '') {
+                    throw new VaultException('An age recipient is empty (age1...); is the variable it came from unset?');
+                }
+
                 if (preg_match(self::AGE_RECIPIENT_PATTERN, $recipient) !== 1) {
                     throw new VaultException('Invalid age recipient: '.$recipient);
                 }

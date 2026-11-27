@@ -80,7 +80,7 @@ input, select { background: var(--panel); border: 1px solid var(--line); border-
 }
 .actions { display: inline-flex; gap: 2px; }
 .editor { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; width: 100%; }
-.editor input[type=text], .editor input[type=password] { flex: 1; min-width: 120px; font-family: var(--mono); font-size: 12px; }
+.editor input[type=text], .editor input[type=password], .editor input.secret-input { flex: 1; min-width: 120px; font-family: var(--mono); font-size: 12px; }
 .editor label { font-size: 11px; color: var(--muted); display: inline-flex; gap: 3px; align-items: center; }
 .hint { font-size: 11px; color: var(--muted); }
 
@@ -120,6 +120,9 @@ a.button { background: var(--panel); border: 1px solid var(--line); border-radiu
 a.button:hover { border-color: var(--accent); }
 .revealed { font: 12px var(--mono); background: var(--pending); border: 1px dashed var(--pending-line); border-radius: 4px; padding: 0 5px; user-select: all; max-width: 220px; overflow-wrap: anywhere; }
 .reveal-note { color: var(--danger); }
+.reveal-wait { color: var(--text); font-weight: 600; }
+.secret-input { -webkit-text-security: disc; }
+.secret-input.unmasked { -webkit-text-security: none; }
 .rm-all { opacity: .5; margin-left: 4px; }
 .grid th.name:hover .rm-all { opacity: 1; }
 .sec-form { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 12px; }

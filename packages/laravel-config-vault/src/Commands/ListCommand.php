@@ -20,6 +20,10 @@ class ListCommand extends VaultCommand
     {
         $env = $this->envArgument();
 
+        if ($this->option('reveal')) {
+            $this->noteKeyResolution($env);
+        }
+
         // The vault is not loaded for vault:* commands, so a name defined here comes from the real env or .env and wins over the vault.
         $entries = $this->lister()->list($env, $this->variantOption(), (bool) $this->option('reveal'), Env::getRepository());
 
