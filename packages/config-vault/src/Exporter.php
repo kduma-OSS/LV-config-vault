@@ -182,6 +182,13 @@ final readonly class Exporter
     {
         PublicReferences::assertAllowList($allowedReferences);
 
+        $file = $this->vault->publicReferenceFile();
+
+        if ($file['problems'] !== []) {
+            throw new VaultException(implode("\n", $file['problems'])); // fail closed: the list is part of what decides what goes public
+        }
+
+        $allowedReferences = array_values(array_unique([...$file['names'], ...$allowedReferences]));
         $entries = $this->vault->entries($env, $variant);
         $selected = array_values(array_filter(
             array_map(strval(...), array_keys($entries)),

@@ -256,9 +256,39 @@ it('flags an unlisted public reference and accepts it when allowed, validating t
     (new Vault($this->dir))->ensureGitignore();
     $vault = new Vault($this->dir);
 
-    expect($vault->check())->toBe(['Vault: VITE_NAME -> APP_NAME is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=APP_NAME if it is meant to be public [production]'])
+    expect($vault->check())->toBe(['Vault: VITE_NAME -> APP_NAME is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=APP_NAME (or add APP_NAME to vault/public-references) if it is meant to be public [production]'])
         ->and($vault->check(null, ['APP_NAME']))->toBe([])
         ->and(fn () => $vault->check(null, ['APP_KEY']))->toThrow(VaultException::class, '--allow-ref=APP_KEY: a key can never be public');
+});
+
+it('reads vault/public-references: comments, blank lines, whitespace, union with the argument', function (): void {
+    file_put_contents($this->dir.'/production.env', "VITE_NAME=\"\${APP_NAME}\"\nVITE_B=\"\${OTHER}\"\n");
+    (new Vault($this->dir))->ensureGitignore();
+    file_put_contents($this->dir.'/public-references', "# names meant to be public\n\n  APP_NAME  \n\t# OTHER\nAPP_NAME\n");
+    $vault = new Vault($this->dir);
+
+    expect($vault->publicReferences())->toBe(['APP_NAME'])
+        ->and($vault->check())->toHaveCount(1)->and($vault->check()[0])->toContain('VITE_B -> OTHER')
+        ->and($vault->check(null, ['OTHER']))->toBe([])
+        ->and($vault->exists())->toBeTrue();
+
+    unlink($this->dir.'/public-references');
+    expect($vault->publicReferences())->toBe([]);
+});
+
+it('reports invalid vault/public-references lines as problems instead of throwing', function (): void {
+    file_put_contents($this->dir.'/production.env', "A=1\n");
+    (new Vault($this->dir))->ensureGitignore();
+    file_put_contents($this->dir.'/public-references', "OK_NAME\n# c\nAPP_KEY\nAPP_*\nnot valid\n");
+    $vault = new Vault($this->dir);
+
+    expect($vault->publicReferences())->toBe(['OK_NAME'])
+        ->and($vault->check())->toBe([
+            'Vault: public-references line 3: APP_KEY: a key can never be public',
+            'Vault: public-references line 4: APP_*: wildcards are not supported, list exact names',
+            'Vault: public-references line 5: not valid: not a valid variable name',
+        ])
+        ->and(fn () => $vault->check(null, ['APP_KEY']))->toThrow(VaultException::class, '--allow-ref=APP_KEY');
 });
 
 it('lists environments and variants from valid files only', function (): void {

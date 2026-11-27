@@ -91,6 +91,23 @@ it('rejects a save that introduces a problem and writes nothing', function (): v
     }
 });
 
+it('judges public references by vault/public-references, before and after the edit', function (): void {
+    $set = fn () => ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'VITE_X', 'value' => '${APP_NAME}', 'mode' => 'expression']]);
+    $etags = ['production.env' => ($this->etag)('production.env')];
+
+    try {
+        $this->plan->save($etags, $set());
+        $this->fail('expected a rejection');
+    } catch (SaveRejected $e) {
+        expect(implode("\n", $e->messages))->toContain('VITE_X -> APP_NAME is neither exported nor allowed');
+    }
+
+    file_put_contents($this->dir.'/public-references', "# public\nAPP_NAME\n");
+    $this->plan->save($etags, $set());
+
+    expect(file_get_contents($this->dir.'/production.env'))->toContain('VITE_X=');
+});
+
 it('fixes a problem that exists already', function (): void {
     $old = KeyPair::generate();
     file_put_contents($this->dir.'/production.env', 'TOKEN='.KeyPair::seal('production', 'TOKEN', 'x', $old->publicKey())."\n");

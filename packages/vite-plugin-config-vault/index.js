@@ -127,7 +127,7 @@ export default function configVault(options = {}) {
                 const hints = [];
 
                 if (output.includes('--allow-ref=')) {
-                    hints.push('Add the name to the allowedReferences option of configVault() in vite.config if it is meant to be public.');
+                    hints.push('Add the name to vault/public-references (or to the allowedReferences option of configVault() in vite.config) if it is meant to be public.');
                 }
 
                 // Symfony: The "--strict" option does not exist. (an older PHP package that only has the non-strict --public)

@@ -421,7 +421,7 @@ test('Laravel error formatting of a real multi-violation failure keeps the hint 
     process.env.FAKE_FAIL = '1';
     process.env.FAKE_FAIL_OUTPUT = '\n   ERROR  VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle.  \n\n   ERROR  MIX_LABEL -> CI_TOKEN is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=CI_TOKEN if it is meant to be public.  \n';
 
-    assert.throws(() => run({ env: 'local' }), /ERROR {2}VITE_DSN -> DB_PASSWORD \(encrypted\)[\s\S]*--allow-ref=CI_TOKEN if it is meant to be public\.\nAdd the name to the allowedReferences option/);
+    assert.throws(() => run({ env: 'local' }), /ERROR {2}VITE_DSN -> DB_PASSWORD \(encrypted\)[\s\S]*--allow-ref=CI_TOKEN if it is meant to be public\.\nAdd the name to vault\/public-references/);
 });
 
 test('a failure mentioning --allow-ref= gets the allowedReferences hint, others do not', () => {
@@ -430,7 +430,7 @@ test('a failure mentioning --allow-ref= gets the allowedReferences hint, others 
     process.env.FAKE_FAIL = '1';
     process.env.FAKE_FAIL_OUTPUT = 'MIX_LABEL -> CI_TOKEN is neither exported nor allowed; Allow it with --allow-ref=CI_TOKEN if it is meant to be public';
 
-    assert.throws(() => run({ env: 'local' }), /--allow-ref=CI_TOKEN if it is meant to be public\nAdd the name to the allowedReferences option of configVault\(\) in vite\.config if it is meant to be public\.$/);
+    assert.throws(() => run({ env: 'local' }), /--allow-ref=CI_TOKEN if it is meant to be public\nAdd the name to vault\/public-references \(or to the allowedReferences option of configVault\(\) in vite\.config\) if it is meant to be public\.$/);
 
     process.env.FAKE_FAIL_OUTPUT = 'something else';
     assert.throws(() => run({ env: 'local' }), (error) => /something else$/.test(error.message) && !error.message.includes('allowedReferences'));

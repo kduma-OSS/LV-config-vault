@@ -131,6 +131,16 @@ it('fails on a public reference that is neither exported nor allowed, unless --a
     $this->artisan('vault:check', ['--allow-ref' => ['APP_KEY']])->expectsOutputToContain('a key can never be public')->assertFailed();
 });
 
+it('accepts public references listed in vault/public-references without flags', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_NAME=\"\${APP_NAME}\"\n");
+    file_put_contents(vaultTestDir().'/public-references', "# public\nAPP_NAME\n");
+
+    $this->artisan('vault:check')->assertSuccessful();
+
+    file_put_contents(vaultTestDir().'/public-references', "APP_KEY\n");
+    $this->artisan('vault:check')->expectsOutputToContain('public-references line 1: APP_KEY: a key can never be public')->assertFailed();
+});
+
 it('prints file names with console tags and escapes literally and safely', function (): void {
     file_put_contents(vaultTestDir().'/default.env', "A=1\n");
     file_put_contents(vaultTestDir().'/staging.<error>.env', "B=1\n");

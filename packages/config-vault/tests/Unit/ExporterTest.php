@@ -207,14 +207,14 @@ describe('public mode', function (): void {
         $exporter = ($this->pub)(['CI_TOKEN' => 'tok', 'UNRELATED' => 'u']);
 
         expect(fn () => $exporter->render('production', null, ['MIX_', 'VITE_'], 'json', true))
-            ->toThrow(VaultException::class, 'MIX_LABEL -> CI_TOKEN is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=CI_TOKEN if it is meant to be public')
+            ->toThrow(VaultException::class, 'MIX_LABEL -> CI_TOKEN is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=CI_TOKEN (or add CI_TOKEN to vault/public-references) if it is meant to be public')
             ->and(json_decode($exporter->render('production', null, ['MIX_', 'VITE_'], 'json', true, ['CI_TOKEN']), true))->toBe(['MIX_LABEL' => 'tok', 'VITE_X' => '1']);
     });
 
     it('decides on names: an undefined unlisted name is a violation too', function (): void {
         ($this->write)("VITE_A=\"\${NOPE}\"\n");
 
-        expect(($this->pub)()->publicViolations('production', null, ['VITE_']))->toBe(['VITE_A -> NOPE is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=NOPE if it is meant to be public'])
+        expect(($this->pub)()->publicViolations('production', null, ['VITE_']))->toBe(['VITE_A -> NOPE is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=NOPE (or add NOPE to vault/public-references) if it is meant to be public'])
             ->and(($this->pub)()->publicViolations('production', null, ['VITE_'], ['NOPE']))->toBe([]);
     });
 
@@ -229,7 +229,7 @@ describe('public mode', function (): void {
         $exporter = ($this->pub)(['S' => 'env-s']);
 
         expect($exporter->publicViolations('production', null, ['VITE_'], ['APP_URL', 'S']))->toBe([
-            'VITE_A -> APP_URL -> HOST is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=HOST if it is meant to be public',
+            'VITE_A -> APP_URL -> HOST is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=HOST (or add HOST to vault/public-references) if it is meant to be public',
             'VITE_B -> S (encrypted) would be public in the bundle',
         ])
             ->and($exporter->publicViolations('production', null, ['VITE_'], ['APP_URL', 'HOST', 'S']))->toBe(['VITE_B -> S (encrypted) would be public in the bundle']);
@@ -239,6 +239,20 @@ describe('public mode', function (): void {
         ($this->write)("VITE_A=\"\${APP_URL}\"\nAPP_URL=\"\${HOST}\"\n");
 
         expect(($this->pub)(['APP_URL' => 'u'])->publicViolations('production', null, ['VITE_'], ['APP_URL']))->toBe([]);
+    });
+
+    it('allows what vault/public-references lists, with no flags; an invalid line fails the export', function (): void {
+        ($this->write)("VITE_A=\"\${APP_NAME}\"\nAPP_NAME=x\n");
+        $exporter = ($this->pub)();
+
+        expect(fn () => $exporter->render('production', null, ['VITE_'], 'json', true))->toThrow(VaultException::class, 'APP_NAME is neither exported nor allowed');
+
+        file_put_contents($this->dir.'/public-references', "# ok\nAPP_NAME\n");
+        expect(json_decode($exporter->render('production', null, ['VITE_'], 'json', true), true))->toBe(['VITE_A' => 'x']);
+
+        file_put_contents($this->dir.'/public-references', "APP_NAME\nAPP_KEY\n");
+        expect(fn () => $exporter->render('production', null, ['VITE_'], 'json', true))->toThrow(VaultException::class, 'public-references line 2: APP_KEY: a key can never be public')
+            ->and(fn () => $exporter->publicOverrides('production', null, ['VITE_']))->toThrow(VaultException::class, 'public-references line 2');
     });
 
     it('never allows keys, as list entry or as reference', function (): void {
@@ -259,7 +273,7 @@ describe('public mode', function (): void {
         $exporter = ($this->pub)(['PUSHER_APP_SECRET' => 'env-secret'], ['PUSHER_']);
 
         expect($exporter->publicViolations('production', null, ['PUSHER_']))->toBe([
-            'PUSHER_KEY -> PUSHER_APP_SECRET is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=PUSHER_APP_SECRET if it is meant to be public',
+            'PUSHER_KEY -> PUSHER_APP_SECRET is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=PUSHER_APP_SECRET (or add PUSHER_APP_SECRET to vault/public-references) if it is meant to be public',
         ])
             ->and(fn () => $exporter->render('production', null, ['PUSHER_'], 'json', true))->toThrow(VaultException::class, '--allow-ref=PUSHER_APP_SECRET');
     });

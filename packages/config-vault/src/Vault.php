@@ -58,6 +58,49 @@ final readonly class Vault
         return (glob($this->directory.'/*.env') ?: []) !== [] || (glob($this->directory.'/*.public.key') ?: []) !== [];
     }
 
+    /** The committed allow list of names public entries may reference ({@see PublicReferences}); not a layer file. */
+    public const string PUBLIC_REFERENCES_FILE = 'public-references';
+
+    /**
+     * Names from vault/public-references (one exact name per line, blank lines and # comments ignored, whitespace
+     * trimmed) and a problem per invalid line. Absent file: nothing. Never throws.
+     *
+     * @return array{names: list<string>, problems: list<string>}
+     */
+    public function publicReferenceFile(): array
+    {
+        $path = $this->directory.'/'.self::PUBLIC_REFERENCES_FILE;
+        $content = is_file($path) ? @file_get_contents($path) : '';
+        $names = [];
+        $problems = [];
+
+        if ($content === false) {
+            return ['names' => [], 'problems' => [sprintf('Vault: %s cannot be read.', self::PUBLIC_REFERENCES_FILE)]];
+        }
+
+        foreach (preg_split('/\R/', $content) ?: [] as $index => $line) {
+            $name = trim($line);
+
+            if ($name === '' || $name[0] === '#') {
+                continue;
+            }
+
+            if (($problem = PublicReferences::allowProblem($name)) !== null) {
+                $problems[] = sprintf('Vault: %s line %d: %s: %s', self::PUBLIC_REFERENCES_FILE, $index + 1, $name, $problem);
+            } else {
+                $names[$name] = true;
+            }
+        }
+
+        return ['names' => array_map(strval(...), array_keys($names)), 'problems' => $problems];
+    }
+
+    /** @return list<string> the valid names of vault/public-references */
+    public function publicReferences(): array
+    {
+        return $this->publicReferenceFile()['names'];
+    }
+
     public function gitignorePath(): string
     {
         return $this->directory.'/.gitignore';
@@ -248,7 +291,7 @@ final readonly class Vault
      * ciphertexts of another key than the current {env}.public.key, bad file names.
      *
      * Public names are checked against {@see PublicReferences}: what they reference through ${VAR} has to be exported
-     * itself or listed in $allowedReferences (the same list the public export is given).
+     * itself or listed in vault/public-references or in $allowedReferences (the same lists the public export uses).
      *
      * @param  list<string>  $allowedReferences  exact names a public entry may reference without being public itself
      * @return list<string>
@@ -263,9 +306,12 @@ final readonly class Vault
             $this->assertLoadable($env, null);
         }
 
+        $file = $this->publicReferenceFile();
+        $allowedReferences = array_values(array_unique([...$file['names'], ...$allowedReferences]));
+
         $paths = glob($this->directory.'/*.env') ?: [];
         sort($paths);
-        $problems = [];
+        $problems = $file['problems'];
 
         if ($this->exists() && ($missing = $this->missingGitignorePatterns()) !== []) {
             $problems[] = sprintf('Vault: vault/.gitignore is missing or lacks %s; private keys could be committed (generating the keys of the environment creates it).', implode(', ', $missing));

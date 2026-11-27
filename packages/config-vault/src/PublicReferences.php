@@ -35,17 +35,21 @@ final class PublicReferences
     public static function assertAllowList(array $allowed): void
     {
         foreach ($allowed as $name) {
-            $problem = match (true) {
-                str_contains($name, '*') => 'wildcards are not supported, list exact names',
-                ! Vault::isValidVariableName($name) => 'not a valid variable name',
-                self::isKeyName($name) => 'a key can never be public',
-                default => null,
-            };
-
-            if ($problem !== null) {
+            if (($problem = self::allowProblem($name)) !== null) {
                 throw new VaultException(sprintf('--allow-ref=%s: %s', $name, $problem));
             }
         }
+    }
+
+    /** Why the name cannot be on an allow list, null when it can. */
+    public static function allowProblem(string $name): ?string
+    {
+        return match (true) {
+            str_contains($name, '*') => 'wildcards are not supported, list exact names',
+            ! Vault::isValidVariableName($name) => 'not a valid variable name',
+            self::isKeyName($name) => 'a key can never be public',
+            default => null,
+        };
     }
 
     /**
@@ -112,7 +116,7 @@ final class PublicReferences
                             $queue[] = [...$chain, $reference];
                         }
                     } else {
-                        $violations[] = sprintf('%s is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=%s if it is meant to be public', $path, $reference);
+                        $violations[] = sprintf('%s is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=%s (or add %s to vault/public-references) if it is meant to be public', $path, $reference, $reference);
                     }
                 }
             }

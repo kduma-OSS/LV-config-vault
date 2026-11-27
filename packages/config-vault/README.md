@@ -176,7 +176,10 @@ $path = Exporter::resolveOutputPath('out.env', forbiddenDirectories: [$publicDir
 $json = $exporter->render('production', null, only: ['VITE_'], format: 'json', public: true, allowedReferences: ['APP_NAME']);
 $exporter->publicViolations('production', null, ['VITE_'], ['APP_NAME']); // list<string>, e.g. 'VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle'
 $exporter->publicOverrides('production', null, ['VITE_']);                // list<string>: selected names whose value comes from the environment
-// $vault->check($env, allowedReferences: ['APP_NAME']) applies the same rule to every VITE_*/MIX_* entry; the lists must match
+// $vault->check($env, allowedReferences: ['APP_NAME']) applies the same rule to every VITE_*/MIX_* entry.
+// Both also read vault/public-references (one exact name per line, # comments, blank lines ignored; committed, not a layer):
+// the recommended single place for the list, also used by the editor's save check. The argument adds to it.
+// An invalid line is a check() problem and makes the public export fail.
 $exporter->write($path, $dotenv);                                                    // atomic, mode 0600
 ```
 

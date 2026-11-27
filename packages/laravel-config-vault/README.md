@@ -206,20 +206,31 @@ values defined there win over the vault, also for names the vault has too (the e
   - it is encrypted: `VITE_KEY (encrypted) would be public in the bundle`;
   - it references (`${VAR}`, transitively) an encrypted vault entry, even when listed or overridden by the environment: `VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle`;
   - it references a key (`APP_KEY`, `APP_PREVIOUS_KEYS`, `VAULT_DECRYPTION_KEY`, `VAULT_DECRYPTION_KEY_*`), never allowed: `VITE_A -> APP_KEY is a key and can never be public`;
-  - it references a name that is neither exported (selected by `--only`) nor allowed: `VITE_LABEL -> CI_TOKEN is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=CI_TOKEN if it is meant to be public`. This is decided on names, whether the vault, the environment or nothing defines them, so a build and `vault:check` agree.
+  - it references a name that is neither exported (selected by `--only`) nor allowed: `VITE_LABEL -> CI_TOKEN is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=CI_TOKEN (or add CI_TOKEN to vault/public-references) if it is meant to be public`. This is decided on names, whether the vault, the environment or nothing defines them, so a build and `vault:check` agree.
 - `--strict` asserts strict public mode. It is only valid with `--public` (otherwise exit 1 with `--strict is only valid with --public`); `--public` is always strict in this version, so it changes nothing. Callers pass it so that an older version, which does not know the option and fails with `The "--strict" option does not exist.`, fails closed instead of exporting non-strictly (the Vite plugin always passes it). Each violation is printed as its own `ERROR` line.
-- `--allow-ref=NAME` (repeatable, exact names, only valid with `--public`, otherwise exit 1 with `--allow-ref is only valid with --public`) allows a public entry to reference `NAME` without exporting it. It covers only that name: what `NAME` itself references (when it is a plain vault entry) must be exported or allowed too. Keys and wildcards are rejected (`--allow-ref=APP_KEY: a key can never be public`).
+- `vault/public-references` is the recommended place for the allowed names (see [Allowed references](#allowed-references)); `--allow-ref=NAME` adds to it (repeatable, exact names, only valid with `--public`, otherwise exit 1 with `--allow-ref is only valid with --public`) allows a public entry to reference `NAME` without exporting it. It covers only that name: what `NAME` itself references (when it is a plain vault entry) must be exported or allowed too. Keys and wildcards are rejected (`--allow-ref=APP_KEY: a key can never be public`).
 - When a selected name's value comes from the environment instead of the vault, `--public` writes one line per name to **stderr** on success: `[config-vault] NAME is set by the environment and overrides the vault; that value will be public`. Stdout stays the pure export.
 - Without `--output` it prints plain text to stdout.
 - `--output` writes a 0600 file in an existing directory; the container paths `path.public` and `path.storage`/app/public are refused (`Exporter::resolveOutputPath()` takes the forbidden directories as a parameter). Delete the file after use.
 - The result is parsed back and compared with the values; a value that does not round-trip is an error instead of a wrong file.
+
+### Allowed references
+
+`vault/public-references` is a committed plain-text file (no extension) with the names a public (`VITE_*`/`MIX_*`) entry may reference through `${VAR}` without being exported itself. One exact name per line; blank lines and lines starting with `#` are ignored, surrounding whitespace is trimmed. Keys (`APP_KEY`, `VAULT_DECRYPTION_KEY*`) and wildcards are invalid.
+
+```
+# shown to the browser on purpose
+APP_NAME
+```
+
+It is read by `vault:check`, `vault:export --public` (so the Vite build), the editor and the TUI. `--allow-ref` and the Vite plugin's `allowedReferences` add to it. It is not a layer and needs no `.gitignore` entry.
 
 ### `vault:check [{env}] [--decrypt] [--variant=] [--allow-ref=*]`
 
 Validates the vault files **without the private key**: every layer parses, `default.env` has no encrypted values, every `vault:` value matches
 `vault:v1:<kid>:<fp>:<base64>`, the `kid` of each ciphertext matches the current `{env}.public.key`, the public key is valid, file names are valid (`default.{x}.env` is not a layer),
 no duplicate keys in a file, no encrypted `VITE_*`/`MIX_*` value, and the same strict reference rule as `vault:export --public` for every `VITE_*`/`MIX_*` entry (per environment and variant): it may reference through `${VAR}` only other `VITE_*`/`MIX_*` entries or names given with `--allow-ref=NAME`, never an encrypted entry or a key.
-`--allow-ref` has to match what the build allows (the Vite plugin's `allowedReferences` option), e.g. in CI `php artisan vault:check --allow-ref=APP_NAME`; keep the two lists in sync. An unknown environment is an error. Exits with 1 and lists problems; succeeds without a `vault/` directory. Safe in CI.
+Names listed in `vault/public-references` (and `--allow-ref=NAME`, which adds to it) are allowed; the build, the editor and the TUI read the same file, so with the file as the single list no flags are needed in CI. An invalid line in the file is reported as a problem (and fails the public export). An unknown environment is an error. Exits with 1 and lists problems; succeeds without a `vault/` directory. Safe in CI.
 
 With `--decrypt` (and no `{env}` it uses the application's `APP_ENV`) it also finds the private key (`--variant` or `VAULT_VARIANT` selects the layers) and decrypts every entry that would be loaded.
 It writes nothing and does not touch the config cache; a missing/wrong key or missing variant file exits with 1. This is the deploy preflight.

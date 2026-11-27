@@ -82,7 +82,7 @@ configVault({ allowedReferences: ['APP_NAME'] })
 - Exact names only (`/^[A-Za-z_][A-Za-z0-9_.]*$/`), no wildcards. Anything else throws when the plugin is created.
 - Keys (`APP_KEY`, `APP_PREVIOUS_KEYS`, `VAULT_DECRYPTION_KEY`, `VAULT_DECRYPTION_KEY_*`) can never be listed: a key can never be public.
 - Listing a name does not cover what it references itself, and encrypted entries always fail, listed or not.
-- Pass the same list to `php artisan vault:check --allow-ref=APP_NAME` in CI.
+- The recommended single place for the list is the committed file `vault/public-references` (one exact name per line, `#` comments, blank lines ignored). The export, `vault:check`, the editor and the TUI all read it, so nothing needs to be kept in sync in CI. `allowedReferences` adds to it.
 - When the build fails because of a missing allowance, the error ends with a hint to add the name to `allowedReferences`.
 
 ## Requirements

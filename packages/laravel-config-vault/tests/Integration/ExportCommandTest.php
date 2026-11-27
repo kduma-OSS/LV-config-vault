@@ -374,6 +374,18 @@ it('fails --public on a reference that is neither exported nor allowed', functio
         ->and($stdout.$stderr)->toContain('VITE_LABEL -> CI_TOKEN is neither exported nor allowed', '--allow-ref=CI_TOKEN');
 });
 
+it('exports --public with the names of vault/public-references and no flags; an invalid line fails', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_LABEL=\"\${VT_LABEL}\"\nVT_LABEL=app\n");
+    file_put_contents(vaultTestDir().'/public-references', "# public\nVT_LABEL\n");
+
+    [$code, $stdout] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--public' => true, '--only' => ['VITE_'], '--format' => 'json']);
+    expect($code)->toBe(0)->and(json_decode($stdout, true, flags: JSON_THROW_ON_ERROR))->toBe(['VITE_LABEL' => 'app']);
+
+    file_put_contents(vaultTestDir().'/public-references', "VT_LABEL\nAPP_KEY\n");
+    [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--public' => true, '--only' => ['VITE_'], '--format' => 'json']);
+    expect($code)->toBe(1)->and($stdout.$stderr)->toContain('public-references line 2: APP_KEY: a key can never be public');
+});
+
 it('rejects --allow-ref without --public and keys in the list', function (): void {
     file_put_contents(vaultTestDir().'/staging.env', "A=1\n");
 
@@ -406,8 +418,8 @@ it('reports every public violation on its own error line', function (): void {
 
     expect($code)->toBe(1)
         ->and($lines)->toContain(
-            'ERROR  VITE_A -> NOPE is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=NOPE if it is meant to be public.',
-            'ERROR  VITE_B -> NOPE2 is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=NOPE2 if it is meant to be public.',
+            'ERROR  VITE_A -> NOPE is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=NOPE (or add NOPE to vault/public-references) if it is meant to be public.',
+            'ERROR  VITE_B -> NOPE2 is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=NOPE2 (or add NOPE2 to vault/public-references) if it is meant to be public.',
         );
 });
 
