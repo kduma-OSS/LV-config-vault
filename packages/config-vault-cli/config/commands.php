@@ -9,6 +9,7 @@ use App\Commands\KeysCommand;
 use App\Commands\RemoveCommand;
 use App\Commands\SetCommand;
 use App\Commands\ShowCommand;
+use App\Commands\TuiCommand;
 use Illuminate\Foundation\Console\ConfigPublishCommand;
 use LaravelZero\Framework\Commands;
 use NunoMaduro\Collision\Adapters\Laravel\Commands\TestCommand;
@@ -28,6 +29,7 @@ return [
         ExportCommand::class,
         CheckCommand::class,
         EditCommand::class,
+        TuiCommand::class,
     ],
 
     'hidden' => [],

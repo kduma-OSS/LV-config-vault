@@ -100,3 +100,29 @@ it('marks entries that the real env or .env already define', function (): void {
 it('fails for an unknown environment', function (): void {
     $this->artisan('vault:list', ['env' => 'nope'])->expectsOutputToContain('unknown environment "nope"')->assertFailed();
 });
+
+it('shows values with console tags and control characters literally and safely', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VT_TAG=\"Ops <info>Team</info>\"\nVT_ESC=\"a\e[31mb\u{9b}c\u{202E}d\"\n");
+
+    expect(Artisan::call('vault:list', ['env' => 'staging']))->toBe(0);
+
+    $output = Artisan::output();
+
+    expect($output)->toContain('Ops <info>Team</info>')->toContain('a?[31mb?c?d')->not->toContain("\e")->not->toContain("\u{9b}")->not->toContain("\u{202E}");
+});
+
+it('marks revealed values whose control characters were replaced', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VT_ESC=\"a\e[31mb\"\nVT_OK=fine\n");
+
+    expect(Artisan::call('vault:list', ['env' => 'staging', '--reveal' => true]))->toBe(0);
+
+    $output = Artisan::output();
+
+    expect($output)->toContain('a?[31mb')->toContain('(?)')->toContain('Values of rows typed "(?)" contain control characters shown as ?; use export for the exact value.')
+        ->and(substr_count($output, '(?)'))->toBe(2); // the marked row and the footnote
+});
+
+it('has no notice when no value was altered', function (): void {
+    expect(Artisan::call('vault:list', ['env' => 'staging', '--reveal' => true]))->toBe(0)
+        ->and(Artisan::output())->not->toContain('control characters');
+});
