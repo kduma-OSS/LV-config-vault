@@ -11,7 +11,10 @@
 // the dev server never serves the vault files (private keys, *.env). Returning a deny list replaces Vite's default one, so the defaults are
 // repeated. The plugin never touches Vite's envPrefix, so no other .env/process variable
 // becomes client-visible. It always runs `vault:export --public`: nothing is decrypted, encrypted entries (or references to them) fail the
-// build, and warnings PHP prints to stderr (one per line, names only) are forwarded to console.warn.
+// build. The export is strict: a public entry may reference via ${VAR} only names that are exported themselves or listed in the
+// `allowedReferences` option (passed as --allow-ref=NAME; exact names, never keys). A name whose value comes from the environment (PHP's, or
+// Vite's own env / .env, which win) overrides the vault and is public: one console.warn per such name, except names Vite exposes anyway
+// through its envPrefix. Other stderr lines of PHP are forwarded to console.warn (names only, never values).
 // Without a vault, or with an empty `prefixes` list, it does not run PHP.
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
@@ -41,11 +44,30 @@ const hasVault = (dir) => {
     }
 };
 
+const keyName = /^(APP_KEY|APP_PREVIOUS_KEYS|VAULT_DECRYPTION_KEY(_.*)?)$/;
+const overrideLine = /^\[config-vault\] ([A-Za-z0-9_.]+) is set by the environment and overrides the vault; that value will be public$/;
+
 export default function configVault(options = {}) {
     const prefixes = options.prefixes === undefined ? ['VITE_', 'MIX_'] : options.prefixes;
 
     if (!Array.isArray(prefixes) || prefixes.some((prefix) => typeof prefix !== 'string' || prefix === '')) {
         throw new Error('[config-vault] the "prefixes" option must be an array of non-empty strings.');
+    }
+
+    const allowed = options.allowedReferences === undefined ? [] : options.allowedReferences;
+
+    if (!Array.isArray(allowed)) {
+        throw new Error('[config-vault] the "allowedReferences" option must be an array of names.');
+    }
+
+    for (const name of allowed) {
+        if (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_.]*$/.test(name)) {
+            throw new Error(`[config-vault] invalid allowedReferences entry ${JSON.stringify(name)}: exact names only (letters, digits, "_" and "."), no wildcards.`);
+        }
+
+        if (keyName.test(name)) {
+            throw new Error(`[config-vault] allowedReferences cannot contain ${name}: a key can never be public.`);
+        }
     }
 
     dropInherited();
@@ -89,6 +111,7 @@ export default function configVault(options = {}) {
                 env,
                 ...(variant ? [`--variant=${variant}`] : []),
                 '--public',
+                ...allowed.map((name) => `--allow-ref=${name}`),
                 ...prefixes.map((prefix) => `--only=${prefix}`),
                 '--format=json',
             ];
@@ -99,7 +122,9 @@ export default function configVault(options = {}) {
                 const output = [result.stderr, result.stdout].filter((part) => typeof part === 'string' && part.trim() !== '').join('\n').trim();
                 const cause = result.error ?? new Error(`exit status ${result.status ?? `signal ${result.signal}`}`);
 
-                throw new Error(`[config-vault] ${php} ${args.join(' ')} failed${output ? `:\n${output}` : ` (${cause.message})`}`, { cause });
+                const hint = output.includes('--allow-ref=') ? '\nAdd the name to the allowedReferences option of configVault() in vite.config if it is meant to be public.' : '';
+
+                throw new Error(`[config-vault] ${php} ${args.join(' ')} failed${output ? `:\n${output}` : ` (${cause.message})`}${hint}`, { cause });
             }
 
             let values;
@@ -110,8 +135,14 @@ export default function configVault(options = {}) {
                 throw new Error(`[config-vault] ${php} ${args.join(' ')} did not return valid JSON (${error.message})`, { cause: error });
             }
 
+            const overrides = new Set();
+
             for (const line of (result.stderr ?? '').split(/\r?\n/)) {
-                if (line.trim() !== '') {
+                const override = overrideLine.exec(line);
+
+                if (override) {
+                    overrides.add(override[1]);
+                } else if (line.trim() !== '') {
                     console.warn(line.startsWith('[config-vault] ') ? line : `[config-vault] ${line}`);
                 }
             }
@@ -125,7 +156,18 @@ export default function configVault(options = {}) {
             const define = {};
 
             for (const [name, value] of Object.entries(values)) {
+                if (name in viteEnv) {
+                    overrides.add(name);
+                }
+
                 define[`import.meta.env.${name}`] = JSON.stringify(name in viteEnv ? viteEnv[name] : value);
+            }
+
+            // Vite exposes names under its envPrefix itself: warning about every VITE_* in .env would only be noise
+            const envPrefix = [userConfig.envPrefix ?? 'VITE_'].flat();
+
+            for (const name of [...overrides].filter((name) => !envPrefix.some((prefix) => name.startsWith(prefix))).sort()) {
+                console.warn(`[config-vault] ${name} is set by the environment and overrides the vault; that value will be public`);
             }
 
             return { ...security, define };

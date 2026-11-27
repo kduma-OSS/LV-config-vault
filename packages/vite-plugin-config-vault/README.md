@@ -34,8 +34,17 @@ export default defineConfig({
 - "Wins" is judged against the env Vite itself loads: its `envDir` (default: the Vite root; none, only the process env, for `envDir: false`),
   even when `cwd` points elsewhere. `APP_ENV` and `VAULT_VARIANT` are still read from the Laravel root (`cwd`).
 - `--public` means the export never decrypts anything: an encrypted entry matching `prefixes`, or a plain one that references an encrypted entry
-  through `${VAR}`, fails the build with PHP's output. References resolved from the real environment/`.env` produce warnings (names only, never values),
-  e.g. `[config-vault] MIX_LABEL references CI_TOKEN from the environment; its value will be public`; the plugin forwards them to `console.warn`.
+  through `${VAR}`, fails the build with PHP's output.
+- The export is **strict** about `${VAR}` references: a public entry may reference only names that are exported themselves or listed in
+  `allowedReferences` (see below). A reference to anything else fails the build.
+- **Override warning.** A name whose value comes from the environment (PHP's, or Vite's own env and `.env*`, which win over the vault) is public in the bundle.
+  The plugin prints one `console.warn` per such name (sorted, names only, never values), e.g.
+  `[config-vault] MIX_LABEL is set by the environment and overrides the vault; that value will be public`.
+  Names covered by Vite's `envPrefix` (`VITE_` by default, or your `envPrefix`) are not warned about: Vite exposes those itself anyway, and a warning
+  for every `VITE_*` in `.env` on every dev start would only train people to ignore it. Other stderr lines of PHP are forwarded to `console.warn`.
+- **Vite's own `.env` expansion.** `.env` files are expanded by Vite itself (dotenv-expand), outside the vault export, so `VITE_X=${SECRET}` in `.env`
+  is public through Vite; the plugin cannot block that. For `MIX_*` or custom-prefix names that the vault exports, a `${SECRET}` expanded in `.env`
+  is published by the plugin's `define` (the `.env` value wins); the override warning is the only guard there. `allowedReferences` does not cover `.env` files.
 - **Every vault name matching `prefixes` becomes public**, in the bundle. Choose prefixes narrowly: `'PUSHER_'` would also cover `PUSHER_APP_SECRET`.
 - Names listed in the `VAULT_LOADED` environment variable (comma-separated, set by a PHP process that booted the vault and spawned the build)
   hold values inherited from the vault, not real env. The plugin deletes them from `process.env` as soon as it is created (when `configVault()` is called,
@@ -58,7 +67,25 @@ export default defineConfig({
 | `prefixes` | `['VITE_', 'MIX_']` | exported name prefixes; must be an array of non-empty strings (otherwise the plugin throws). An empty array disables the plugin: it never runs PHP |
 | `php` | `$PHP_BINARY` or `php` | PHP executable |
 | `artisan` | `artisan` | path of the artisan script |
+| `allowedReferences` | `[]` | names a public entry may reference via `${VAR}` without exporting them, passed as `--allow-ref=NAME` (see below) |
 | `cwd` | the Vite root | directory with `vault/` and `artisan` (the denied `vault/` directory is `<cwd>/vault`) |
+
+## Allowed references
+
+The export is strict by default: a `${VAR}` reference from a public entry to anything that is not exported and not listed fails the build.
+List the names that are meant to be public:
+
+```js
+configVault({ allowedReferences: ['APP_NAME'] })
+```
+
+- Exact names only (`/^[A-Za-z_][A-Za-z0-9_.]*$/`), no wildcards. Anything else throws when the plugin is created.
+- Keys (`APP_KEY`, `APP_PREVIOUS_KEYS`, `VAULT_DECRYPTION_KEY`, `VAULT_DECRYPTION_KEY_*`) can never be listed: a key can never be public.
+- Listing a name does not cover what it references itself, and encrypted entries always fail, listed or not.
+- Pass the same list to `php artisan vault:check --allow-ref=APP_NAME` in CI.
+- When the build fails because of a missing allowance, the error ends with a hint to add the name to `allowedReferences`.
+- Using the option requires a `kduma/laravel-config-vault` with `--allow-ref` support (the next release). Without the option, the argument is not passed,
+  so an older PHP package keeps working.
 
 ## Testing
 
