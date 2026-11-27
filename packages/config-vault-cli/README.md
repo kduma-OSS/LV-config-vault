@@ -29,7 +29,11 @@ Run it in the project directory (the one that contains `vault/`):
 config-vault keys dev                         # generate the key pair of the "dev" environment (creates vault/ and vault/.gitignore)
 config-vault keys production --wrap-age=age1...   # private key only as age-encrypted file, printed once
 # (an empty --wrap-age= value, e.g. an unset variable, is an error and writes nothing)
+config-vault keys production --rewrap --wrap-age=age1yubikey1... --wrap-age=age1backup...   # add/remove a YubiKey: same key pair, new recipient set
 config-vault keys dev --rotate                # new key pair, re-encrypts every layer of the environment
+# --rewrap re-encrypts the current private key (resolved as usual, may ask for a YubiKey PIN/touch) for ALL the recipients given,
+# so a backup YubiKey = list every key's recipient (`age-plugin-yubikey --list`). Removing a recipient does not revoke it (git history):
+# after a loss or compromise use --rotate. Several identity files can be concatenated for `age -d -i`.
 
 config-vault set dev APP_NAME MyApp --plain   # plain value, readable in the repository
 printf '%s' "$SECRET" | config-vault set dev STRIPE_SECRET   # encrypted; read from stdin (or prompted), not from the shell history

@@ -30,6 +30,24 @@ final class VaultException extends \RuntimeException
         ));
     }
 
+    /** Re-wrapping needs the current private key; unlike missingKey() no encrypted entries are involved. */
+    public static function missingKeyForRewrap(string $env, bool $genericIgnored = false): self
+    {
+        $suffix = KeyResolver::variableSuffix($env);
+
+        return new self(sprintf(
+            'Vault: re-wrapping needs the current private key of environment "%s", but none was found. '
+            .'Set VAULT_DECRYPTION_KEY_COMMAND_%s (e.g. "age -d -i <identity> vault/%s.decrypt.key.age"), VAULT_DECRYPTION_KEY_%s '
+            .'or VAULT_DECRYPTION_KEY, or create vault/%s.decrypt.key.%s',
+            $env,
+            $suffix,
+            $env,
+            $suffix,
+            $env,
+            $genericIgnored ? sprintf(' VAULT_DECRYPTION_KEY is set but does not match vault/%s.public.key.', $env) : '',
+        ));
+    }
+
     public static function cannotDecrypt(string $name, string $env, string $reason): self
     {
         return new self(sprintf('Vault: cannot decrypt "%s" in environment "%s": %s.', $name, $env, $reason));

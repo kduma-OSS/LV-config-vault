@@ -10,7 +10,7 @@ use KDuma\ConfigVault\KeyResolver;
 class KeysCommand extends VaultCommand
 {
     #[\Override]
-    protected $signature = 'vault:keys {env : Environment name} {--rotate : Re-encrypt every layer of the env with a new key pair} {--force : Overwrite an existing key pair without rotating (existing ciphertexts become unreadable)} {--wrap-age=* : age recipient(s); the private key is stored only as {env}.decrypt.key.age (and printed once)} {--show : Print the private key (always printed with --wrap-age)}';
+    protected $signature = 'vault:keys {env : Environment name} {--rotate : Re-encrypt every layer of the env with a new key pair} {--force : Overwrite an existing key pair without rotating (existing ciphertexts become unreadable)} {--wrap-age=* : age recipient(s); the private key is stored only as {env}.decrypt.key.age (and printed once)} {--show : Print the private key (always printed with --wrap-age)} {--rewrap : Re-encrypt the current private key for the given --wrap-age recipients (add/remove a YubiKey) without rotating}';
 
     #[\Override]
     protected $description = 'Generate (or rotate) the key pair of a config vault environment';
@@ -27,6 +27,10 @@ class KeysCommand extends VaultCommand
             $this->components->error('--wrap-age needs an age recipient (age1…); is the variable empty?');
 
             return self::FAILURE;
+        }
+
+        if ($this->option('rewrap')) {
+            return $this->rewrap($env, $recipients);
         }
 
         $result = $this->keyManager()->generate(
@@ -49,6 +53,43 @@ class KeysCommand extends VaultCommand
 
         $this->components->info(sprintf('%s key pair for "%s" written to %s.', $rotate ? 'New' : 'Generated', $env, $this->vault()->directory()));
         $this->printInstructions($env, $result->pair, $result->wrapped, (bool) $this->option('show'), $rotate, $result->reencryptedFiles);
+
+        return self::SUCCESS;
+    }
+
+    /**
+     * @param  list<string>  $recipients
+     */
+    private function rewrap(string $env, array $recipients): int
+    {
+        foreach (['rotate', 'force', 'show'] as $option) {
+            if ($this->option($option)) {
+                $this->components->error('--rewrap cannot be combined with --'.$option.'.');
+
+                return self::FAILURE;
+            }
+        }
+
+        if ($recipients === []) {
+            $this->components->error('--rewrap needs at least one --wrap-age=<recipient> (the complete new recipient set).');
+
+            return self::FAILURE;
+        }
+
+        $this->noteKeyResolution($env);
+        $path = $this->keyManager()->rewrap($env, $recipients, $this->resolver());
+
+        $this->components->info(sprintf('Re-wrapped the private key of "%s" for %d recipient(s) in vault/%s.decrypt.key.age. The key pair, the secrets and the servers\' VAULT_DECRYPTION_KEY are unchanged.', $env, count($recipients), $env));
+
+        foreach ($recipients as $recipient) {
+            $this->line('  '.OutputSafe::message($recipient));
+        }
+
+        $this->components->warn('Removing a recipient does not revoke it: the old .age file stays in git history. After a lost or compromised key, rotate (--rotate).');
+
+        if (is_file($this->vault()->directory().'/'.$env.'.decrypt.key')) {
+            $this->components->warn(sprintf('vault/%s.decrypt.key still exists in plain text (gitignored); delete it if the key should only be available through age.', $env));
+        }
 
         return self::SUCCESS;
     }

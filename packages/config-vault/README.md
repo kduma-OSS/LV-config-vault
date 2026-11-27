@@ -140,7 +140,14 @@ $manager = new KeyManager($vault, $keys);
 $result = $manager->generate('production');                                    // KeyResult: pair, rotated, wrapped, reencryptedFiles, removedStaleKey
 $manager->generate('production', rotate: true, ageRecipients: ['age1...']);   // needs the old key and the age binary
 $manager->generate('production', force: true, confirmOverwrite: fn () => true); // null when the closure returns false
+$path = $manager->rewrap('production', ['age1yubikey1...', 'age1backup...'], $keys); // vault/production.decrypt.key.age
 ```
+
+`rewrap()` re-encrypts the **current** private key (resolved through `$keys`, so `VAULT_DECRYPTION_KEY_COMMAND_*` / a YubiKey may ask for a PIN or touch) for a new,
+complete recipient set, without rotating: the public key, the layers and the secrets are not touched, servers keep their `VAULT_DECRYPTION_KEY`.
+Needs an existing `{env}.public.key`, at least one valid recipient and the `age` binary; the key travels to `age` on stdin only. A plain `{env}.decrypt.key` is left in place.
+Adding a second YubiKey (backup) = rewrap with all recipients; removing one = rewrap without it, but that does not revoke it (the old `.age` stays in git history): rotate after a loss or compromise.
+Several identity files can be concatenated for `age -d -i` (one per YubiKey).
 
 **`VaultWriter`**: name rules (`/^[A-Z_][A-Z0-9_]*$/`, no encrypted `VITE_*`/`MIX_*`, no plain `vault:` prefix), plain or encrypted write, overlap report.
 `prepare()` does the checks that do not need the value.

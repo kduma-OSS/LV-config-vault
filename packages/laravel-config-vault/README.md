@@ -162,7 +162,7 @@ The commands only parse arguments, prompt and print; the work is done by the cor
 
 Commands print key names, never values (except `vault:export` and `vault:list --reveal`). `list`, `export` and `remove` refuse an unknown environment.
 
-### `vault:keys {env} [--rotate] [--force] [--wrap-age=*] [--show]`
+### `vault:keys {env} [--rotate] [--force] [--wrap-age=*] [--show] [--rewrap]`
 
 Generates the key pair of an environment.
 
@@ -170,6 +170,12 @@ Generates the key pair of an environment.
 - Prints the private key only with `--wrap-age` (servers need the value) or `--show`.
 - An empty `--wrap-age=` value (typically an unset shell variable) is an error and writes nothing; it never falls back to a plain `{env}.decrypt.key`.
 - Refuses when a key exists. `--rotate` re-encrypts all layers with a new key, `--force` overwrites the pair without rotation (existing secrets become unreadable).
+- `--rewrap --wrap-age=A [--wrap-age=B ...]` re-encrypts the **current** private key for the given complete recipient set into `{env}.decrypt.key.age`, without rotating: the key pair, the secrets and the
+  servers' `VAULT_DECRYPTION_KEY` stay as they are, and the key is not printed. It resolves the key through the usual sources (a `VAULT_DECRYPTION_KEY_COMMAND_*` / YubiKey may ask for a PIN or touch).
+  Requires at least one non-empty `--wrap-age` and cannot be combined with `--rotate`, `--force` or `--show`. A plain `{env}.decrypt.key` is kept (the command warns about it).
+  - Add a second YubiKey (backup): rewrap with all recipients (`--wrap-age` repeated; the recipient of each key comes from `age-plugin-yubikey --list`).
+  - Remove one: rewrap without it. This does not revoke it, the old `.age` file stays in git history: after a loss or compromise, rotate (`--rotate`).
+  - Several identity files can be concatenated for `age -d -i` (one per YubiKey).
 - Rotation needs the old key (via the usual sources). Everything is computed in memory first, so an error before writing changes nothing.
   Writes are sequential, not atomic: private key, layers, public key. The old private key is copied to `{env}.decrypt.key.bak` and removed on success. If a write fails midway the command tells
   how to recover (`git checkout -- vault/` and restore the key from `.bak`).

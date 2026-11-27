@@ -329,3 +329,101 @@ it('rejects empty age recipients in KeyManager::generate()', function (): void {
     expect(fn () => $manager->generate('staging', false, false, ['']))->toThrow(VaultException::class);
     expect(glob(vaultTestDir().'/staging.*'))->toBe([]);
 });
+
+it('re-wraps the private key for new recipients without printing it', function (): void {
+    $dir = vaultTestDir();
+    $pair = vaultTestKeys('staging');
+    file_put_contents($dir.'/staging.decrypt.key', $pair->secretKey()."\n");
+    $bin = vaultFakeAge($dir, "printf '%s ' \"\$@\" > ".$dir.'-bin'."/args\ncat > ".$dir.'-bin'."/stdin\necho '-----BEGIN AGE ENCRYPTED FILE-----'");
+    $publicBefore = file_get_contents($dir.'/staging.public.key');
+
+    try {
+        $this->artisan('vault:keys', ['env' => 'staging', '--rewrap' => true, '--wrap-age' => ['age1abc', 'age1backup']])
+            ->expectsOutputToContain('Re-wrapped the private key of "staging" for 2 recipient(s) in vault/staging.decrypt.key.age')
+            ->expectsOutputToContain('age1backup')
+            ->expectsOutputToContain('does not revoke')
+            ->expectsOutputToContain('still exists in plain text')
+            ->doesntExpectOutputToContain($pair->secretKey())
+            ->assertSuccessful();
+
+        expect(trim(file_get_contents($bin.'/args')))->toBe('-e -a -r age1abc -r age1backup')
+            ->and(trim(file_get_contents($bin.'/stdin')))->toBe($pair->secretKey())
+            ->and(file_get_contents($dir.'/staging.decrypt.key.age'))->toContain('BEGIN AGE')
+            ->and(file_get_contents($dir.'/staging.public.key'))->toBe($publicBefore);
+    } finally {
+        vaultRemoveFakeAge($bin);
+    }
+});
+
+it('does not warn about a plain key that does not exist when re-wrapping', function (): void {
+    $dir = vaultTestDir();
+    $pair = vaultTestKeys('staging');
+    @unlink($dir.'/staging.decrypt.key');
+    putenv('VAULT_DECRYPTION_KEY_STAGING='.$pair->secretKey());
+    $bin = vaultFakeAge($dir, "cat >/dev/null\necho '-----BEGIN AGE ENCRYPTED FILE-----'");
+
+    try {
+        $this->artisan('vault:keys', ['env' => 'staging', '--rewrap' => true, '--wrap-age' => ['age1abc']])
+            ->doesntExpectOutputToContain('still exists in plain text')
+            ->assertSuccessful();
+    } finally {
+        putenv('VAULT_DECRYPTION_KEY_STAGING');
+        vaultRemoveFakeAge($bin);
+    }
+});
+
+it('refuses --rewrap with incompatible options or without a recipient and writes nothing', function (array $options, string $message): void {
+    $dir = vaultTestDir();
+    vaultTestKeys('staging');
+    $bin = vaultFakeAge($dir, "cat >/dev/null\necho '-----BEGIN AGE ENCRYPTED FILE-----'");
+
+    try {
+        $this->artisan('vault:keys', ['env' => 'staging', '--rewrap' => true, ...$options])
+            ->expectsOutputToContain($message)
+            ->assertFailed();
+    } finally {
+        vaultRemoveFakeAge($bin);
+    }
+
+    expect(is_file($dir.'/staging.decrypt.key.age'))->toBeFalse();
+})->with([
+    'rotate' => [['--wrap-age' => ['age1abc'], '--rotate' => true], '--rewrap cannot be combined with --rotate'],
+    'force' => [['--wrap-age' => ['age1abc'], '--force' => true], '--rewrap cannot be combined with --force'],
+    'show' => [['--wrap-age' => ['age1abc'], '--show' => true], '--rewrap cannot be combined with --show'],
+    'no recipient' => [[], '--rewrap needs at least one'],
+    'empty recipient' => [['--wrap-age' => ['']], '--wrap-age needs an age recipient'],
+]);
+
+it('re-wraps to an added recipient with real age', function (): void {
+    $dir = vaultTestDir();
+    $identities = [];
+
+    foreach ([1, 2] as $n) {
+        $file = $dir.'-id'.$n;
+        shell_exec('age-keygen -o '.escapeshellarg($file).' 2>/dev/null');
+        preg_match('/public key: (age1\w+)/', (string) shell_exec('age-keygen -y '.escapeshellarg($file).' | sed "s/^/public key: /"'), $m);
+        $identities[$n] = [$file, $m[1]];
+    }
+
+    $this->artisan('vault:keys', ['env' => 'staging', '--wrap-age' => [$identities[1][1]]])->assertSuccessful();
+    $publicBefore = file_get_contents($dir.'/staging.public.key');
+    $decrypt = fn (string $identity): string => trim((string) shell_exec('age -d -i '.escapeshellarg($identity).' '.escapeshellarg($dir.'/staging.decrypt.key.age').' 2>/dev/null'));
+    $original = $decrypt($identities[1][0]);
+    expect($decrypt($identities[2][0]))->toBe('');
+
+    putenv('VAULT_DECRYPTION_KEY_COMMAND_STAGING=age -d -i '.$identities[1][0].' '.$dir.'/staging.decrypt.key.age');
+
+    try {
+        $this->artisan('vault:keys', ['env' => 'staging', '--rewrap' => true, '--wrap-age' => [$identities[1][1], $identities[2][1]]])
+            ->assertSuccessful();
+    } finally {
+        putenv('VAULT_DECRYPTION_KEY_COMMAND_STAGING');
+    }
+
+    expect($decrypt($identities[2][0]))->toBe($original)
+        ->and($decrypt($identities[1][0]))->toBe($original)
+        ->and(file_get_contents($dir.'/staging.public.key'))->toBe($publicBefore)
+        ->and(KeyPair::fromSecretKey($original)->publicKey())->toBe(trim($publicBefore));
+
+    array_map(unlink(...), [$identities[1][0], $identities[2][0]]);
+})->skip(fn () => trim((string) shell_exec('command -v age && command -v age-keygen')) === '', 'age is not installed');
