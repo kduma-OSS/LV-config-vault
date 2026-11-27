@@ -220,5 +220,17 @@ rm -f "$out/composer.json" "$out/bin/config-vault" "$out/README.md" "$out/LICENS
 mv "$pkg/bin/config-vault" "$out/bin/config-vault"
 mv "$pkg/README.md" "$pkg/LICENSE.md" "$pkg/composer.json" "$out/"
 
+# The archive that is published (sreg composer publish --archive): the staged files at its root, in a fixed order with
+# fixed timestamps and no extra attributes, so the same commit gives the same zip.
+zip_file="${out%/}.zip"
+(
+    cd "$out"
+    find . -type f -exec touch -h -d '2026-01-01T00:00:00Z' {} +
+    rm -f "$zip_file.tmp"
+    find . -type f | sed 's|^\./||' | LC_ALL=C sort | TZ=UTC zip -X -D -q "$zip_file.tmp" -@
+)
+mv "$zip_file.tmp" "$zip_file"
+
 echo "config-vault-cli $version: $out"
 echo "  bin/config-vault sha256 $first"
+echo "  $(basename "$zip_file") sha256 $(sha256 "$zip_file")"

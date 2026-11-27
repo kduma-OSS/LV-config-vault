@@ -117,4 +117,5 @@ non-ignored files, for trying a build). It refuses to replace an `--out` directo
 itself enforces (read from the `.box/.requirements.php` that Box embeds). It installs the production dependencies in a temporary copy (your `vendor/` is untouched),
 compiles `box.json` twice in two directories and fails unless both PHARs are byte-identical (no compression, no compactors, fixed timestamp
 and alias, fixed umask), then writes the Composer package `kduma/config-vault-cli` (`composer.json`, `bin/config-vault`, `README.md`,
-`LICENSE.md`) to `DIR` (default `build/composer-package`, gitignored).
+`LICENSE.md`) to `DIR` (default `build/composer-package`, gitignored) and its zip next to it (`DIR.zip`: the files at the archive root, fixed order
+and timestamps, so it is reproducible too). The zip is what the release publishes (`sreg composer publish --archive`).
