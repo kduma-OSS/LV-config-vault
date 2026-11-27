@@ -164,7 +164,14 @@ final class EditorApi
             ($this->onReveal)();
         }
 
-        return Response::json(200, ['column' => $column, 'name' => $name, 'value' => $key->open($env, $name, $entry->rawValue)]);
+        $value = $key->open($env, $name, $entry->rawValue);
+        $data = ['column' => $column, 'name' => $name, 'value' => $value];
+
+        if (! mb_check_encoding($value, 'UTF-8')) {
+            $data['notUtf8'] = true; // JSON carries it with U+FFFD in place of the invalid bytes: not the exact value
+        }
+
+        return Response::json(200, $data);
     }
 
     private function preview(Request $request): Response

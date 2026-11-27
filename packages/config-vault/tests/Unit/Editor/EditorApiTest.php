@@ -441,3 +441,19 @@ it('exports the matrix as csv without secret values', function (): void {
         ->and($response->body)->toMatch('/TOKEN,,encrypted kid=[0-9a-f]{8} fp=[0-9a-f]{8}\r\n/')
         ->and($response->body)->not->toContain($this->secret);
 });
+
+it('marks values that are not valid UTF-8 in the csv and in a reveal', function (): void {
+    ($this->write)('staging.public.key', $this->pair->publicKey());
+    ($this->write)('staging.env', "LATIN=caf\xE9\nTOKEN=".(new Vault($this->dir))->encrypt('staging', 'TOKEN', "s\xE9cret")."\n");
+    [, , $csv] = apiCall($this->api, 'GET', '/api/export.csv');
+
+    expect($csv->body)->toMatch('/LATIN,,[^,]*,not UTF-8 fp=[0-9a-f]{8}/');
+
+    $keys = new KeyResolver($this->dir, fn (string $name): ?string => $name === 'VAULT_DECRYPTION_KEY' ? $this->pair->secretKey() : null);
+    $api = new EditorApi(new Vault($this->dir), keys: $keys);
+    [, $matrix] = apiCall($api, 'GET', '/api/matrix');
+    $response = $api->handle(new Request('POST', '/api/reveal', '/api/reveal', [], ['x-vault-reveal' => $matrix['revealKey']], json_encode(['column' => 'staging', 'name' => 'TOKEN'])), 'csrf-token');
+    $data = json_decode($response->body, true);
+
+    expect($response->status)->toBe(200)->and($data['notUtf8'])->toBeTrue()->and($data['value'])->toBe("s\u{FFFD}cret");
+});

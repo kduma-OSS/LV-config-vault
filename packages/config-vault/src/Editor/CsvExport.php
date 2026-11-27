@@ -35,7 +35,7 @@ final class CsvExport
     private static function cell(MatrixCell $cell): string
     {
         return match ($cell->state) {
-            CellState::Plain => $cell->value ?? '',
+            CellState::Plain => $cell->binary ? sprintf('not UTF-8 fp=%s', $cell->fingerprint ?? '') : ($cell->value ?? ''),
             CellState::Encrypted => sprintf('encrypted kid=%s fp=%s', $cell->kid ?? '', $cell->fingerprint ?? ''),
             CellState::Inherited => 'inherited from '.($cell->inheritedFrom ?? ''),
             CellState::Missing => '',

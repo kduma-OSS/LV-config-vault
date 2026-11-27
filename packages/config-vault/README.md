@@ -282,7 +282,7 @@ the commands pass `--reveal` / `--key-ttl=MIN` through). Without `reveal` the ro
 ### CSV export
 
 `GET /api/export.csv` (always available, read-only) downloads the matrix as `vault.csv` (`text/csv; charset=utf-8`, RFC 4180 quoting, CRLF, UTF-8 without BOM): the header is
-`section,name,<column ids...>`; a cell is the plain value, `encrypted kid=<kid> fp=<fp>`, `inherited from <column>` or empty. Fields starting with `=`, `+`, `-`, `@`, TAB or CR get a
+`section,name,<column ids...>`; a cell is the plain value, `not UTF-8 fp=<fp>` (a plain value that is not valid UTF-8), `encrypted kid=<kid> fp=<fp>`, `inherited from <column>` or empty. Fields starting with `=`, `+`, `-`, `@`, TAB or CR get a
 leading `'` (spreadsheet formula injection). Secrets are never included, not even with reveal.
 
 ### API
@@ -293,7 +293,7 @@ All JSON is UTF-8. `GET /`, `/app.js`, `/app.css` are the UI; anything else unkn
 | --- | --- |
 | `GET /api/matrix` | `{csrf, vault, matrix, problems, idleSeconds, reveal, revealKey?}` (the UI pings every `min(60, max(5, idleSeconds/3))` s while changes are queued); the matrix columns carry the etag of their file; `revealKey` only in the first response, with reveal |
 | `GET /api/export.csv` | the matrix as CSV (see above) |
-| `POST /api/reveal` | reveal only; body `{column, name}` + header `X-Vault-Reveal` -> `{column, name, value}` |
+| `POST /api/reveal` | reveal only; body `{column, name}` + header `X-Vault-Reveal` -> `{column, name, value, notUtf8?}` (`notUtf8`: the plaintext is not valid UTF-8 and `value` shows U+FFFD in place of those bytes) |
 | `POST /api/preview` | body `{etags, changes}` -> `{files: [{file, diff}], problems}` |
 | `POST /api/save` | same body -> `{saved, matrix}`; 409 `{error: "conflict", files}`; 422 `{error: "invalid", messages}` |
 | `GET /api/ping` | keep-alive: empty `204`; counts as activity. The UI calls it every 60 s while changes are queued (and the tab is visible) and warns when the server stops answering |

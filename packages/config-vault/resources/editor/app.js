@@ -316,6 +316,7 @@
     if (status === 422) { toast((json && json.messages && json.messages[0]) || (json && json.message) || 'Cannot reveal this value.', true); return; }
     if (!ok || !json || typeof json.value !== 'string') { toast('Reveal failed.', true); return; }
     hideReveal(false);
+    if (json.notUtf8) toast('This value has bytes that are not valid UTF-8 (shown as \uFFFD); use export for the exact value.', true);
     const entry = { at, col: originCol, name, value: json.value, node: null, timer: null };
     entry.timer = setTimeout(() => hideReveal(), 15000);
     state.revealed = entry;
