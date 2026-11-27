@@ -90,7 +90,8 @@ final readonly class Exporter
         }
 
         $repository = $builder->addReader($scratch)->addWriter($scratch)->make();
-        $matches = static fn (string $name): bool => $prefixes === [] || array_any($prefixes, static fn (string $prefix): bool => str_starts_with($name, $prefix));
+        // public mode never falls back to "everything": no prefix selects nothing (only a non-public export may mean all)
+        $matches = static fn (string $name): bool => (! $public && $prefixes === []) || array_any($prefixes, static fn (string $prefix): bool => str_starts_with($name, $prefix));
 
         // The private key is needed only when an encrypted entry is reachable from a selected one, directly or
         // through ${VAR} references. Encrypted values never interpolate, so only plain entries are followed;

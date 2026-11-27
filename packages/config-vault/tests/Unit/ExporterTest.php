@@ -270,6 +270,15 @@ describe('public mode', function (): void {
         expect($dotenv)->not->toContain('DB_HOST')->and($dotenv)->not->toContain('MIX_B');
     });
 
+    it('fails closed on an empty public.prefixes and never writes a plain DB_HOST', function (): void {
+        ($this->write)("DB_HOST=db\nVITE_A=1\n");
+        file_put_contents($this->dir.'/config.json', '{"public": {"prefixes": []}}');
+        $exporter = ($this->pub)();
+
+        expect(fn () => $exporter->render('production', null, [], 'json', true))->toThrow(VaultException::class, 'public.prefixes must be a non-empty array')
+            ->and(fn () => $exporter->render('production', null, [], 'dotenv', true))->toThrow(VaultException::class);
+    });
+
     it('checks what it writes: a plain secret-looking name outside the prefixes is neither written nor judged', function (): void {
         ($this->write)('DB_PASSWORD='.($this->seal)('DB_PASSWORD', 'pw')."\nVITE_A=1\n");
 
