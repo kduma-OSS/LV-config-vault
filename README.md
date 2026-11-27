@@ -86,7 +86,7 @@ What happens:
 **First release:** done, all three packages are at `0.0.1` (the base for the next bump; `bump=patch` gives `0.0.2`, `minor` gives `0.1.0`).
 
 Registry versions are immutable, so a published version cannot be redone: release the next one. `main` must accept pushes from `github-actions[bot]`
-(no required PR for it), otherwise the push of the release commit fails and nothing is tagged. Two release runs never overlap (`concurrency`).
+(no required PR for it), otherwise the push of the release commit fails and nothing is tagged. Two release runs never overlap (`concurrency`). The run also refuses when `main` moved while the tests ran (`local branch differs from origin/main`): just re-run the workflow.
 
 A real run (also locally with `--yes`) refuses to start with uncommitted tracked changes or when `HEAD` differs from `origin/main`, since the release commit would otherwise carry them; dry runs are always allowed.
 

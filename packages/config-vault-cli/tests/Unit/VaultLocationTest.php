@@ -52,3 +52,24 @@ it('resolves `..` after a symlink like the kernel does', function () {
     // link -> real/deep, so link/.. is real/, not the project
     expect($location->vaultDirectory)->toBe($project->path('real/vault'))->and($location->projectDirectory)->toBe($project->path('real'));
 });
+
+it('does not resolve a vault directory that is itself a symlink', function () {
+    if (PHP_OS_FAMILY === 'Windows') {
+        $this->markTestSkipped('POSIX only');
+    }
+
+    $project = project();
+    mkdir($project->path('shared/vaults/p3'), 0700, true);
+    mkdir($project->path('proj'));
+    symlink('../shared/vaults/p3', $project->path('proj/vault'));
+
+    $location = VaultLocation::fromArgv(['cv'], $project->path('proj'));
+
+    expect($location->vaultDirectory)->toBe($project->path('proj/vault'))->and($location->projectDirectory)->toBe($project->path('proj'));
+
+    // a symlinked parent is still resolved, the last component never
+    symlink($project->path('proj'), $project->path('alias'));
+    $viaAlias = VaultLocation::fromArgv(['cv', '--vault-dir=alias/vault'], $project->path());
+
+    expect($viaAlias->vaultDirectory)->toBe($project->path('proj/vault'))->and($viaAlias->projectDirectory)->toBe($project->path('proj'));
+});

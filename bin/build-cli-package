@@ -44,6 +44,12 @@ repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 composer_bin=$(command -v composer) || { echo "composer not found" >&2; exit 1; }
 [[ $out = /* ]] || out="$PWD/$out"
 
+# The sources come from git (also with --worktree, which lists files with git ls-files).
+if [[ $(git -C "$repo" rev-parse --show-toplevel 2>/dev/null || true) != "$repo" ]]; then
+    echo "$repo is not the top level of a git checkout: build from a git clone of the repository (git is needed for --worktree too)" >&2
+    exit 1
+fi
+
 sha256() {
     sha256sum "$1" | cut -d' ' -f1
 }
@@ -51,6 +57,10 @@ sha256() {
 # Only a previously staged package may be replaced, never an arbitrary directory.
 remove_previous_output() {
     [[ -e $out || -L $out ]] || return 0
+    # an empty directory holds nothing to lose
+    if [[ -d $out && ! -L $out && -z $(ls -A "$out") ]]; then
+        return 0
+    fi
     if [[ -d $out && ! -L $out && -f $out/bin/config-vault ]] && grep -q '"name": "kduma/config-vault-cli"' "$out/composer.json" 2>/dev/null; then
         rm -rf "$out"
     else
@@ -148,8 +158,14 @@ remove_previous_output
 mkdir -p "$out/bin"
 cp "$phar" "$out/bin/config-vault"
 chmod 0755 "$out/bin/config-vault"
-cp "$repo/packages/config-vault-cli/README.md" "$out/README.md"
-cp "$repo/LICENSE.md" "$out/LICENSE.md"
+# From the same source as the PHAR: HEAD, or the working tree with --worktree.
+for doc in packages/config-vault-cli/README.md:README.md LICENSE.md:LICENSE.md; do
+    if ((worktree)); then
+        cp "$repo/${doc%%:*}" "$out/${doc##*:}"
+    else
+        git -C "$repo" show "HEAD:${doc%%:*}" >"$out/${doc##*:}"
+    fi
+done
 # The requirements are the ones the PHAR enforces itself: Box's requirement checker (.box/.requirements.php inside the PHAR)
 # is generated from the composer.lock of the CLI (PHP, extensions of every dependency, ext-dom for the console components).
 # Declaring the same in the package makes `composer require` fail up front instead of every run failing afterwards.

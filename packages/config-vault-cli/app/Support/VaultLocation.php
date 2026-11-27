@@ -66,7 +66,7 @@ final class VaultLocation
     }
 
     /**
-     * Like the kernel resolves it: the longest existing prefix goes through realpath() (so `link/..` is the parent of
+     * Like the kernel resolves it: the longest existing prefix of the parent goes through realpath() (so `link/..` is the parent of
      * the link target, not the directory holding the link), the rest does not exist and is collapsed lexically.
      * A backslash separates directories only on Windows, on POSIX it is a character of the name.
      */
@@ -88,7 +88,11 @@ final class VaultLocation
         $base = $prefix;
         $rest = $parts;
 
-        for ($length = count($parts); $length >= 0; $length--) {
+        // The last component is never resolved: a vault directory that is itself a symlink stays where the link is,
+        // so the project is the directory holding the link (and the result does not change once the vault exists).
+        $longest = count($parts) - ($parts !== [] && end($parts) !== '..' ? 1 : 0);
+
+        for ($length = $longest; $length >= 0; $length--) {
             $real = realpath($prefix.implode('/', array_slice($parts, 0, $length)));
 
             if ($real !== false && is_dir($real)) {

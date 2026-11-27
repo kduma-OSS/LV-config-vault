@@ -35,3 +35,27 @@ it('takes the project (.env, public/) from the parent of --vault-dir, not from t
 
     expect($result->exitCode)->not->toBe(0)->and($result->text())->toContain('Refusing');
 });
+
+it('treats the parent of a symlinked vault directory as the project (.env, public/)', function () {
+    $project = project();
+    mkdir($project->path('shared/vaults/p3'), 0700, true);
+    mkdir($project->path('proj/public'), 0700, true);
+    symlink('../shared/vaults/p3', $project->path('proj/vault'));
+    $cwd = $project->path('proj');
+
+    expect($project->run(['keys', 'dev'], cwd: $cwd)->exitCode)->toBe(0);
+    $project->run(['set', 'dev', 'SECRET', 'v1', '--plain'], cwd: $cwd);
+    $project->run(['set', 'dev', 'TOKEN'], input: "v2\n", cwd: $cwd);
+
+    $key = trim($project->read('proj/vault/dev.decrypt.key'));
+    unlink($project->path('proj/vault/dev.decrypt.key'));
+    expect($project->run(['show', 'dev', '--reveal'], cwd: $cwd)->exitCode)->not->toBe(0);
+
+    $project->write('proj/.env', "VAULT_DECRYPTION_KEY_DEV={$key}\n");
+    $shown = $project->run(['show', 'dev', '--reveal'], cwd: $cwd);
+    expect($shown->exitCode)->toBe(0, $shown->text())->and($shown->output)->toContain('v2');
+
+    $export = $project->run(['export', 'dev', '--output=public/x'], cwd: $cwd);
+    expect($export->exitCode)->not->toBe(0)->and($export->text())->toContain('Refusing')
+        ->and($project->path('proj/public/x'))->not->toBeFile();
+});
