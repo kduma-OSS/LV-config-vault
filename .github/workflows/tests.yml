@@ -108,7 +108,7 @@ jobs:
           vendor/bin/config-vault set dev FOO bar --plain
           vendor/bin/config-vault show dev
           vendor/bin/config-vault check
-          test "$(vendor/bin/config-vault list --raw | cut -d' ' -f1 | tr '\n' ' ')" = "check completion export help keys list remove set show "
+          test "$(vendor/bin/config-vault list --raw | cut -d' ' -f1 | tr '\n' ' ')" = "check completion edit export help keys list remove set show "
 
       - name: Install the package next to laravel/framework
         run: |

@@ -194,7 +194,7 @@ final readonly class Vault
         try {
             return (new Parser)->parse($content);
         } catch (InvalidFileException $e) {
-            throw VaultException::invalidFile(basename($path), $e->getMessage());
+            throw VaultException::dotenvSyntax(basename($path), $e);
         }
     }
 

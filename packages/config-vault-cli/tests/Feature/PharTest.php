@@ -28,7 +28,7 @@ it('lists exactly the vault commands (phar)', function () {
     );
 
     expect($result->exitCode)->toBe(0)
-        ->and($names)->toBe(['check', 'completion', 'export', 'help', 'keys', 'list', 'remove', 'set', 'show']);
+        ->and($names)->toBe(['check', 'completion', 'edit', 'export', 'help', 'keys', 'list', 'remove', 'set', 'show']);
 });
 
 it('rejects unknown commands and lists commands without arguments (phar)', function () {
@@ -140,4 +140,8 @@ it('ships no tests of its dependencies and declares what it enforces (phar)', fu
         $declared = array_keys((array) (json_decode((string) file_get_contents($manifest), true)['require'] ?? []));
         expect(array_diff($enforced, $declared))->toBe([]);
     }
+});
+
+it('serves the editor over a real socket and saves changes (phar)', function () {
+    editorScenario(phar());
 });

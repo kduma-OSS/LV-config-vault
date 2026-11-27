@@ -13,6 +13,7 @@ final readonly class MatrixCell
      * @param  ?string  $kid  key id of the ciphertext
      * @param  ?string  $fingerprint  of the value (plain) or of the ciphertext (see KeyPair::fingerprint())
      * @param  ?string  $inheritedFrom  id of the column the effective value comes from
+     * @param  bool  $binary  the plain value is not valid UTF-8: $value is null (it cannot go into JSON), the fingerprint is kept; edit the file by hand
      */
     public function __construct(
         public CellState $state,
@@ -21,6 +22,7 @@ final readonly class MatrixCell
         public ?string $kid = null,
         public ?string $fingerprint = null,
         public ?string $inheritedFrom = null,
+        public bool $binary = false,
     ) {}
 
     /** @return array<string, mixed> */
@@ -33,6 +35,7 @@ final readonly class MatrixCell
             'kid' => $this->kid,
             'fingerprint' => $this->fingerprint,
             'inheritedFrom' => $this->inheritedFrom,
+            'binary' => $this->binary,
         ];
     }
 }

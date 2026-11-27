@@ -24,12 +24,13 @@ final class VaultMatrix
 
         foreach (self::layers($vault) as [$id, $env, $variant]) {
             $path = $env === null ? $vault->defaultPath() : $vault->layerPath($env, $variant);
-            $document = LayerDocument::read($path);
+            $link = is_link($path); // never read through a symlink
+            $document = $link ? LayerDocument::parse(basename($path), '') : LayerDocument::read($path);
             $exists = is_file($path);
-            $reason = $document->reason();
+            $reason = $link ? 'is a symbolic link; edit it by hand' : $document->reason();
             $entries = [];
 
-            if ($exists) {
+            if ($exists && ! $link) {
                 try {
                     $entries = $vault->readLayer($path);
                 } catch (VaultException $e) {
@@ -39,7 +40,7 @@ final class VaultMatrix
 
             $values[$id] = $entries;
             $documents[$id] = $document;
-            $columns[] = new MatrixColumn($id, $env, $variant, basename($path), $exists, $exists ? $document->etag() : null, $reason === null, $reason);
+            $columns[] = new MatrixColumn($id, $env, $variant, basename($path), $exists, $exists && ! $link ? $document->etag() : null, $reason === null, $reason);
         }
 
         $rows = [];
@@ -120,6 +121,10 @@ final class VaultMatrix
 
         if ($entry->encrypted) {
             return new MatrixCell($state, null, false, KeyPair::ciphertextKeyId($entry->rawValue), KeyPair::ciphertextFingerprint($entry->rawValue), $inheritedFrom);
+        }
+
+        if (! mb_check_encoding($entry->rawValue, 'UTF-8')) {
+            return new MatrixCell($state, null, false, null, KeyPair::fingerprint($entry->rawValue), $inheritedFrom, true);
         }
 
         return new MatrixCell(

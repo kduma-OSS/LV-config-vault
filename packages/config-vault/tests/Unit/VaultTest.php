@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Dotenv\Exception\InvalidFileException;
+use Dotenv\Parser\Parser;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
@@ -295,4 +297,19 @@ it('keeps command names out of its messages', function (): void {
     expect($problems)->toContain('generating the keys of the environment creates it')
         ->and($problems)->not->toMatch('/vault:(keys|set|check)/')
         ->and(Vault::publicNameMessage('VITE_X'))->not->toContain('vault:');
+});
+
+it('describes a dotenv syntax error without the offending text and without a dangling "at"', function (): void {
+    $message = static fn (string $content): string => (function () use ($content): string {
+        try {
+            (new Parser)->parse($content);
+        } catch (InvalidFileException $e) {
+            return VaultException::dotenvSyntax('default.env', $e)->getMessage();
+        }
+
+        return '';
+    })();
+
+    expect($message("A B=hunter2\n"))->toBe('Vault: invalid file default.env: Failed to parse dotenv file. Encountered an invalid name.')
+        ->and($message("A='hunter2' x\n"))->toBe('Vault: invalid file default.env: Failed to parse dotenv file. Encountered unexpected whitespace.');
 });

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Config vault editor</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="toolbar">
+  <h1>Config vault <small id="vault-dir"></small></h1>
+  <input id="filter" type="search" placeholder="Filter variables" aria-label="Filter variables by name" autocomplete="off">
+  <form id="add-form" class="add-form" autocomplete="off">
+    <input id="add-name" type="text" placeholder="NEW_VARIABLE" aria-label="New variable name" spellcheck="false">
+    <select id="add-section" aria-label="Section of the new variable"></select>
+    <input id="add-section-name" type="text" placeholder="Section name" aria-label="New section name" hidden>
+    <button type="submit">Add variable</button>
+  </form>
+  <span class="spacer"></span>
+  <button id="preview-btn" type="button" class="primary" disabled>Preview <span id="count" class="count">0</span></button>
+  <button id="quit-btn" type="button">Quit</button>
+</header>
+<div id="ping-warning" class="problems" role="alert" hidden><p class="ping-text">The editor server does not answer. It may have stopped (idle timeout or closed terminal): your queued changes cannot be saved. Copy what you need before closing this tab.</p></div>
+<div id="problems" class="problems" hidden></div>
+<div class="layout">
+  <main id="grid-wrap" class="grid-wrap"><table id="grid" class="grid"></table></main>
+  <aside class="queue" aria-label="Pending changes">
+    <div class="queue-head">
+      <h2>Pending changes <span id="queue-count" class="count">0</span></h2>
+      <button id="discard-btn" type="button" disabled>Discard all</button>
+    </div>
+    <ul id="queue-list" class="queue-list"></ul>
+  </aside>
+</div>
+<dialog id="modal" aria-labelledby="modal-title">
+  <h2 id="modal-title">Preview</h2>
+  <div id="modal-body" class="modal-body"></div>
+  <div class="modal-actions">
+    <button id="modal-reload" type="button" hidden>Reload</button>
+    <button id="modal-save" type="button" class="primary">Save</button>
+    <button id="modal-close" type="button">Close</button>
+  </div>
+</dialog>
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+<div id="overlay" class="overlay" hidden><p id="overlay-msg"></p></div>
+<noscript>This editor needs JavaScript.</noscript>
+</body>
+</html>
