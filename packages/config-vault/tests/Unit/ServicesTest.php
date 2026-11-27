@@ -170,3 +170,71 @@ it('refuses to encrypt names of the declared public prefixes and allows the ones
 
     expect($this->vault->entries('staging', null)['MIX_X']->encrypted)->toBeTrue();
 });
+
+it('keeps the inline comment when a value is set and replaces or removes the comment on request', function (): void {
+    file_put_contents($this->dir.'/staging.env', "# above\nA=1 #inline\n");
+    $writer = new VaultWriter($this->vault);
+
+    $writer->set('staging', 'A', 'two', true, null);
+
+    expect(file_get_contents($this->dir.'/staging.env'))->toBe("# above\nA=two #inline\n");
+
+    $writer->set('staging', 'A', 'three', true, null, comment: "one\ntwo");
+
+    expect(file_get_contents($this->dir.'/staging.env'))->toBe("# one\n# two\nA=three\n");
+
+    $writer->set('staging', 'B', 'x', true, null, comment: 'new key');
+    $writer->set('staging', 'A', 'three', true, null, comment: '');
+
+    expect(file_get_contents($this->dir.'/staging.env'))->toBe("A=three\nB=x # new key\n");
+});
+
+it('writes a comment with an encrypted value and changes only the comment with comment()', function (): void {
+    $pair = KeyPair::generate();
+    file_put_contents($this->dir.'/staging.public.key', $pair->publicKey());
+    $writer = new VaultWriter($this->vault);
+
+    $writer->set('staging', 'TOKEN', 'secret', false, null, comment: 'api token');
+    $before = file_get_contents($this->dir.'/staging.env');
+    $path = $writer->comment('staging', 'TOKEN', null, 'rotated');
+    $after = file_get_contents($this->dir.'/staging.env');
+
+    expect($path)->toBe($this->dir.'/staging.env')
+        ->and($before)->toEndWith(" # api token\n")
+        ->and($after)->toBe(str_replace(' # api token', ' # rotated', $before));
+
+    $writer->comment('staging', 'TOKEN', null, null);
+
+    expect(file_get_contents($this->dir.'/staging.env'))->toBe(str_replace(' # api token', '', $before));
+    expect(fn () => $writer->comment('staging', 'MISSING', null, 'x'))->toThrow(VaultException::class, 'is not defined');
+});
+
+it('refuses a comment for a file that cannot be edited structurally, and still sets the value without one', function (): void {
+    file_put_contents($this->dir.'/staging.env', "A=\"multi\nline\"\nB=1\n");
+    $writer = new VaultWriter($this->vault);
+
+    expect(fn () => $writer->set('staging', 'B', '2', true, null, comment: 'x'))->toThrow(VaultException::class);
+
+    $writer->set('staging', 'B', '2', true, null);
+
+    expect(file_get_contents($this->dir.'/staging.env'))->toBe("A=\"multi\nline\"\nB=2\n");
+});
+
+it('lists the comment of the layer each value comes from', function (): void {
+    file_put_contents($this->dir.'/default.env', "# base\nA=1\nB=1\n");
+    file_put_contents($this->dir.'/staging.env', "A=2 # staging\nC=3\n");
+
+    $rows = [];
+
+    foreach ((new VaultLister($this->vault, new KeyResolver($this->dir)))->list('staging', null) as $row) {
+        $rows[$row->name] = $row->comment;
+    }
+
+    expect($rows)->toBe(['A' => 'staging', 'B' => null, 'C' => null]);
+
+    file_put_contents($this->dir.'/staging.env', "C=3\n");
+    $rows = (new VaultLister($this->vault, new KeyResolver($this->dir)))->list('staging', null);
+
+    expect($rows[0]->name)->toBe('A')
+        ->and($rows[0]->comment)->toBe('base');
+});

@@ -74,3 +74,26 @@ it('shows a waiting note while a reveal is in flight', function (): void {
     expect(editorAsset('app.js'))->toContain('Waiting for the private key')
         ->and(editorAsset('index.html'))->toContain('id="reveal-wait"');
 });
+
+it('edits variable comments through the comment op without inventing html', function (): void {
+    $js = editorAsset('app.js');
+    $css = editorAsset('app.css');
+
+    expect($js)->toContain("op: 'comment'")
+        ->and($js)->toContain('out.comment = c.comment')
+        ->and($js)->toContain("kind === 'comment'")
+        ->and($js)->toContain("maxlength: '2000'")
+        ->and($js)->toContain("'Edit comment'")
+        ->and($js)->toContain("'Comment from '")
+        ->and($js)->toContain('cell-comment')
+        ->and($js)->toContain('function normaliseComment(')
+        ->and($js)->toContain('text === normaliseComment(baseComment(col, row))')
+        ->and($js)->toContain('e.ctrlKey || e.metaKey')
+        // value ops collapse among themselves, comments do not
+        ->and($js)->toContain("const isVarOp = (c) => c.op === 'set' || c.op === 'remove';")
+        // the old name tooltip built from row.comments is gone
+        ->and($js)->not->toContain('row.comments')
+        ->and($js)->not->toContain('r.comments')
+        ->and($css)->toContain('.cell-comment')
+        ->and($css)->toContain('white-space: pre-wrap');
+});

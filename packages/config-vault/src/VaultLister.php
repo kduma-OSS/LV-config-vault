@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace KDuma\ConfigVault;
 
 use Dotenv\Repository\RepositoryInterface;
+use KDuma\ConfigVault\Layer\LayerDocument;
 
 /** The effective entries of an environment with layer, fingerprint and whether the real environment overrides them. */
 final readonly class VaultLister
@@ -23,16 +24,22 @@ final readonly class VaultLister
     {
         $entries = $this->vault->entries($env, $variant);
         $values = $reveal ? $this->vault->decrypt($env, $entries, $this->keys) : [];
+        $documents = []; // file name => LayerDocument
 
         return array_values(array_map(
-            static fn (VaultEntry $entry): ListedEntry => new ListedEntry(
-                $entry->name,
-                $reveal ? $values[$entry->name] : ($entry->encrypted ? '******' : $entry->rawValue),
-                $entry->encrypted ? (string) KeyPair::ciphertextFingerprint($entry->rawValue) : KeyPair::fingerprint($entry->rawValue),
-                $entry->encrypted,
-                $entry->layer,
-                $environment?->has($entry->name) ?? false,
-            ),
+            function (VaultEntry $entry) use ($environment, $reveal, $values, &$documents): ListedEntry {
+                $documents[$entry->layer] ??= LayerDocument::read($this->vault->directory().'/'.$entry->layer);
+
+                return new ListedEntry(
+                    $entry->name,
+                    $reveal ? $values[$entry->name] : ($entry->encrypted ? '******' : $entry->rawValue),
+                    $entry->encrypted ? (string) KeyPair::ciphertextFingerprint($entry->rawValue) : KeyPair::fingerprint($entry->rawValue),
+                    $entry->encrypted,
+                    $entry->layer,
+                    $environment?->has($entry->name) ?? false,
+                    $documents[$entry->layer]->entry($entry->name)?->comment(),
+                );
+            },
             $entries,
         ));
     }

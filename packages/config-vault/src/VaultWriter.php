@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace KDuma\ConfigVault;
 
+use KDuma\ConfigVault\Layer\CommentText;
+use KDuma\ConfigVault\Layer\LayerDocument;
+use KDuma\ConfigVault\Layer\SetComment;
 use KDuma\ConfigVault\Layer\SetValue;
 use KDuma\ConfigVault\Layer\ValueMode;
 
@@ -56,12 +59,14 @@ final readonly class VaultWriter
 
     /**
      * Calls {@see self::prepare()} again, so it is safe to use on its own.
+     * The comment of the entry (above it or inline) is kept; a $comment replaces it, an empty one removes it (public text, never a secret).
      *
      * @throws VaultException
      */
-    public function set(string $env, string $name, #[\SensitiveParameter] string $value, bool $plain, ?string $variant, bool $create = false, bool $expression = false): SetResult
+    public function set(string $env, string $name, #[\SensitiveParameter] string $value, bool $plain, ?string $variant, bool $create = false, bool $expression = false, ?string $comment = null): SetResult
     {
         $path = $this->prepare($env, $name, $plain, $variant, $create, $expression);
+        $comment = $comment === null ? null : (CommentText::prepare($comment) ?? '');
 
         if ($plain && str_starts_with($value, 'vault:')) {
             throw new VaultException('A plain value must not start with "vault:" (that prefix marks encrypted values); drop --plain to encrypt it.');
@@ -71,13 +76,35 @@ final readonly class VaultWriter
             $this->vault->ensureGitignore();
         }
 
-        if ($expression) {
-            $this->editor->apply($path, [new SetValue($name, $value, ValueMode::Expression)]);
+        $stored = $plain ? $value : $this->vault->encrypt($env, $name, $value);
+        $document = LayerDocument::read($path);
+
+        if ($document->editable() || $expression || $comment !== null) { // one atomic write; comments of the entry stay
+            $this->editor->apply($path, [
+                new SetValue($name, $stored, $expression ? ValueMode::Expression : ($plain ? ValueMode::Literal : ValueMode::Ciphertext)),
+                ...($comment !== null ? [new SetComment($name, $comment)] : []),
+            ]);
         } else {
-            $this->editor->set($path, $name, $plain ? $value : $this->vault->encrypt($env, $name, $value));
+            $this->editor->set($path, $name, $stored); // a file that is not editable structurally: the legacy line replacement
         }
 
         return new SetResult($path, $plain, $this->overlaps($env, $name, $path));
+    }
+
+    /**
+     * Changes the comment of a defined name in one layer (null or empty removes it); the value, also a ciphertext, is not touched
+     * and no private key is needed.
+     *
+     * @return string the layer file
+     *
+     * @throws VaultException
+     */
+    public function comment(string $env, string $name, ?string $variant, ?string $comment): string
+    {
+        $path = $this->prepare($env, $name, true, $variant);
+        $this->editor->apply($path, [new SetComment($name, CommentText::prepare($comment))]);
+
+        return $path;
     }
 
     /**

@@ -6,6 +6,7 @@ namespace KDuma\LaravelConfigVault;
 
 use Illuminate\Support\ServiceProvider;
 use KDuma\LaravelConfigVault\Commands\CheckCommand;
+use KDuma\LaravelConfigVault\Commands\CommentCommand;
 use KDuma\LaravelConfigVault\Commands\EditCommand;
 use KDuma\LaravelConfigVault\Commands\ExportCommand;
 use KDuma\LaravelConfigVault\Commands\KeysCommand;
@@ -28,6 +29,7 @@ class ConfigVaultServiceProvider extends ServiceProvider
             $this->commands([
                 KeysCommand::class,
                 SetCommand::class,
+                CommentCommand::class,
                 RemoveCommand::class,
                 ListCommand::class,
                 ExportCommand::class,

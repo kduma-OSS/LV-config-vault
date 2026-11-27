@@ -277,3 +277,44 @@ it('judges public names by the prefixes of vault/config.json, in the checked cop
         expect(implode("\n", $e->messages))->toContain('PUSHER_KEY -> APP_NAME is neither exported nor allowed');
     }
 });
+
+it('saves a comment without any private key and leaves the value alone', function (): void {
+    $cipher = KeyPair::seal('production', 'T', 'secret', $this->pair->publicKey());
+    file_put_contents($this->dir.'/production.env', "B=2\nT={$cipher}\n");
+    $etags = ['production.env' => ($this->etag)('production.env')];
+
+    $this->plan->save($etags, ($this->changes)([
+        ['op' => 'comment', 'column' => 'production', 'name' => 'T', 'comment' => 'api token'],
+        ['op' => 'comment', 'column' => 'production', 'name' => 'B', 'comment' => "a\nb"],
+    ]));
+
+    expect(file_get_contents($this->dir.'/production.env'))->toBe("# a\n# b\nB=2\nT={$cipher} # api token\n");
+});
+
+it('puts comment edits after the other edits of the file, whatever the order of the changes', function (): void {
+    $this->plan->save(['production.env' => ($this->etag)('production.env')], ($this->changes)([
+        ['op' => 'comment', 'column' => 'production', 'name' => 'NEW', 'comment' => 'fresh'],
+        ['op' => 'set', 'column' => 'production', 'name' => 'NEW', 'value' => 'v'],
+    ]));
+
+    expect(file_get_contents($this->dir.'/production.env'))->toBe("B=2\nNEW=v # fresh\n");
+});
+
+it('rejects a comment on a key that does not exist', function (): void {
+    expect(fn () => $this->plan->preview(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'comment', 'column' => 'production', 'name' => 'NOPE', 'comment' => 'x']])))
+        ->toThrow(VaultException::class, 'NOPE is not defined');
+});
+
+it('removes the comment lines with a removed key and refuses remove plus comment of the same key', function (): void {
+    file_put_contents($this->dir.'/production.env', "# about B\nB=2\n# about C\nC=3\n");
+    $etags = ['production.env' => ($this->etag)('production.env')];
+
+    $this->plan->save($etags, ($this->changes)([['op' => 'remove', 'column' => 'production', 'name' => 'B']]));
+
+    expect(file_get_contents($this->dir.'/production.env'))->toBe("# about C\nC=3\n");
+
+    expect(fn () => $this->plan->preview(['production.env' => ($this->etag)('production.env')], ($this->changes)([
+        ['op' => 'comment', 'column' => 'production', 'name' => 'C', 'comment' => 'x'],
+        ['op' => 'remove', 'column' => 'production', 'name' => 'C'],
+    ])))->toThrow(VaultException::class, 'removed and commented');
+});

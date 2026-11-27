@@ -11,6 +11,7 @@ use KDuma\ConfigVault\Layer\LayerEdit;
 use KDuma\ConfigVault\Layer\Position;
 use KDuma\ConfigVault\Layer\RemoveKey;
 use KDuma\ConfigVault\Layer\RemoveSection;
+use KDuma\ConfigVault\Layer\SetComment;
 use KDuma\ConfigVault\Layer\SetValue;
 use KDuma\ConfigVault\Layer\ValueMode;
 use KDuma\ConfigVault\Vault;
@@ -225,6 +226,14 @@ final readonly class SavePlan
         $sections = $document->sections();
         $defined = array_map(static fn ($entry): string => $entry->name, $document->entries());
         $edits = [];
+        $comments = []; // comment edits go last, so a key added in the same save is already there
+        $removed = array_map(static fn (Change $change): string => $change->name, array_filter($group, static fn (Change $change): bool => $change->op === Change::REMOVE));
+
+        foreach ($group as $change) {
+            if ($change->op === Change::COMMENT && in_array($change->name, $removed, true)) {
+                throw new VaultException(sprintf('Vault: %s is removed and commented in one save.', $change->name));
+            }
+        }
         // entries before the first section header, in file order: new keys without a section go after the last of them
         $top = array_values(array_map(
             static fn ($entry): string => $entry->name,
@@ -233,9 +242,15 @@ final readonly class SavePlan
 
         foreach ($group as $change) {
             if ($change->op === Change::REMOVE) {
-                $edits[] = new RemoveKey($change->name);
+                $edits[] = new RemoveKey($change->name, true);
                 $top = array_values(array_diff($top, [$change->name]));
                 $defined = array_values(array_diff($defined, [$change->name]));
+
+                continue;
+            }
+
+            if ($change->op === Change::COMMENT) {
+                $comments[] = new SetComment($change->name, $change->comment);
 
                 continue;
             }
@@ -283,7 +298,7 @@ final readonly class SavePlan
                 : new SetValue($change->name, $change->value, $change->mode === Change::EXPRESSION ? ValueMode::Expression : ValueMode::Literal, $position);
         }
 
-        return $edits;
+        return [...$edits, ...$comments];
     }
 
     /**

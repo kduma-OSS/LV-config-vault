@@ -219,3 +219,22 @@ it('exposes the sections of every column file, including empty ones', function (
         ->and($byId['production'])->toBe([['name' => 'Other', 'entries' => 0, 'keys' => []]])
         ->and($byId['staging'])->toBe([]);
 });
+
+it('carries the comment of each layer per cell and the comment of the source layer on an inherited cell', function (): void {
+    ($this->write)('default.env', "# base text\nA=1\nB=2 # b default\nC=3\n");
+    ($this->write)('production.env', "A=5 #prod text\nC=vault:v1:aaaaaaaa:bbbbbbbb:Zm9v\n");
+    ($this->write)('production.web.env', "# web\n# text\nB=9\n");
+
+    $matrix = VaultMatrix::build($this->vault);
+    $comment = static fn (string $name, string $column): ?string => $matrix->cell($name, $column)->comment;
+
+    expect($comment('A', 'default'))->toBe('base text')
+        ->and($comment('A', 'production'))->toBe('prod text')
+        ->and($comment('A', 'production.web'))->toBe('prod text')
+        ->and($matrix->cell('A', 'production.web')->inheritedFrom)->toBe('production')
+        ->and($comment('B', 'default'))->toBe('b default')
+        ->and($comment('B', 'production'))->toBe('b default')
+        ->and($comment('B', 'production.web'))->toBe("web\ntext")
+        ->and($comment('C', 'production'))->toBeNull()
+        ->and($matrix->cell('A', 'production')->toArray()['comment'])->toBe('prod text');
+});

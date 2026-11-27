@@ -436,9 +436,9 @@ it('exports the matrix as csv without secret values', function (): void {
     expect($status)->toBe(200)
         ->and($response->header('Content-Type'))->toBe('text/csv; charset=utf-8')
         ->and($response->header('Content-Disposition'))->toBe('attachment; filename="vault.csv"')
-        ->and($response->body)->toStartWith("section,name,default,production\r\n")
-        ->and($response->body)->toContain("Core,APP,base,prod\r\n")
-        ->and($response->body)->toMatch('/TOKEN,,encrypted kid=[0-9a-f]{8} fp=[0-9a-f]{8}\r\n/')
+        ->and($response->body)->toStartWith("section,name,default,default comment,production,production comment\r\n")
+        ->and($response->body)->toContain("Core,APP,base,,prod,\r\n")
+        ->and($response->body)->toMatch('/TOKEN,,,encrypted kid=[0-9a-f]{8} fp=[0-9a-f]{8},\r\n/')
         ->and($response->body)->not->toContain($this->secret);
 });
 
@@ -447,7 +447,7 @@ it('marks values that are not valid UTF-8 in the csv and in a reveal', function 
     ($this->write)('staging.env', "LATIN=caf\xE9\nTOKEN=".(new Vault($this->dir))->encrypt('staging', 'TOKEN', "s\xE9cret")."\n");
     [, , $csv] = apiCall($this->api, 'GET', '/api/export.csv');
 
-    expect($csv->body)->toMatch('/LATIN,,[^,]*,not UTF-8 fp=[0-9a-f]{8}/');
+    expect($csv->body)->toMatch('/LATIN,,,[^,]*,[^,]*,not UTF-8 fp=[0-9a-f]{8}/');
 
     $keys = new KeyResolver($this->dir, fn (string $name): ?string => $name === 'VAULT_DECRYPTION_KEY' ? $this->pair->secretKey() : null);
     $api = new EditorApi(new Vault($this->dir), keys: $keys);
@@ -457,3 +457,65 @@ it('marks values that are not valid UTF-8 in the csv and in a reveal', function 
 
     expect($response->status)->toBe(200)->and($data['notUtf8'])->toBeTrue()->and($data['value'])->toBe("s\u{FFFD}cret");
 });
+
+it('exposes the comment of every cell in /api/matrix', function (): void {
+    ($this->write)('default.env', "# == Core ==\n# above\nAPP=base # inline\nDEBUG=false\n");
+    ($this->write)('production.env', "DEBUG=true # prod only\n");
+    [, $data] = apiCall($this->api, 'GET', '/api/matrix');
+    $rows = array_column($data['matrix']['rows'], null, 'name');
+
+    expect($rows['APP']['cells']['default']['comment'])->toBe("above\ninline")
+        ->and($rows['APP']['cells']['production']['state'])->toBe('inherited')
+        ->and($rows['APP']['cells']['production']['comment'])->toBe("above\ninline")
+        ->and($rows['DEBUG']['cells']['default']['comment'])->toBeNull()
+        ->and($rows['DEBUG']['cells']['production']['comment'])->toBe('prod only');
+});
+
+it('previews and saves comment changes, also together with a set of a new key', function (): void {
+    $etags = ['production.env' => ($this->etag)('production.env')];
+
+    [$status, $data] = ($this->post)('/api/preview', ['etags' => $etags, 'changes' => [
+        ['op' => 'comment', 'column' => 'production', 'name' => 'APP', 'comment' => 'Nazwa aplikacji'],
+    ]]);
+    expect($status)->toBe(200)
+        ->and($data['files'][0]['diff'])->toContain('Nazwa aplikacji')
+        ->and(file_get_contents($this->dir.'/production.env'))->toBe("APP=prod\n");
+
+    [$status] = ($this->post)('/api/save', ['etags' => $etags, 'changes' => [
+        ['op' => 'comment', 'column' => 'production', 'name' => 'APP', 'comment' => 'Nazwa aplikacji'],
+    ]]);
+    expect($status)->toBe(200)
+        ->and(file_get_contents($this->dir.'/production.env'))->toBe("APP=prod # Nazwa aplikacji\n");
+
+    [, $matrix] = apiCall($this->api, 'GET', '/api/matrix');
+    $rows = array_column($matrix['matrix']['rows'], null, 'name');
+    expect($rows['APP']['cells']['production']['comment'])->toBe('Nazwa aplikacji');
+
+    $etags = ['production.env' => ($this->etag)('production.env')];
+    [$status] = ($this->post)('/api/save', ['etags' => $etags, 'changes' => [
+        ['op' => 'set', 'column' => 'production', 'name' => 'NEW_KEY', 'value' => 'v'],
+        ['op' => 'comment', 'column' => 'production', 'name' => 'NEW_KEY', 'comment' => 'fresh'],
+        ['op' => 'comment', 'column' => 'production', 'name' => 'APP', 'comment' => ''],
+    ]]);
+    expect($status)->toBe(200)
+        ->and(file_get_contents($this->dir.'/production.env'))->toBe("APP=prod\nNEW_KEY=v # fresh\n");
+});
+
+it('rejects bad comment changes without echoing the comment text', function (array $changes): void {
+    $marker = 'COMMENT-MARKER-'.bin2hex(random_bytes(4));
+    $changes = array_map(fn (array $c): array => str_replace('%MARK%', $marker, $c), $changes);
+    [$status, $data, $response] = ($this->post)('/api/save', ['etags' => ['production.env' => ($this->etag)('production.env')], 'changes' => $changes]);
+
+    expect($status)->toBe(422)
+        ->and($response->body)->not->toContain($marker)
+        ->and(file_get_contents($this->dir.'/production.env'))->toBe("APP=prod\n");
+})->with([
+    'key not in the layer' => [[['op' => 'comment', 'column' => 'production', 'name' => 'NOPE', 'comment' => '%MARK%']]],
+    'remove and comment' => [[
+        ['op' => 'remove', 'column' => 'production', 'name' => 'APP'],
+        ['op' => 'comment', 'column' => 'production', 'name' => 'APP', 'comment' => '%MARK%'],
+    ]],
+    'control character' => [[['op' => 'comment', 'column' => 'production', 'name' => 'APP', 'comment' => "%MARK%\x07"]]],
+    'too many lines' => [[['op' => 'comment', 'column' => 'production', 'name' => 'APP', 'comment' => str_repeat("%MARK%\n", 25)]]],
+    'section header lookalike' => [[['op' => 'comment', 'column' => 'production', 'name' => 'APP', 'comment' => '== %MARK% ==']]],
+]);

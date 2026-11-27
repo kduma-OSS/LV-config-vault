@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace KDuma\ConfigVault\Editor;
 
+use KDuma\ConfigVault\Layer\CommentText;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 
 /**
  * The validated, typed form of the JSON "changes" of a request. Nothing is encrypted or written here.
  * To add an operation add it to OPERATIONS, a case in parseOne() and a matching edit in SavePlan.
+ * Operations: set, remove, comment (text or null to remove, public text, any column), add-section, remove-section.
  *
  * @implements \IteratorAggregate<int, Change>
  */
@@ -18,6 +20,7 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
     private const array OPERATIONS = [
         Change::SET => ['op', 'column', 'name', 'value', 'mode', 'section', 'after'],
         Change::REMOVE => ['op', 'column', 'name'],
+        Change::COMMENT => ['op', 'column', 'name', 'comment'],
         Change::ADD_SECTION => ['op', 'column', 'name', 'before'],
         Change::REMOVE_SECTION => ['op', 'column', 'name'],
     ];
@@ -117,10 +120,26 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
             return new Change($op, $column, basename($path), $path, $env, (string) $name, before: $before);
         }
 
-        self::assertEditable($vault, $path, (string) $name, $where);
+        if ($op !== Change::COMMENT) { // a comment never touches the value
+            self::assertEditable($vault, $path, (string) $name, $where);
+        }
 
         if ($op === Change::REMOVE) {
             return new Change($op, $column, basename($path), $path, $env, (string) $name);
+        }
+
+        if ($op === Change::COMMENT) {
+            if (! array_key_exists('comment', $item) || $item['comment'] !== null && ! is_string($item['comment'])) {
+                throw new VaultException(sprintf('Vault: %s needs a string or null "comment".', $where));
+            }
+
+            try {
+                $comment = CommentText::prepare($item['comment']);
+            } catch (VaultException $e) {
+                throw new VaultException(sprintf('Vault: %s has an invalid comment: %s', $where, preg_replace('/^Vault: /', '', $e->getMessage())));
+            }
+
+            return new Change($op, $column, basename($path), $path, $env, (string) $name, comment: $comment);
         }
 
         $name = (string) $name;

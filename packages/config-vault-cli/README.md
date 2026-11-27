@@ -38,6 +38,8 @@ config-vault keys dev --rotate                # new key pair, re-encrypts every 
 config-vault set dev APP_NAME MyApp --plain   # plain value, readable in the repository
 printf '%s' "$SECRET" | config-vault set dev STRIPE_SECRET   # encrypted; read from stdin (or prompted), not from the shell history
 config-vault set dev STRIPE_SECRET --variant=server1         # a server variant layer
+config-vault set dev APP_NAME MyApp --plain --comment="Shown in the title"   # with a comment (public text; --comment= removes it)
+config-vault comment dev APP_NAME "Application name"       # only the comment; the value is not touched, no private key needed
 config-vault remove dev STRIPE_SECRET
 
 config-vault show dev                         # effective entries and the layer of each, secrets masked
@@ -58,12 +60,13 @@ config-vault tui                              # terminal UI on the same model as
 | Command | Same as | Description |
 | --- | --- | --- |
 | `keys` | `vault:keys` | Generate (or rotate) the key pair of an environment |
-| `set` | `vault:set` | Set a value (encrypted unless `--plain`) |
-| `remove` | `vault:remove` | Remove a value from a layer |
-| `show` | `vault:list` | List the effective entries and their layers (`list` is the built-in command listing commands) |
+| `set` | `vault:set` | Set a value (encrypted unless `--plain`); `--comment=` sets, changes (empty: removes) or keeps the comment |
+| `comment` | `vault:comment` | Set, change or remove the comment of a variable in one layer (the value is not touched, no private key needed) |
+| `remove` | `vault:remove` | Remove a value from a layer, with the comment lines directly above it |
+| `show` | `vault:list` | List the effective entries, their layers and comments (`list` is the built-in command listing commands) |
 | `export` | `vault:export` | Export the merged, decrypted vault |
 | `check` | `vault:check` | Check consistency (and decryptability with `--decrypt`) |
-| `tui` | `vault:tui` | Terminal UI of the vault (table, edit, add, sections, review and save); `--reveal` allows revealing single secrets; needs a terminal (TTY) |
+| `tui` | `vault:tui` | Terminal UI of the vault (table, edit, comment, add, sections, review and save); `--reveal` allows revealing single secrets; needs a terminal (TTY) |
 | `edit` | `vault:edit` | Local web editor of the vault (`--open`, `--idle=`, `--port=`, `--reveal`, `--key-ttl=`); needs no private key and never shows secrets unless `--reveal` |
 
 `config-vault help <command>` shows every argument and option, `config-vault --version` the version of the tool.

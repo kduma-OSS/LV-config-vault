@@ -96,3 +96,40 @@ it('never puts values into the reason', function (): void {
     expect($doc->reason())->not->toContain('s3cr3t');
     expect(LayerDocument::parse('a.env', "A=s3cr3t b c\n")->reason())->not->toContain('s3cr3t');
 });
+
+it('reads the inline comment, joins it with the lines above and tells the style', function (string $content, ?string $inline, ?string $comment, ?string $style): void {
+    $entry = LayerDocument::parse('production.env', $content)->entry('A');
+
+    expect($entry->inlineComment)->toBe($inline)
+        ->and($entry->comment())->toBe($comment)
+        ->and($entry->commentStyle())->toBe($style);
+})->with([
+    'quoted, glued text' => ["A=\"DJPromo.pl\" #Nazwa aplikacji\n", 'Nazwa aplikacji', 'Nazwa aplikacji', 'inline'],
+    'unquoted' => ["A=x # c\n", 'c', 'c', 'inline'],
+    'glued to the quote' => ["A=\"x\"#c\n", 'c', 'c', 'inline'],
+    'export prefix' => ["export A=x # c\n", 'c', 'c', 'inline'],
+    'hash inside quotes' => ["A=\"a # b\"\n", null, null, null],
+    'hash inside single quotes' => ["A='a # b'\n", null, null, null],
+    'hash glued to an unquoted value is a comment for dotenv (the value is abc)' => ["A=abc#def\n", 'def', 'def', 'inline'],
+    'empty inline comment' => ["A=x #\n", null, null, null],
+    'above only' => ["# one\n# two\nA=x\n", null, "one\ntwo", 'above'],
+    'above and inline' => ["# one\nA=x # two\n", 'two', "one\ntwo", 'mixed'],
+    'blank line detaches the comment' => ["# one\n\nA=x\n", null, null, null],
+    'a section header is not a comment' => ["# == Sec ==\nA=x\n", null, null, null],
+    'hashes kept, one space stripped' => ["## one\n#  two\nA=x\n", null, "# one\n two", 'above'],
+    'ciphertext with a comment' => ["A=vault:v1:aaaaaaaa:bbbbbbbb:Zm9v # keep\n", 'keep', 'keep', 'inline'],
+]);
+
+it('returns the last occurrence of a duplicated key and null for an unknown one', function (): void {
+    $doc = LayerDocument::parse('production.env', "# first\nA=1\n# last\nA=2\n");
+
+    expect($doc->entry('A')->comment())->toBe('last')
+        ->and($doc->entry('A')->line)->toBe(3)
+        ->and($doc->entry('B'))->toBeNull();
+});
+
+it('recognises section headers', function (): void {
+    expect(LayerDocument::isSectionHeader('# == Mail =='))->toBeTrue()
+        ->and(LayerDocument::isSectionHeader("#==x==\r\n"))->toBeTrue()
+        ->and(LayerDocument::isSectionHeader('# plain'))->toBeFalse();
+});

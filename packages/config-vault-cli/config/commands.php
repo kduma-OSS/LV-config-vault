@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Commands\CheckCommand;
+use App\Commands\CommentCommand;
 use App\Commands\EditCommand;
 use App\Commands\ExportCommand;
 use App\Commands\KeysCommand;
@@ -24,6 +25,7 @@ return [
     'add' => [
         KeysCommand::class,
         SetCommand::class,
+        CommentCommand::class,
         RemoveCommand::class,
         ShowCommand::class,
         ExportCommand::class,

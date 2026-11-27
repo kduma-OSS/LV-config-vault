@@ -21,6 +21,7 @@ final class VaultMatrix
         $columns = [];
         $values = []; // column id => array<string, VaultEntry>
         $documents = []; // column id => LayerDocument
+        $comments = []; // column id => array<string, ?string> comment of the (last) entry of a name
 
         foreach (self::layers($vault) as [$id, $env, $variant]) {
             $path = $env === null ? $vault->defaultPath() : $vault->layerPath($env, $variant);
@@ -40,6 +41,11 @@ final class VaultMatrix
 
             $values[$id] = $entries;
             $documents[$id] = $document;
+            $comments[$id] = [];
+
+            foreach ($document->entries() as $entry) {
+                $comments[$id][$entry->name] = $entry->comment();
+            }
             $columns[] = new MatrixColumn($id, $env, $variant, basename($path), $exists, $exists && ! $link ? $document->etag() : null, $reason === null, $reason, $exists && ! $link ? self::sectionInfo($document) : []);
         }
 
@@ -66,7 +72,7 @@ final class VaultMatrix
 
         foreach ($rows as $row) {
             foreach ($columns as $column) {
-                $cells[$row->name][$column->id] = self::cell($row->name, $column, $values);
+                $cells[$row->name][$column->id] = self::cell($row->name, $column, $values, $comments);
             }
         }
 
@@ -91,13 +97,16 @@ final class VaultMatrix
         return $layers;
     }
 
-    /** @param  array<string, array<string, VaultEntry>>  $values */
-    private static function cell(string $name, MatrixColumn $column, array $values): MatrixCell
+    /**
+     * @param  array<string, array<string, VaultEntry>>  $values
+     * @param  array<string, array<string, ?string>>  $comments
+     */
+    private static function cell(string $name, MatrixColumn $column, array $values, array $comments): MatrixCell
     {
         $own = $values[$column->id][$name] ?? null;
 
         if ($own !== null) {
-            return self::describe($own);
+            return self::describe($own, null, $comments[$column->id][$name] ?? null);
         }
 
         $chain = match (true) {
@@ -108,23 +117,23 @@ final class VaultMatrix
 
         foreach ($chain as $id) {
             if (isset($values[$id][$name])) {
-                return self::describe($values[$id][$name], $id);
+                return self::describe($values[$id][$name], $id, $comments[$id][$name] ?? null);
             }
         }
 
         return new MatrixCell(CellState::Missing);
     }
 
-    private static function describe(VaultEntry $entry, ?string $inheritedFrom = null): MatrixCell
+    private static function describe(VaultEntry $entry, ?string $inheritedFrom = null, ?string $comment = null): MatrixCell
     {
         $state = $inheritedFrom !== null ? CellState::Inherited : ($entry->encrypted ? CellState::Encrypted : CellState::Plain);
 
         if ($entry->encrypted) {
-            return new MatrixCell($state, null, false, KeyPair::ciphertextKeyId($entry->rawValue), KeyPair::ciphertextFingerprint($entry->rawValue), $inheritedFrom);
+            return new MatrixCell($state, null, false, KeyPair::ciphertextKeyId($entry->rawValue), KeyPair::ciphertextFingerprint($entry->rawValue), $inheritedFrom, comment: $comment);
         }
 
         if (! mb_check_encoding($entry->rawValue, 'UTF-8')) {
-            return new MatrixCell($state, null, false, null, KeyPair::fingerprint($entry->rawValue), $inheritedFrom, true);
+            return new MatrixCell($state, null, false, null, KeyPair::fingerprint($entry->rawValue), $inheritedFrom, true, $comment);
         }
 
         return new MatrixCell(
@@ -134,6 +143,7 @@ final class VaultMatrix
             null,
             KeyPair::fingerprint($entry->rawValue),
             $inheritedFrom,
+            comment: $comment,
         );
     }
 
