@@ -65,6 +65,12 @@ class TuiCommand extends VaultCommand
         return $this->input->isInteractive() && stream_isatty(STDIN) && stream_isatty(STDOUT);
     }
 
+    /** Whether the input is gone (closed terminal, dropped SSH session); tests override it. */
+    protected function inputClosed(): bool
+    {
+        return ! is_resource(STDIN) || feof(STDIN) || ! stream_isatty(STDIN);
+    }
+
     #[\Override]
     protected function perform(): int
     {
@@ -89,10 +95,11 @@ class TuiCommand extends VaultCommand
         }
 
         Prompt::cancelUsing(static fn () => throw new TuiCancelled);
+        $exit = self::FAILURE;
 
         try {
             $this->load();
-            $this->loop();
+            $exit = $this->loop();
         } finally {
             Prompt::cancelUsing(null);
             $this->discard();
@@ -103,18 +110,47 @@ class TuiCommand extends VaultCommand
             }
         }
 
-        return self::SUCCESS;
+        return $exit;
     }
 
-    private function loop(): void
+    private function inputGone(): int
     {
+        warning(sprintf('Input closed; %d pending change(s) were discarded, nothing was written.', count($this->queue)));
+
+        return self::FAILURE;
+    }
+
+    private function loop(): int
+    {
+        $quitCancelled = false;
+
         while (true) {
+            if ($this->inputClosed()) {
+                return $this->inputGone();
+            }
+
             $this->render();
+            $cancelled = false;
 
             try {
                 $action = select('Action', $this->menu(), scroll: 10);
             } catch (TuiCancelled) {
                 $action = 'quit';
+                $cancelled = true;
+            }
+
+            if ($cancelled && $this->inputClosed()) {
+                return $this->inputGone();
+            }
+
+            if ($cancelled && $quitCancelled && $this->queue !== []) {
+                warning(sprintf('%d pending change(s) were discarded.', count($this->queue)));
+
+                return self::SUCCESS;
+            }
+
+            if (! $cancelled) {
+                $quitCancelled = false;
             }
 
             try {
@@ -135,8 +171,17 @@ class TuiCommand extends VaultCommand
                 error(OutputSafe::message($e->getMessage()));
             }
 
-            if ($action === 'quit' && $this->confirmQuit()) {
-                return;
+            if ($action === 'quit') {
+                if ($this->confirmQuit()) {
+                    return self::SUCCESS;
+                }
+
+                if ($this->inputClosed()) {
+                    return $this->inputGone();
+                }
+
+                $quitCancelled = true;
+                note('Press Ctrl+C again at the menu to discard the changes and quit.');
             }
         }
     }
@@ -168,7 +213,7 @@ class TuiCommand extends VaultCommand
         try {
             return confirm(sprintf('Discard %d pending change(s) and quit?', count($this->queue)), default: false);
         } catch (TuiCancelled) {
-            return true;
+            return false;
         }
     }
 
@@ -396,15 +441,41 @@ class TuiCommand extends VaultCommand
 
     private function isMissing(string $name, string $column): bool
     {
-        $pending = $this->pending($column, $name);
+        foreach ($this->inheritanceChain($column) as $id) {
+            $pending = $this->pending($id, $name);
 
-        if ($pending !== null) {
-            return $pending['op'] === 'remove';
+            if ($pending !== null) {
+                if ($pending['op'] === 'set') {
+                    return false;
+                }
+
+                continue;
+            }
+
+            $cell = $this->cell($name, $id);
+
+            if ($cell !== null && in_array($cell->state, [CellState::Plain, CellState::Encrypted], true)) {
+                return false;
+            }
         }
 
-        $cell = $this->cell($name, $column);
+        return true;
+    }
 
-        return $cell === null || $cell->state === CellState::Missing;
+    /** @return list<string> the column itself, then the layers it inherits from (variant -> env -> default) */
+    private function inheritanceChain(string $column): array
+    {
+        foreach ($this->matrix->columns() as $c) {
+            if ($c->id === $column) {
+                return match (true) {
+                    $c->env === null => [$c->id],
+                    $c->variant === null => [$c->id, 'default'],
+                    default => [$c->id, $c->env, 'default'],
+                };
+            }
+        }
+
+        return [$column];
     }
 
     private function cellText(string $name, string $column, int $width): string
@@ -439,7 +510,38 @@ class TuiCommand extends VaultCommand
     {
         $text = strtr(OutputSafe::clean($text, ' ', false), ['<' => "\u{2039}", '>' => "\u{203A}"]);
 
-        return mb_strimwidth($text, 0, $width, "\u{2026}");
+        return self::truncate($text, $width);
+    }
+
+    /** Cuts to at most $width display columns with an ellipsis; built only on mb_ functions that symfony/polyfill-mbstring provides. */
+    public static function truncate(string $text, int $width): string
+    {
+        if (mb_strwidth($text, 'UTF-8') <= $width) {
+            return $text;
+        }
+
+        $ellipsis = "\u{2026}";
+        $room = $width - mb_strwidth($ellipsis, 'UTF-8');
+
+        if ($room < 0) {
+            return '';
+        }
+
+        $out = '';
+        $used = 0;
+
+        for ($i = 0, $n = mb_strlen($text, 'UTF-8'); $i < $n; $i++) {
+            $char = mb_substr($text, $i, 1, 'UTF-8');
+            $w = mb_strwidth($char, 'UTF-8');
+
+            if ($used + $w > $room) {
+                break;
+            }
+            $out .= $char;
+            $used += $w;
+        }
+
+        return $out.$ellipsis;
     }
 
     /** Short, readable description of a cell for pickers. */
@@ -624,7 +726,7 @@ class TuiCommand extends VaultCommand
             $mode = (string) select('Treat the value as', [
                 'literal' => 'Literal text',
                 'expression' => 'Expression (${VAR} is expanded when loaded)',
-            ], default: $cell?->expression === true ? 'expression' : 'literal');
+            ], default: $pending !== null ? (($pending['mode'] ?? '') === 'expression' ? 'expression' : 'literal') : ($cell?->expression === true ? 'expression' : 'literal'));
         }
 
         $this->queueSet($name, $column, $cell, $value, $mode);

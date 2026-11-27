@@ -27,6 +27,15 @@ class VaultTestTuiCommand extends TuiCommand
         }
     }
 
+    /** Decides "the input is gone"; null = open. */
+    public static ?\Closure $closed = null;
+
+    #[\Override]
+    protected function inputClosed(): bool
+    {
+        return self::$closed !== null && (self::$closed)();
+    }
+
     #[\Override]
     protected function interactive(): bool
     {

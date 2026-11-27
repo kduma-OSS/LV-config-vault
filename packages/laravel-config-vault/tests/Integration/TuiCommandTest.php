@@ -6,6 +6,7 @@ use Illuminate\Contracts\Console\Kernel;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
+use KDuma\LaravelConfigVault\Commands\TuiCommand;
 use KDuma\LaravelConfigVault\Tests\Integration\VaultTestTuiCommand;
 use Laravel\Prompts\Key;
 use Laravel\Prompts\Prompt;
@@ -19,11 +20,13 @@ beforeEach(function (): void {
     vaultTestSetup();
     VaultTestTuiCommand::$tty = true;
     VaultTestTuiCommand::$beforeSave = null;
+    VaultTestTuiCommand::$closed = null;
     VaultTestTuiCommand::$realPrompts = false;
     app(Kernel::class)->registerCommand(new VaultTestTuiCommand);
 });
 afterEach(function (): void {
     VaultTestTuiCommand::$beforeSave = null;
+    VaultTestTuiCommand::$closed = null;
     vaultTestTeardown();
 });
 
@@ -472,4 +475,168 @@ it('keeps all-digit variable names as strings', function (): void {
         ->expectsQuestion('Action', 'quit')
         ->expectsConfirmation('Discard 1 pending change(s) and quit?', 'yes')
         ->assertSuccessful();
+});
+
+it('keeps the queue when Ctrl+C cancels the quit confirmation', function (): void {
+    tuiSeed();
+
+    [$plain] = tuiRun([
+        Key::ENTER, // Edit a variable
+        'M', 'A', 'I', Key::DOWN, Key::ENTER,
+        Key::DOWN, Key::ENTER, // staging
+        Key::ENTER, // Set a plain value
+        'x', Key::ENTER,
+        Key::UP, Key::ENTER, // Quit
+        Key::CTRL_C, // cancel the confirmation: back to the menu
+        Key::UP, Key::ENTER, // Quit again
+        'y', Key::ENTER, // discard
+    ]);
+
+    expect(substr_count($plain, 'Discard 1 pending change(s) and quit?'))->toBeGreaterThanOrEqual(2);
+});
+
+it('keeps the queue when Ctrl+C cancels the discard and save confirmations', function (): void {
+    tuiSeed();
+
+    [$plain] = tuiRun([
+        Key::ENTER,
+        'M', 'A', 'I', Key::DOWN, Key::ENTER,
+        Key::DOWN, Key::ENTER,
+        Key::ENTER,
+        'x', Key::ENTER,
+        Key::UP, Key::UP, Key::ENTER, // Discard changes
+        Key::CTRL_C,
+        Key::UP, Key::UP, Key::UP, Key::ENTER, // Review & save
+        Key::CTRL_C,
+        Key::UP, Key::ENTER, 'y', Key::ENTER, // Quit, discard
+    ]);
+
+    expect($plain)->toContain('Discard 1 pending change(s)?', 'Save these changes?')
+        ->and(vaultTestDir().'/staging.env')->toBeFile();
+    expect(file_get_contents(vaultTestDir().'/staging.env'))->toContain('MAIL_HOST=smtp.example.com');
+});
+
+it('defaults a re-edit of a queued expression to expression mode', function (): void {
+    tuiSeed();
+
+    [$plain] = tuiRun([
+        Key::ENTER,
+        'M', 'A', 'I', Key::DOWN, Key::ENTER,
+        Key::DOWN, Key::ENTER,
+        Key::ENTER,
+        '$', '{', 'A', 'P', 'P', '_', 'N', 'A', 'M', 'E', '}', Key::ENTER,
+        Key::DOWN, Key::ENTER, // Expression
+        Key::ENTER, // Edit a variable
+        'M', 'A', 'I', Key::DOWN, Key::ENTER,
+        Key::DOWN, Key::ENTER,
+        Key::DOWN, Key::ENTER, // Set a plain value (after "Undo the pending change"), text prefilled with the queued one
+        Key::ENTER, // accept the text
+        Key::ENTER, // accept the default mode
+        Key::UP, Key::UP, Key::UP, Key::ENTER, // Review & save
+        Key::ENTER, // do not save
+        Key::UP, Key::ENTER, 'y', Key::ENTER,
+    ]);
+
+    // Both mode prompts end on "Expression" (the second was only accepted, not changed).
+    expect(substr_count($plain, '│ Expression (${VAR} is expanded when loaded)'))->toBe(2);
+});
+
+it('truncates by display width without mb_strimwidth', function (): void {
+    expect(TuiCommand::truncate('hello', 10))->toBe('hello')
+        ->and(TuiCommand::truncate('hello world', 6))->toBe("hello\u{2026}")
+        ->and(TuiCommand::truncate('日本語テキスト', 7))->toBe("日本語\u{2026}")
+        ->and(TuiCommand::truncate('日本語テキスト', 6))->toBe("日本\u{2026}")
+        ->and(TuiCommand::truncate("ab\u{1F512}cd", 4))->toBe("ab\u{2026}")
+        ->and(TuiCommand::truncate('abc', 0))->toBe('');
+});
+
+it('does not call mb_strimwidth, which symfony/polyfill-mbstring lacks', function (): void {
+    $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(dirname(__DIR__, 2).'/src'));
+
+    foreach ($files as $file) {
+        if ($file->isFile() && $file->getExtension() === 'php') {
+            expect(file_get_contents($file->getPathname()))->not->toContain('mb_strimwidth');
+        }
+    }
+});
+
+it('does not count a removed override as missing while an ancestor still defines it', function (): void {
+    tuiSeed();
+    file_put_contents(vaultTestDir().'/default.env', "APP_NAME=Vault\nDB=base\n");
+    file_put_contents(vaultTestDir().'/staging.env', "DB=over\n");
+
+    [$plain] = tuiRun([
+        Key::ENTER, // edit
+        'D', 'B', Key::DOWN, Key::ENTER,
+        Key::DOWN, Key::ENTER, // staging
+        Key::DOWN, Key::DOWN, Key::ENTER, // remove from this layer
+        Key::DOWN, Key::DOWN, Key::DOWN, Key::DOWN, Key::ENTER, // Filter: missing in...
+        Key::DOWN, Key::DOWN, Key::ENTER, // Missing in staging
+        Key::UP, Key::ENTER, 'y', Key::ENTER,
+    ]);
+
+    $afterFilter = substr($plain, (int) strrpos($plain, 'Show only variables that are'));
+
+    expect($plain)->toContain('x removed')
+        ->and($afterFilter)->not->toContain('DB');
+});
+
+it('discards and quits on a second Ctrl+C at the menu after a cancelled quit confirmation', function (): void {
+    tuiSeed();
+    $before = file_get_contents(vaultTestDir().'/staging.env');
+
+    [$plain] = tuiRun([
+        Key::ENTER,
+        'M', 'A', 'I', Key::DOWN, Key::ENTER,
+        Key::DOWN, Key::ENTER,
+        Key::ENTER,
+        'x', Key::ENTER,
+        Key::CTRL_C, // menu cancel -> confirmation
+        Key::CTRL_C, // confirmation cancelled -> back to the menu with a hint
+        Key::CTRL_C, // second consecutive cancel -> discard and quit
+    ]);
+
+    expect($plain)->toContain('Press Ctrl+C again at the menu to discard the changes and quit.', '1 pending change(s) were discarded.')
+        ->and(file_get_contents(vaultTestDir().'/staging.env'))->toBe($before);
+});
+
+it('resets the double Ctrl+C counter on any other action', function (): void {
+    tuiSeed();
+
+    [$plain] = tuiRun([
+        Key::ENTER,
+        'M', 'A', 'I', Key::DOWN, Key::ENTER,
+        Key::DOWN, Key::ENTER,
+        Key::ENTER,
+        'x', Key::ENTER,
+        Key::UP, Key::ENTER, // Quit -> confirmation
+        Key::CTRL_C, // back to the menu
+        Key::DOWN, Key::DOWN, Key::DOWN, Key::DOWN, Key::DOWN, Key::ENTER, // Undo a pending change
+        Key::CTRL_C, // cancelled picker: not a menu cancel
+        Key::UP, Key::ENTER, 'y', Key::ENTER, // Quit and confirm
+    ]);
+
+    expect($plain)->not->toContain('pending change(s) were discarded.');
+});
+
+it('stops with a warning and exit code 1 when the input is gone with queued changes', function (): void {
+    tuiSeed();
+    $before = file_get_contents(vaultTestDir().'/staging.env');
+    $calls = 0;
+    VaultTestTuiCommand::$closed = static function () use (&$calls): bool {
+        return ++$calls >= 2;
+    };
+    VaultTestTuiCommand::$realPrompts = true;
+    Prompt::fake([
+        Key::ENTER,
+        'M', 'A', 'I', Key::DOWN, Key::ENTER,
+        Key::DOWN, Key::ENTER,
+        Key::ENTER,
+        'x', Key::ENTER,
+        // the keys run out here
+    ]);
+
+    expect(Artisan::call('vault:tui'))->toBe(1)
+        ->and(Prompt::strippedContent())->toContain('Input closed; 1 pending change(s) were discarded, nothing was written.')
+        ->and(file_get_contents(vaultTestDir().'/staging.env'))->toBe($before);
 });
