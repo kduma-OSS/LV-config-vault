@@ -26,5 +26,5 @@
     "check-requirements": true,
     "timestamp": "2026-01-01T00:00:00+00:00",
     "chmod": "0755",
-    "shebang": "#!/usr/bin/env php"
+    "stub": "stub.php"
 }
