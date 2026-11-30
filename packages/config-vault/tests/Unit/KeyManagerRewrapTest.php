@@ -40,7 +40,7 @@ it('wraps the current private key for all recipients and touches nothing else', 
     $before = [file_get_contents($this->dir.'/staging.public.key'), file_get_contents($this->dir.'/staging.env')];
     $keys = ($this->keys)(['VAULT_DECRYPTION_KEY_STAGING' => $this->pair->secretKey()]);
 
-    $path = ($this->manager)()->rewrap('staging', ['age1abc', 'age1yubikey1xyz'], $keys);
+    $path = ($this->manager)()->rewrap('staging', ['age1abc', 'age1yubikey1xyz'], $keys)->path;
 
     expect($path)->toBe($this->dir.'/staging.decrypt.key.age')
         ->and(file_get_contents($path))->toContain('BEGIN AGE ENCRYPTED FILE')

@@ -54,6 +54,9 @@ jobs:
       - name: Install age (tests with the real binary)
         run: sudo apt-get update && sudo apt-get install -y age
 
+      - name: Require age (age-dependent tests must not be skipped silently)
+        run: command -v age && command -v age-keygen
+
       - name: Pest
         run: vendor/bin/pest --fail-on-warning --fail-on-risky --fail-on-deprecation
 
@@ -63,6 +66,30 @@ jobs:
       - name: Pint
         if: matrix.php == '8.5' && matrix.laravel == 12
         run: vendor/bin/pint --test
+
+  macos:
+    name: PHP 8.5 (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: sodium, mbstring
+          coverage: none
+          tools: composer:v2
+
+      - run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Install age (tests with the real binary)
+        run: brew install age
+
+      - name: Require age (age-dependent tests must not be skipped silently)
+        run: command -v age && command -v age-keygen
+
+      - name: Pest
+        run: vendor/bin/pest --fail-on-warning --fail-on-risky --fail-on-deprecation
 
   cli:
     name: CLI (PHAR)
@@ -89,6 +116,9 @@ jobs:
 
       - name: Install age (tests with the real binary)
         run: sudo apt-get update && sudo apt-get install -y age
+
+      - name: Require age (age-dependent tests must not be skipped silently)
+        run: command -v age && command -v age-keygen
 
       - name: Install
         working-directory: packages/config-vault-cli
@@ -134,7 +164,7 @@ jobs:
           vendor/bin/config-vault check
           vendor/bin/config-vault list --format=json --no-ansi > commands.json
           jq -r '.commands[] | select(.hidden == false) | .name' commands.json > actual-commands
-          printf '%s\n' check comment completion edit export help keys list remove set show tui yubikey > expected-commands
+          printf '%s\n' access check comment completion edit export help keys list remove set show tui yubikey > expected-commands
           diff -u expected-commands actual-commands
 
       - name: Install the published archive next to laravel/framework

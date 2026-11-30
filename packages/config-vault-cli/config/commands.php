@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Commands\AccessCommand;
 use App\Commands\CheckCommand;
 use App\Commands\CommentCommand;
 use App\Commands\EditCommand;
@@ -24,6 +25,7 @@ return [
     'paths' => [],
 
     'add' => [
+        AccessCommand::class,
         KeysCommand::class,
         SetCommand::class,
         CommentCommand::class,

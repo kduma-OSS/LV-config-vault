@@ -28,7 +28,7 @@ it('lists exactly the vault commands (phar)', function () {
     );
 
     expect($result->exitCode)->toBe(0)
-        ->and($names)->toBe(['check', 'comment', 'completion', 'edit', 'export', 'help', 'keys', 'list', 'remove', 'set', 'show', 'tui', 'yubikey']);
+        ->and($names)->toBe(['access', 'check', 'comment', 'completion', 'edit', 'export', 'help', 'keys', 'list', 'remove', 'set', 'show', 'tui', 'yubikey']);
 });
 
 it('rejects unknown commands and lists commands without arguments (phar)', function () {

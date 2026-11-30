@@ -149,6 +149,12 @@ final readonly class Vault
         return $this->path($env.'.public.key', $env);
     }
 
+    /** The committed manifest of the named age recipients of the environment (see {@see Recipients}). */
+    public function recipientsPath(string $env): string
+    {
+        return $this->path($env.'.recipients.json', $env);
+    }
+
     /**
      * Every existing layer file of the environment (no default.env), base layer first.
      *
@@ -368,7 +374,51 @@ final readonly class Vault
             }
         }
 
+        $problems = [...$problems, ...$this->recipientsProblems($env)];
+
         return [...$problems, ...$this->publicChainProblems(array_values($sets), $config->prefixes, $allowedReferences)];
+    }
+
+    /**
+     * Manifests of named recipients: valid file, envelope present, hash of the envelope as recorded.
+     *
+     * @return list<string>
+     */
+    private function recipientsProblems(?string $only): array
+    {
+        $paths = glob($this->directory.'/*.recipients.json') ?: [];
+        sort($paths);
+        $problems = [];
+
+        foreach ($paths as $path) {
+            $env = substr(basename($path), 0, -strlen('.recipients.json'));
+
+            if (! self::isValidName($env) || $env === 'default') {
+                $problems[] = sprintf('Vault: %s is not a valid recipients manifest name ({env}.recipients.json).', basename($path));
+
+                continue;
+            }
+
+            if ($only !== null && $env !== $only) {
+                continue;
+            }
+
+            try {
+                $recipients = Recipients::read($path);
+            } catch (VaultException $e) {
+                $problems[] = $e->getMessage();
+
+                continue;
+            }
+
+            $problem = AccessManager::consistencyProblem($env, $recipients, $this->directory.'/'.$env.'.decrypt.key.age');
+
+            if ($problem !== null) {
+                $problems[] = $problem;
+            }
+        }
+
+        return $problems;
     }
 
     /**

@@ -121,7 +121,18 @@ class YubikeyCommand extends VaultCommand
             }
 
             $this->newLine();
-            $this->line('The admin grants access with: vault:keys <env> --rewrap --wrap-age=<recipient> [--wrap-age=<recipient> ...]  (list every recipient that should keep access, not only the new ones).');
+            $this->line('The admin grants access per environment with:');
+
+            $granted = [];
+
+            foreach ($selected as $identity) {
+                if ($identity->recipient !== null && ! in_array($identity->recipient, $granted, true)) {
+                    $granted[] = $identity->recipient;
+                    $this->line(sprintf('  vault:access <env> add %s %s', OutputSafe::message($identity->label()), OutputSafe::message($identity->recipient)));
+                }
+            }
+
+            $this->line('(environments without vault/{env}.recipients.json: vault:keys <env> --rewrap --wrap-age=<every recipient>)');
         }
 
         return self::SUCCESS;
@@ -192,9 +203,52 @@ class YubikeyCommand extends VaultCommand
             if ($entries === []) {
                 $this->components->warn('No identity is stored yet: run `vault:yubikey setup` (CLI: `config-vault yubikey setup`) to read them.');
             }
+
+            $own = [];
+
+            foreach ($entries as $entry) {
+                if ($entry->recipient !== null) {
+                    $own[] = $entry->recipient;
+                }
+            }
+
+            foreach ($envelopes as $env) {
+                $this->line('  '.OutputSafe::message($env).': '.$this->manifestStatus($env, $own));
+            }
         }
 
         return self::SUCCESS;
+    }
+
+    /**
+     * Whether the environment's recipients manifest lists one of the recipients of the stored identities. Reads the
+     * manifest only: never the envelope, never the token.
+     *
+     * @param  list<string>  $own  recipients of the locally stored identities
+     */
+    private function manifestStatus(string $env, array $own): string
+    {
+        try {
+            $manifest = $this->access()->find($env);
+        } catch (VaultException) {
+            return 'invalid recipients manifest (run vault:check)';
+        }
+
+        if ($manifest === null) {
+            return 'no recipients manifest';
+        }
+
+        $listed = [];
+
+        foreach ($manifest->all() as $name => $recipient) {
+            if (in_array($recipient, $own, true)) {
+                $listed[] = '"'.OutputSafe::message($name).'"';
+            }
+        }
+
+        return $listed === []
+            ? 'managed, none of your identities is listed (only those with a known recipient are compared)'
+            : 'managed, you are listed as '.implode(', ', $listed);
     }
 
     /** @return array{string, bool} human kind and whether it needs a plugin binary */

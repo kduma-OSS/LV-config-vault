@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace KDuma\LaravelConfigVault\Commands;
 
-use KDuma\ConfigVault\KeyPair;
-use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Recipients;
 
 class KeysCommand extends VaultCommand
 {
+    use ReportsKeys;
+
     #[\Override]
     protected $signature = 'vault:keys {env : Environment name} {--rotate : Re-encrypt every layer of the env with a new key pair} {--force : Overwrite an existing key pair without rotating (existing ciphertexts become unreadable)} {--wrap-age=* : age recipient(s); the private key is stored only as {env}.decrypt.key.age (and printed once)} {--show : Print the private key (always printed with --wrap-age)} {--rewrap : Re-encrypt the current private key for the given --wrap-age recipients (add/remove a YubiKey) without rotating}';
 
@@ -29,8 +30,28 @@ class KeysCommand extends VaultCommand
             return self::FAILURE;
         }
 
+        // An environment with a recipients manifest takes its recipients from it; --wrap-age may only repeat that set.
+        $managed = $this->access()->find($env);
+
+        if ($managed !== null && $recipients !== [] && ! $managed->sameSet($recipients)) {
+            $this->components->error(sprintf('The --wrap-age recipients differ from vault/%s.recipients.json.', $env));
+            $this->components->error('Change who has access with `vault:access add|remove` (repair with `vault:access sync`), then rotate or re-wrap without --wrap-age.');
+
+            return self::FAILURE;
+        }
+
         if ($this->option('rewrap')) {
-            return $this->rewrap($env, $recipients);
+            return $this->rewrap($env, $recipients, $managed);
+        }
+
+        $wrapsManaged = $managed !== null && ($rotate || $this->option('force') || ! is_file($this->vault()->publicKeyPath($env)));
+
+        // A manifest that disagrees with its envelope is not replaced by a new key pair; only `sync` / --rewrap repairs it.
+        // (Without a key pair there is no envelope to disagree with.)
+        $problem = $managed !== null && is_file($this->vault()->publicKeyPath($env)) ? $this->manifestProblem($env) : null;
+
+        if ($managed !== null && $wrapsManaged && ! $this->confirmRecipients($env, $managed, false, true, false, $problem)) {
+            return self::FAILURE;
         }
 
         if ($rotate) {
@@ -43,6 +64,7 @@ class KeysCommand extends VaultCommand
             (bool) $this->option('force'),
             $recipients,
             fn (): bool => $this->confirm('Overwriting the key pair makes every existing encrypted value of this environment unreadable. Continue?'),
+            $managed,
         );
 
         if ($result === null) {
@@ -56,7 +78,11 @@ class KeysCommand extends VaultCommand
         }
 
         $this->components->info(sprintf('%s key pair for "%s" written to %s.', $rotate ? 'New' : 'Generated', $env, $this->vault()->directory()));
-        $this->printInstructions($env, $result->pair, $result->wrapped, (bool) $this->option('show'), $rotate, $result->reencryptedFiles);
+        $this->printKeyInstructions($env, $result->pair, $result->wrapped, (bool) $this->option('show'), $rotate, $result->reencryptedFiles);
+
+        if ($managed !== null) {
+            $this->line(sprintf('vault/%s.recipients.json was updated for the new envelope (%d recipient(s)); commit it together with vault/%s.decrypt.key.age.', $env, $managed->count(), $env));
+        }
 
         return self::SUCCESS;
     }
@@ -64,7 +90,7 @@ class KeysCommand extends VaultCommand
     /**
      * @param  list<string>  $recipients
      */
-    private function rewrap(string $env, array $recipients): int
+    private function rewrap(string $env, array $recipients, ?Recipients $managed): int
     {
         foreach (['rotate', 'force', 'show'] as $option) {
             if ($this->option($option)) {
@@ -72,6 +98,10 @@ class KeysCommand extends VaultCommand
 
                 return self::FAILURE;
             }
+        }
+
+        if ($managed !== null) {
+            return $this->rewrapManaged($env, $managed);
         }
 
         if ($recipients === []) {
@@ -89,37 +119,26 @@ class KeysCommand extends VaultCommand
             $this->line('  '.OutputSafe::message($recipient));
         }
 
-        $this->components->warn('Removing a recipient does not revoke it: the old .age file stays in git history. After a lost or compromised key, rotate (--rotate).');
-
-        if (is_file($this->vault()->directory().'/'.$env.'.decrypt.key')) {
-            $this->components->warn(sprintf('vault/%s.decrypt.key still exists in plain text (gitignored); delete it if the key should only be available through age.', $env));
-        }
+        $this->warnNoRevocation();
+        $this->warnPlainKeyRemains($env);
 
         return self::SUCCESS;
     }
 
-    private function printInstructions(string $env, KeyPair $pair, bool $wrapped, bool $show, bool $rotated, int $files): void
+    private function rewrapManaged(string $env, Recipients $managed): int
     {
-        $this->newLine();
+        $problem = $this->manifestProblem($env);
 
-        if ($wrapped || $show) {
-            $this->line('Private key (printed only now'.($wrapped ? ', the repository keeps it only encrypted in '.$env.'.decrypt.key.age' : ', also stored in vault/'.$env.'.decrypt.key').'):');
-            $this->line('  '.$pair->secretKey());
-            $this->newLine();
+        if (! $this->confirmRecipients($env, $managed, false, true, false, $problem, true)) {
+            return self::FAILURE;
         }
 
-        if ($wrapped) {
-            $this->components->warn(sprintf('The private key is stored only encrypted in %s.decrypt.key.age. Put the key above into Forge/Cloud as VAULT_DECRYPTION_KEY now, then discard it.', $env));
-            $this->line('Local use: run `vault:yubikey setup` once (CLI: `config-vault yubikey setup`); vault commands then read the key through your age identity automatically.');
-            $this->line(sprintf('Alternative: VAULT_DECRYPTION_KEY_COMMAND_%s="age -d -i <identity> vault/%s.decrypt.key.age"', KeyResolver::variableSuffix($env), $env));
-        } else {
-            $this->line(sprintf('Private key: vault/%s.decrypt.key (mode 0600, gitignored, never commit it). It is not printed; use --show or `cat vault/%s.decrypt.key`.', $env, $env));
-            $this->line('Servers: set VAULT_DECRYPTION_KEY to its content (Forge Environment / Cloud Secret).');
-        }
+        $this->noteKeyResolution($env);
+        $this->access()->apply($env, $managed, $managed->fileSha256(), $problem);
 
-        if ($rotated) {
-            $this->newLine();
-            $this->line(sprintf('Re-encrypted %d file(s). Old ciphertexts and the new key are incompatible with the old ones: first set the new VAULT_DECRYPTION_KEY on the servers, then deploy the commit with the vault files (pause auto-deploy in between).', $files));
-        }
+        $this->components->info(sprintf('Re-wrapped the private key of "%s" for the %d recipient(s) of vault/%s.recipients.json (manifest hash updated). The key pair, the secrets and the servers\' VAULT_DECRYPTION_KEY are unchanged.', $env, $managed->count(), $env));
+        $this->warnPlainKeyRemains($env);
+
+        return self::SUCCESS;
     }
 }

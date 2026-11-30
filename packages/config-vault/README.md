@@ -32,6 +32,7 @@ vault/
   production.web.env          # variant layer (variant "web")
   production.public.key       # public key, committed
   production.decrypt.key.age  # private key wrapped with age (optional, may be committed)
+  production.recipients.json  # names of the age recipients of that envelope + its sha256 (optional, committed)
   local.decrypt.key           # private key, git-ignored, chmod 600
   .gitignore                  # *.decrypt.key, *.bak, .vault-*
 
@@ -156,8 +157,10 @@ $manager = new KeyManager($vault, $keys);
 $result = $manager->generate('production');                                    // KeyResult: pair, rotated, wrapped, reencryptedFiles, removedStaleKey
 $manager->generate('production', rotate: true, ageRecipients: ['age1...']);   // needs the old key and the age binary
 $manager->generate('production', force: true, confirmOverwrite: fn () => true); // null when the closure returns false
-$path = $manager->rewrap('production', ['age1yubikey1...', 'age1backup...'], $keys); // vault/production.decrypt.key.age
+$written = $manager->rewrap('production', ['age1yubikey1...', 'age1backup...'], $keys); // WrappedKey: path (vault/production.decrypt.key.age) and content
 ```
+
+`generate()`, `rewrap()` and the editor's save take the same exclusive `VaultLock` (`vault/.vault-lock`, never deleted, git-ignored), so two writers never interleave.
 
 `rewrap()` re-encrypts the **current** private key (resolved through `$keys`, so `VAULT_DECRYPTION_KEY_COMMAND_*` / a YubiKey may ask for a PIN or touch) for a new,
 complete recipient set, without rotating: the public key, the layers and the secrets are not touched, servers keep their `VAULT_DECRYPTION_KEY`.
@@ -165,6 +168,37 @@ Needs an existing `{env}.public.key`, at least one valid recipient and the `age`
 Adding a second YubiKey (backup) = rewrap with all recipients; removing one = rewrap without it, but that does not revoke it (the old `.age` stays in git history): rotate after a loss or compromise.
 Several identity files can be concatenated for `age -d -i` (one per YubiKey). A resolver with the envelope enabled (see "Private key sources") reads the new `.age` file
 without any `VAULT_DECRYPTION_KEY_COMMAND_*`.
+
+**`Recipients` and `AccessManager`**: named recipients of an environment. `vault/{env}.recipients.json` (committed) lists who the envelope is wrapped for and the sha256 of the
+`.age` file (CRLF normalised to LF), so the list can be read back and a changed envelope is noticed:
+
+```json
+{
+    "version": 1,
+    "envelope_sha256": "9f2c...",
+    "recipients": {
+        "krystian": "age1yubikey1...",
+        "krystian-backup": "age1..."
+    }
+}
+```
+
+Names match `^[a-z][a-z0-9._-]*$` (a leading digit would make PHP array keys numeric), names and recipients are unique, recipients are valid age recipients (`age1...` or `ssh-... base64`); the file is written sorted by name.
+A manifest with an unknown version, bad JSON or shape, an unknown top-level key or a duplicate key (at the top level or inside `recipients`; `json_decode` would silently keep the last one) is a `VaultException` naming the file.
+
+```php
+$access = new AccessManager($vault, new KeyManager($vault, $keys), $keys);
+$access->find('production');                                   // ?Recipients (null without a manifest)
+$new = $access->current('production')->with('ci', 'age1...');  // Recipients::with()/without() validate; "plan", nothing is written
+// show $new->all() to the user and ask: the manifest is a plain repository file, whoever can push can edit it
+$access->apply('production', $new, $current->fileSha256());     // resolves the CURRENT key first (may ask for a PIN/touch, no lock held), then under the lock: aborts if the manifest changed since it was planned (null = none existed), stages both files, commits envelope then manifest (the old envelope is restored when the manifest cannot be committed)
+$access->sync('production');                                    // re-wrap for exactly the manifest's list (repair)
+$access->initMode('production');                                // InitMode::Rewrap | Generate (KeyManager::generate(managed: $recipients)); throws when a manifest exists
+$access->problem('production');                                 // ?string: manifest without envelope, hash mismatch, invalid manifest (no key needed)
+```
+
+`Vault::check()` reports the same problems. The hash covers only the envelope, so `problem()` also compares the number of recipient stanzas (`-> ...` lines of the age header, read without any key; stanzas whose type contains "grease" are not counted, an unreadable header claims nothing) with the number of recipients in the manifest: a manifest edited alone is reported with "review ..., then run vault:access sync". An interrupted write (envelope written, manifest not) or a bad merge shows as a hash mismatch; `sync` or repeating the command repairs it.
+`KeyManager::generate(..., managed: $recipients)` (rotation or `--force` of a managed environment) wraps for the manifest's recipients and writes the manifest last, after the layers and the public key. `KeyManager::rewrap()` and `generate()` without `managed:` throw when the manifest exists, so library code cannot desynchronise a managed environment.
 
 **`VaultWriter`**: name rules (`/^[A-Z_][A-Z0-9_]*$/`, no encrypted `VITE_*`/`MIX_*`, no plain `vault:` prefix), plain or encrypted write, overlap report.
 `prepare()` does the checks that do not need the value.
@@ -378,6 +412,7 @@ In the diff of a preview, bytes that are not valid UTF-8 are shown as U+FFFD (di
 - The private key never goes into the repository in plain form (`*.decrypt.key` is git-ignored; wrap it with age if it must be stored).
 - Do not pass secrets as command arguments (shell history, process list); `KeyResolver` runs the key command through a shell, the command should fetch the key, not contain it.
 - The sealed box gives confidentiality for anyone with the public key, not authenticity: whoever can push to the repository can replace a value. Review changes of `vault/` like code.
+- `{env}.recipients.json` is not authenticated: whoever can push can add their own recipient, and the next re-wrap by an admin would include it. Every re-wrap therefore shows the complete resulting list and asks for confirmation; review the diff of the manifest like a permission change.
 - Exports and `--show`-style output contain secrets; `Exporter::write()` uses mode 0600 and the caller should refuse web-reachable directories.
 - Files holding private keys or backups are written with their final mode before any content lands in them (`AtomicFile`).
 
