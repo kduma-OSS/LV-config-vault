@@ -27,8 +27,9 @@ interface KeyEnvelope
      * Starts reading the key without waiting for it (finish with the returned command's wait()/running() and output()).
      *
      * @param  array<string, string|false>  $environment  added to the environment of the child process (false unsets)
+     * @param  bool  $passStderr  false: the child's stderr is only collected (KeyCommand::stderrLines()), never copied to this process's STDERR
      *
      * @throws VaultException when it cannot even be started
      */
-    public function start(string $env, array $environment = []): KeyCommand;
+    public function start(string $env, array $environment = [], bool $passStderr = true): KeyCommand;
 }

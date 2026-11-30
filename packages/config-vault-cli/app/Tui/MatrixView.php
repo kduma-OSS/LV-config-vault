@@ -256,11 +256,12 @@ final class MatrixView implements MouseView
             return null;
         }
 
+        // a partly visible column scrolls into view on the first click, so the second one may land on its neighbour: open only the
+        // cell that was the cursor before this click
+        $wasCursor = $name !== null && $column !== null && $nav->name === $name && $nav->column === $column;
         $nav->select($model->matrix, $model->queue, $name ?? $nav->name ?? '', $column);
 
-        $onCell = $name !== null && $column !== null && $nav->name === $name && $nav->column === $column;
-
-        return $event->double && $onCell ? new Done(self::OPEN) : null;
+        return $event->double && $wasCursor ? new Done(self::OPEN) : null;
     }
 
     public function hints(): string

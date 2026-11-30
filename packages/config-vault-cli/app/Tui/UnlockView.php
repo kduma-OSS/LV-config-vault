@@ -19,8 +19,9 @@ use KDuma\LaravelConfigVault\Commands\OutputSafe;
  * to hand the terminal over instead (for a question the broker cannot see). run() returns one of the outcome constants; the job never
  * outlives it (cancelled in its finally, also on InputClosed).
  *
- * The child's stderr is copied to the terminal by KeyCommand as it arrives (it is also in the log): whenever the log changes, the
- * panel repaints the whole screen, so nothing written over the frame stays.
+ * SecretReveal starts the job without KeyCommand's raw copy of the child's stderr to the terminal (the log shows it cleaned). As a
+ * safeguard against anything else a helper writes to the terminal, whenever the log changes the panel repaints the whole screen.
+ * It stays: only the stderr pass-through is known to be off, not everything a plugin or age may do with the tty.
  *
  * @internal
  */
@@ -171,6 +172,7 @@ final class UnlockView implements View
             $this->field?->wipe();
             $this->dropReply();
             $this->unlock->cancel($this->job);
+            $this->unlock->discard($this->job);
             $this->cancelled = true;
 
             return new Done(self::BACK);
@@ -256,7 +258,11 @@ final class UnlockView implements View
         $state = $this->state();
 
         if ($state === KeyUnlock::DONE) {
-            $screen->finish(self::DONE);
+            // Esc typed just before the job ended may still sit in the decoder (a lone ESC waits to be a key) or in the queue: the
+            // pump ticks before it handles keys, so the key gets its pass first and cancel wins
+            if (! $screen->inputPending()) {
+                $screen->finish(self::DONE);
+            }
 
             return;
         }
@@ -271,7 +277,7 @@ final class UnlockView implements View
         $log = array_values(array_map(static fn (mixed $line): string => OutputSafe::clean((string) $line, '?', false), is_array($status['log'] ?? null) ? $status['log'] : []));
 
         if ($log !== $this->log) {
-            // KeyCommand copies the child's stderr to the terminal as it comes: repaint everything, not only what changed
+            // safeguard (see the class comment): repaint everything, not only what changed
             $this->log = $log;
             $screen->tty()->invalidate();
         }

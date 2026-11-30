@@ -104,6 +104,21 @@ it('suspends to cooked mode for a child that prompts on /dev/tty, then returns t
     'no pcntl' => [['PTY_NO_PCNTL' => '1']],
 ]);
 
+it('drops keys typed ahead before a suspended child reads the terminal', function (array $env): void {
+    ['pty' => $pty, 'out' => $out] = ttyScenario('suspend-ahead', $env);
+    $pty->waitFor('<<READY>>');
+    $pty->send('ahead'); // half a line, queued while the fixture is not reading (it sleeps one second)
+    $pty->waitFor('<<INSIDE>>');
+    $pty->send("answer\r");
+    $result = ttyResult($pty, $out);
+
+    // the child reads its own line, not "aheadanswer"
+    expect($result['code'])->toBe(0)->and(rtrim($result['line']))->toBe('answer');
+})->with([
+    'pcntl' => [[]],
+    'no pcntl' => [['PTY_NO_PCNTL' => '1']],
+]);
+
 it('re-applies the saved settings after a child that turned echo off was killed', function (): void {
     ['pty' => $pty, 'out' => $out] = ttyScenario('killed');
     $pty->waitFor('<<READY>>');

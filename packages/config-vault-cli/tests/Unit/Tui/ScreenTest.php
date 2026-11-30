@@ -136,6 +136,19 @@ it('drops pastes and bursts outside text fields but passes them to text fields',
     expect($result)->toBe('no');
 });
 
+it('never types the tail of a mouse report that a slow link split, in a text field or a secret field', function (string $head, string $tail): void {
+    // nulls are the read timeouts that flush the decoder between the two halves
+    [$text] = onScreen(['a', $head, null, null, $tail, 'b', "\r"], fn (Screen $s): string => $s->text('Name'));
+    [$secret] = onScreen(['a', $head, null, null, $tail, 'b', "\r"], fn (Screen $s): string => $s->secret('Key'));
+
+    expect($text)->toBe('ab')->and($secret)->toBe('ab');
+})->with([
+    'in the parameters' => ["\e[<0;1", '2;5M'],
+    'before the final byte' => ["\e[<0;12;5", 'M'],
+    'a release' => ["\e[<0;12;5", 'm'],
+    'legacy X10' => ["\e[M", ' !!'],
+]);
+
 // ---------- pick ----------
 
 it('picks with arrows, starts at the default, scrolls a long list and returns string keys', function (): void {

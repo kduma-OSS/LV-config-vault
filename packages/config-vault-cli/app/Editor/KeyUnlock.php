@@ -55,12 +55,15 @@ final class KeyUnlock
      * @param  ?\Closure(): void  $onUnlocked  called when a key was unlocked (resets the key TTL)
      * @param  ?\Closure(): ?PromptBroker  $brokerFactory  creates the broker of a job (null result: no browser prompts); default PromptBroker::create()
      * @param  int  $promptSeconds  how long one prompt may wait for an answer before it is failed
+     * @param  bool  $passStderr  false for a caller that shows the job's output itself (the terminal editor): the child's stderr is only
+     *                            collected and cleaned, never copied raw to the terminal; the web editor keeps the pass-through
      */
     public function __construct(
         private readonly KeyResolver $keys,
         private readonly ?\Closure $onUnlocked = null,
         ?\Closure $brokerFactory = null,
         private readonly int $promptSeconds = 120,
+        private readonly bool $passStderr = true,
     ) {
         $this->brokerFactory = $brokerFactory ?? static fn (): ?PromptBroker => PromptBroker::create();
     }
@@ -97,7 +100,7 @@ final class KeyUnlock
         $broker = ($this->brokerFactory)();
 
         try {
-            $command = $this->keys->startAsync($env, $broker?->environment() ?? []);
+            $command = $this->keys->startAsync($env, $broker?->environment() ?? [], $this->passStderr);
         } catch (\Throwable $e) {
             $broker?->close();
 
@@ -297,6 +300,17 @@ final class KeyUnlock
         }
 
         return true;
+    }
+
+    /**
+     * Takes back the key of a job that finished successfully (the person cancelled in the very moment it ended): "cancelled" must
+     * mean that nothing was unlocked. Any other state is left alone.
+     */
+    public function discard(string $job): void
+    {
+        if ($job === $this->id && $this->state === self::DONE && $this->env !== null) {
+            $this->keys->forget($this->env);
+        }
     }
 
     /** Stops a running command (the editor is going down). */

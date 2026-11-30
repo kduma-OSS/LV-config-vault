@@ -230,6 +230,31 @@ it('cancels the job with Esc: the plugin and the broker directory are gone, the 
         ->and($s->tty->suspends())->toBe(0);
 })->with(['esc' => ['esc'], 'ctrl+c' => ['ctrl+c']]);
 
+it('lets an Esc that is still in the decoder win against the job finishing: nothing is revealed and no key is kept', function (): void {
+    $rig = panelRig('AGE-PLUGIN-FAKE-1SLOW', sleep: 2.0);
+    $s = $rig->s;
+    $armed = static function () use ($s): void {
+        // a tick after the panel's own: it lets the plugin finish unnoticed (the panel polls before it), then the Esc is read
+        $off = null;
+        $off = $s->screen->onTick(static function () use ($s, &$off): void {
+            while (FakeAge::current()->pluginAlive()) {
+                usleep(10_000);
+            }
+
+            usleep(400_000); // age exits and writes the key
+            $off();
+            $s->tty->next("\e");
+        });
+    };
+    $s->keys(panelRevealKeys($s), S::waitFor('Enter PIN'), PANEL_PIN, B::ENTER, S::waitFor('Touch'), $armed, null, null, null, $s->snap($after), null, S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($after)->toContain('Reading the private key for environment "staging" was cancelled.')
+        ->and($after)->not->toContain(TuiVault::SECRET)
+        ->and($s->tty->transcript())->not->toContain('Enter/Esc: hide')
+        ->and($rig->keys->isResolved('staging'))->toBeFalse();
+});
+
 it('hands the terminal over with Ctrl+T: the job is cancelled and the reveal runs on the normal screen once', function (): void {
     $rig = panelRig('AGE-PLUGIN-FAKE-1PIN');
     $s = $rig->s;

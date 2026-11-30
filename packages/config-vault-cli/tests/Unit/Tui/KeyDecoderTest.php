@@ -261,3 +261,47 @@ it('swallows legacy X10 mouse reports whole, high bytes and split reads included
         ->and(decodeKeys("\e[M", 'a', 'bc', 'q'))->toBe(['char:q'])
         ->and(decodeKeys("\e[M#"))->toBe([]);
 });
+
+it('swallows the tail of a mouse report that was cut short by a flush, and decodes the next real key', function (string $head, string $tail): void {
+    $decoder = new KeyDecoder;
+
+    expect($decoder->feed($head))->toBe([])
+        ->and($decoder->flush())->toBe([])
+        ->and($decoder->feed($tail))->toBe([])
+        ->and(keyNames($decoder->feed('ab')))->toBe(['char:a', 'char:b'])
+        ->and(keyNames($decoder->feed("\e[A")))->toBe([Key::UP]);
+})->with([
+    'in the parameters' => ["\e[<0;1", '2;5M'],
+    'before the final byte' => ["\e[<0;12;5", 'M'],
+    'a release' => ["\e[<0;12;5", 'm'],
+    'in pieces' => ["\e[<0;1", '2;'.'5'.'M'],
+    'Linux console function key' => ["\e[[", 'A'],
+    'X10 without bytes' => ["\e[M", ' !!'],
+    'X10 one byte' => ["\e[M ", '!!'],
+    'X10 two bytes' => ["\e[M !", '!'],
+]);
+
+it('ends the swallowing at the final byte, at a new escape or after a bound, and keeps a bare ESC [ as it was', function (): void {
+    $decoder = new KeyDecoder;
+    $decoder->feed("\e[<0;1");
+    $decoder->flush();
+
+    // a new sequence starts at ESC: the old tail is given up
+    expect(keyNames($decoder->feed("\e[B")))->toBe([Key::DOWN])
+        ->and(keyNames($decoder->feed('x')))->toBe(['char:x']);
+
+    // digits and ";" are swallowed up to a bound, then typing is typing again
+    $decoder->feed("\e[<0;1");
+    $decoder->flush();
+
+    expect(keyNames($decoder->feed(str_repeat('1', 40).'z')))->toBe([...array_fill(0, 8, 'char:1'), 'char:z']);
+
+    // ESC [ alone (Alt+[) swallows nothing
+    $decoder->feed("\e[");
+
+    expect($decoder->flush())->toBe([])
+        ->and(keyNames($decoder->feed('abc')))->toBe(['char:a', 'char:b', 'char:c']);
+
+    // a complete report leaves no state behind
+    expect(keyNames($decoder->feed("\e[<0;1;1Mab")))->toBe([Key::MOUSE, 'char:a', 'char:b']);
+});

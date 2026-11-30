@@ -12,7 +12,8 @@ namespace App\Tui;
  *
  * Mouse reports: SGR (ESC [ < b ; x ; y M for a press, m for a release) become Key::MOUSE keys, whatever mode the terminal is in (the
  * Screen ignores them while the mouse is off); a malformed one, motion reports and legacy X10 reports (ESC [ M plus three raw bytes)
- * are swallowed whole.
+ * are swallowed whole. A report (or any CSI) cut short by a flush() is dropped too and its tail, arriving later, is swallowed
+ * (discarding, skipping), so a report split by a slow link never types "2;5M".
  *
  * @internal
  */
@@ -29,6 +30,9 @@ final class KeyDecoder
     /** Longest CSI accepted before the bytes are thrown away as garbage. */
     private const int MAX_SEQUENCE = 32;
 
+    /** Most parameter bytes swallowed after an over-long CSI, however slowly they arrive; a cut-short one has at most MAX_SEQUENCE left. */
+    private const int MAX_DISCARD = 1024;
+
     /** One valid UTF-8 character (no overlongs, surrogates or code points above U+10FFFF), without delimiters. */
     private const string UTF8 = '(?:[\x00-\x7F]|[\xC2-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]|[\xE1-\xEC\xEE\xEF][\x80-\xBF]{2}|\xED[\x80-\x9F][\x80-\xBF]|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2})';
 
@@ -43,8 +47,14 @@ final class KeyDecoder
     /** The pasted text so far while inside ESC[200~ ... ESC[201~, null outside a paste. */
     private ?string $paste = null;
 
-    /** An over-long CSI was cut off: its remaining parameter bytes and its final byte are dropped as they arrive. */
+    /** A CSI was cut off (over-long, or incomplete at flush()): its remaining parameter bytes and its final byte are dropped as they arrive. */
     private bool $discarding = false;
+
+    /** Parameter bytes $discarding may still drop before it ends by itself, so typed text is not swallowed for ever. */
+    private int $discardLeft = 0;
+
+    /** Raw bytes still to drop: the rest of an X10 mouse report that flush() cut short. */
+    private int $skip = 0;
 
     /** flush() calls since the last feed() while a paste is open. */
     private int $idleFlushes = 0;
@@ -56,6 +66,12 @@ final class KeyDecoder
         $this->idleFlushes = 0;
 
         return $this->decode(false);
+    }
+
+    /** Whether bytes are held back waiting for the rest of a sequence (a lone ESC included): a key may still come out of them. */
+    public function pending(): bool
+    {
+        return $this->buffer !== '';
     }
 
     /** Whether a bracketed paste is open: the caller keeps calling flush() while it waits, so silence can end it. */
@@ -160,8 +176,14 @@ final class KeyDecoder
         $b = $this->buffer;
         $c = ord($b[0]);
 
+        if ($this->skip > 0) {
+            $this->skip--;
+
+            return [1, null];
+        }
+
         if ($this->discarding) {
-            $this->discarding = $c >= 0x20 && $c < 0x40;
+            $this->discarding = $c >= 0x20 && $c < 0x40 && --$this->discardLeft > 0;
 
             if ($c >= 0x20 && $c <= 0x7E) {
                 return [1, null];
@@ -272,6 +294,10 @@ final class KeyDecoder
         // legacy X10 mouse report: ESC [ M and three raw bytes (any value, 0x80 and up included) that must not become typed characters
         if ($n > 2 && $b[2] === 'M') {
             if ($n < 6) {
+                if ($final) {
+                    $this->skip = 6 - $n;
+                }
+
                 return $final ? [$n, null] : [0, null];
             }
 
@@ -281,6 +307,11 @@ final class KeyDecoder
         // Linux console function keys: ESC [ [ A..E; the second "[" is not a final byte, the letter after it belongs to the sequence
         if ($n > 2 && $b[2] === '[') {
             if ($n === 3) {
+                if ($final) {
+                    $this->discarding = true;
+                    $this->discardLeft = self::MAX_SEQUENCE;
+                }
+
                 return $final ? [3, null] : [0, null];
             }
 
@@ -297,6 +328,7 @@ final class KeyDecoder
             if ($i >= self::MAX_SEQUENCE) {
                 // too long to be a key or a mouse report: swallowed through its final byte, however it arrives
                 $this->discarding = true;
+                $this->discardLeft = self::MAX_DISCARD;
 
                 return [$i, null];
             }
@@ -305,6 +337,13 @@ final class KeyDecoder
                 // broken sequence: swallow what came so far, the offending byte is decoded on its own
                 return [$i, null];
             }
+        }
+
+        // cut short by flush(): the tail is still on its way. A bare "ESC [" stays as it was (Alt+[ is a key someone types by hand,
+        // and swallowing the next typed character for it would be worse than the rare split right after the bracket)
+        if ($final && $n > 2) {
+            $this->discarding = true;
+            $this->discardLeft = self::MAX_SEQUENCE;
         }
 
         return $final ? [$n, null] : [0, null];

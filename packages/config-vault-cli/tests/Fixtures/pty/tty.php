@@ -95,6 +95,20 @@ switch ($scenario) {
         $tty->stop();
         break;
 
+    case 'suspend-ahead':
+        $tty->start();
+        $marker('READY');
+        // not reading: what the test types now stays queued, half a line in the raw mode, until suspend() is called
+        usleep(1_000_000);
+        $note('line', $tty->suspend(static function () use ($marker): string {
+            $marker('INSIDE');
+            $tty = fopen('/dev/tty', 'r');
+
+            return (string) fgets($tty); // the cooked mode: a line, from whatever the child sees on the terminal
+        }));
+        $tty->stop();
+        break;
+
     case 'suspend-quiet':
         $tty->start();
         $marker('READY');

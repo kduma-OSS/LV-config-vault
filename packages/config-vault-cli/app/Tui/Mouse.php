@@ -7,7 +7,9 @@ namespace App\Tui;
 /**
  * One mouse report (SGR mode), carried by a Key named Key::MOUSE. $x and $y are 0-based frame cells: column and row of the screen,
  * which is also the drawing area of every view (views draw from row 0 at full width; a modal hit-tests against the box it drew).
- * $double is set by Screen: a left press on the same cell as the previous one within Screen::DOUBLE_CLICK seconds.
+ * $double is set by Screen: a left press on the same cell as the previous one within Screen::DOUBLE_CLICK seconds, read in a later
+ * read() than that one. $read is stamped by Screen too: the number of the read the report came from, so a view can tell two clicks that
+ * arrived together (a paste) from two that were made one after the other.
  *
  * @internal
  */
@@ -46,6 +48,7 @@ final readonly class Mouse
         public int $button = self::LEFT,
         public int $modifiers = 0,
         public bool $double = false,
+        public int $read = 0,
     ) {}
 
     /** A press of the left button (the only button the UI reacts to). */
@@ -87,7 +90,13 @@ final readonly class Mouse
 
     public function doubled(): self
     {
-        return new self($this->kind, $this->x, $this->y, $this->button, $this->modifiers, true);
+        return new self($this->kind, $this->x, $this->y, $this->button, $this->modifiers, true, $this->read);
+    }
+
+    /** The same event, stamped with the number of the read it came from. */
+    public function readIn(int $read): self
+    {
+        return new self($this->kind, $this->x, $this->y, $this->button, $this->modifiers, $this->double, $read);
     }
 
     /** Whether the event lies in the rectangle [$top, $left, $width, $height] (as Box::draw() returns it). */

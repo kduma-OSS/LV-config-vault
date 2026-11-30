@@ -66,3 +66,46 @@ it('asks the PIN of the age envelope in the editor\'s masked field, shows the se
         }
     }
 });
+
+it('keeps the raw stderr of age off the terminal while the panel is open, and shows it cleaned in the panel', function (): void {
+    $out = (string) tempnam(sys_get_temp_dir(), 'pty-');
+    $fixtures = dirname(__DIR__, 2).'/Fixtures/pty';
+    $pty = Pty::start(['sh', $fixtures.'/around.sh', $out, PHP_BINARY, $fixtures.'/unlock.php'], 100, 24);
+
+    try {
+        $pty->waitFor('API_TOKEN', 20);
+        $pty->send('jjjj');
+        $pty->waitFor('API_TOKEN');
+        $pty->send('ll');
+        $pty->waitFor('staging:');
+        $pty->send("\r");
+        $pty->waitFor('Reveal');
+
+        foreach (["\e[B", "\e[B", "\e[B"] as $key) {
+            $pty->send($key);
+            usleep(150_000);
+        }
+
+        $pty->send("\r");
+        $pty->waitFor('Unlocking');
+        $pty->waitFor('PIN', 20);
+        $pty->send('000000'); // a wrong PIN: age fails and writes its error report to stderr
+        $pty->waitFor('•');
+        $pty->send("\r");
+        $pty->waitFor('Retry', 20);
+        $pty->send("\r"); // Back
+        usleep(300_000);
+        $pty->send('q');
+        $code = $pty->wait(20);
+        $output = $pty->output();
+
+        // a frame puts a cursor movement at every blank, so a sentence with its blanks is only there when age's stderr was copied raw
+        expect($code)->toBe(0)
+            ->and($output)->toContain('unexpected')
+            ->and($output)->not->toContain('age: report unexpected');
+    } finally {
+        foreach (glob($out.'*') ?: [] as $file) {
+            unlink($file);
+        }
+    }
+});

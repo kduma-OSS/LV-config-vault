@@ -13,8 +13,8 @@ use App\Commands\TuiCancelled;
  *
  * Mouse: the wheel moves the selection; a click on an option selects it, and a second click on the option a click selected chooses it
  * (like Enter), however much later it comes, so a double click chooses too, but one click never does: not even on the option that is
- * selected by default or by the keyboard (a stray click must not answer "Discard?" or undo a change). Any key in between, or the wheel,
- * forgets the clicked option. Clicks elsewhere, on the box border or outside the box, do nothing.
+ * selected by default or by the keyboard (a stray click must not answer "Discard?" or undo a change). Two clicks that arrive in one
+ * read are a paste, not a person: the second never chooses. Any key in between, or the wheel, forgets the clicked option. Clicks elsewhere, on the box border or outside the box, do nothing.
  *
  * @internal
  */
@@ -37,6 +37,9 @@ final class ListPicker implements MouseView
 
     /** Index into $labels of the option the last click selected; a click on it again chooses it. */
     private ?int $clicked = null;
+
+    /** Mouse::$read of the click that selected $clicked: a click from the same read (a paste) never chooses. */
+    private int $clickedRead = 0;
 
     /** @var array{0: int, 1: int, 2: int} [row of the first option shown, left column, width] at the last draw */
     private array $list = [0, 0, 0];
@@ -129,11 +132,12 @@ final class ListPicker implements MouseView
         }
 
         if ($this->clicked === $matches[$at] && $this->selected === $at) {
-            return new Done($this->keys[$matches[$at]]);
+            return $event->read === $this->clickedRead ? null : new Done($this->keys[$matches[$at]]);
         }
 
         $this->selected = $at;
         $this->clicked = $matches[$at];
+        $this->clickedRead = $event->read;
 
         return null;
     }

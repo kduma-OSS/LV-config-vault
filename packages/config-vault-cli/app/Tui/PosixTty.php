@@ -137,7 +137,9 @@ final class PosixTty implements Tty
             return $fn();
         }
 
-        $this->leave();
+        // keys typed ahead must not reach the child that reads /dev/tty: dropped while the TUI mode still makes them readable (in the
+        // cooked mode a half-typed line stays out of reach until Enter, and would then be handed to the child)
+        $this->leave(true);
         $this->suspended = true;
         $this->onInterrupt = $onInterrupt;
 
@@ -302,10 +304,14 @@ final class PosixTty implements Tty
         $this->previous = null;
     }
 
-    /** The one leave sequence; the stty string is always the one saved by start(). */
-    private function leave(): void
+    /** The one leave sequence; the stty string is always the one saved by start(). $drain: input still queued is thrown away before it. */
+    private function leave(bool $drain = false): void
     {
         $this->write(self::LEAVE);
+
+        if ($drain) {
+            $this->drain();
+        }
 
         if ($this->saved !== null) {
             self::stty([$this->saved]);

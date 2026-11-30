@@ -19,7 +19,8 @@ use App\Commands\TuiCancelled;
  * Mouse (setMouse(), Tty::mouse()): reports are decoded always and dropped while the mouse is off, so they are never typed. While it
  * is on, left presses and the wheel go to the top view if it is a MouseView (see there), in the frame cells it drew with; releases,
  * other buttons, reports over the status line or the footer, and reports read before a pending repaint after a resize are dropped.
- * Two left presses on the same cell within DOUBLE_CLICK seconds (by the injectable clock) make the second one a double click.
+ * Two left presses on the same cell within DOUBLE_CLICK seconds (by the injectable clock), the second from a later read, make the
+ * second one a double click.
  *
  * @internal
  */
@@ -76,12 +77,15 @@ final class Screen
 
     private int $presses = 0;
 
+    /** Number of the last read() that returned bytes; stamps the mouse events decoded from it (Mouse::$read). */
+    private int $reads = 0;
+
     private bool $mouse = false;
 
     /** Rows that belong to the views at the last draw (the status line may cover some of the bottom ones). */
     private int $viewRows = 0;
 
-    /** @var ?array{0: int, 1: int, 2: float} [x, y, time] of the last left press that was not a double click */
+    /** @var ?array{0: int, 1: int, 2: float, 3: int} [x, y, time, read] of the last left press that was not a double click */
     private ?array $lastPress = null;
 
     /** @var \Closure(): float seconds, for double clicks */
@@ -196,6 +200,16 @@ final class Screen
     public function presses(): int
     {
         return $this->presses;
+    }
+
+    /**
+     * Whether a key is on its way: decoded and not handled yet, or bytes held back by the decoder (a lone ESC waits ~40 ms to be the
+     * Esc key). A tick callback that is about to end the run by its own news (a job that finished) asks, so that a key typed just
+     * before wins.
+     */
+    public function inputPending(): bool
+    {
+        return $this->keys !== [] || $this->decoder->pending();
     }
 
     /** Asks for a repaint on the next pass (state changed outside a key press, e.g. in a tick callback). */
@@ -324,6 +338,7 @@ final class Screen
             }
 
             $this->flushDue = true;
+            $this->reads++;
             $this->keys = $this->guard($this->decoder->feed($bytes));
         }
     }
@@ -338,7 +353,9 @@ final class Screen
      * Mouse reports are not keys here: while the mouse is off they are dropped first; otherwise the test above looks only at the
      * other keys of the read, so a click or a stream of wheel reports never makes a read look like a paste, and keys with a click in
      * the same read pass as they would alone. When the other keys are dropped as a paste, the mouse reports of that read go with
-     * them (a read that looks pasted is not trusted to click either).
+     * them (a read that looks pasted is not trusted to click either). Above a base view (a modal is open: a picker, a confirm) a read with
+     * more than one left press is dropped the same way: a paste that broke out of bracketed paste, or any paste on a terminal without it,
+     * must not answer a question by "clicking" it twice.
      *
      * @param  list<Key>  $keys
      * @return list<Key>
@@ -346,6 +363,12 @@ final class Screen
     private function guard(array $keys): array
     {
         if (! $this->mouse) {
+            $keys = array_values(array_filter($keys, static fn (Key $key): bool => $key->name !== Key::MOUSE));
+        }
+
+        $presses = array_filter($keys, static fn (Key $key): bool => $key->mouse?->click() === true);
+
+        if (count($presses) > 1 && count($this->stack) > 1) {
             $keys = array_values(array_filter($keys, static fn (Key $key): bool => $key->name !== Key::MOUSE));
         }
 
@@ -399,15 +422,18 @@ final class Screen
             return null;
         }
 
+        $event = $event->readIn($this->reads);
+
         if ($event->click()) {
             $now = ($this->clock)();
             $last = $this->lastPress;
 
-            if ($last !== null && $last[0] === $event->x && $last[1] === $event->y && $now - $last[2] <= self::DOUBLE_CLICK) {
+            // two presses of one read are a paste, not a double click: opening needs presses from two reads
+            if ($last !== null && $last[3] !== $this->reads && $last[0] === $event->x && $last[1] === $event->y && $now - $last[2] <= self::DOUBLE_CLICK) {
                 $event = $event->doubled();
                 $this->lastPress = null;
             } else {
-                $this->lastPress = [$event->x, $event->y, $now];
+                $this->lastPress = [$event->x, $event->y, $now, $this->reads];
             }
         }
 

@@ -67,13 +67,13 @@ final readonly class AgeEnvelope implements KeyEnvelope
 
     /**
      * Starts `age -d` without waiting for it (finish with wait()/running() and output()). stderr (PIN, touch requests) goes to the terminal
-     * and is kept for diagnostics; failures read like decrypt()'s.
+     * (unless $passStderr is false: the caller shows it) and is kept for diagnostics; failures read like decrypt()'s.
      *
      * @param  array<string, string|false>  $extraEnv  added to the environment of age (and the plugins it spawns)
      *
      * @throws VaultException when age is missing or there is no envelope or identities file
      */
-    public function start(string $env, array $extraEnv = []): KeyCommand
+    public function start(string $env, array $extraEnv = [], bool $passStderr = true): KeyCommand
     {
         $age = Age::find() ?? throw VaultException::envelopeFailed($env, null, 'the "age" binary is not installed (https://github.com/FiloSottile/age)');
         $identities = $this->identities->path();
@@ -89,6 +89,7 @@ final readonly class AgeEnvelope implements KeyEnvelope
             dirname($this->vaultDirectory),
             $this->timeout,
             $extraEnv + Age::processEnvironment(), // the broker's PATH etc. win; no VAULT_DECRYPTION_KEY* reaches age, locale workaround kept
+            $passStderr,
             failure: fn (?int $exitCode, ?string $reason): VaultException => VaultException::envelopeFailed($env, $exitCode, $exitCode !== null && $exitCode !== 0 ? $this->pluginHint() : $reason),
         );
     }

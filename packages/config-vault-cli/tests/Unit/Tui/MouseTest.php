@@ -44,6 +44,12 @@ function clickCell(?string $row, ?string $column, int $times = 1): Closure
     };
 }
 
+/** A double click as a person makes it: two presses in two reads (see clickCell() for both in one read, which is a paste). */
+function doubleClick(?string $row, ?string $column): array
+{
+    return [clickCell($row, $column), clickCell($row, $column)];
+}
+
 /** A script step that records the browser's cursor. */
 function mouseCursor(B $b, array &$log): Closure
 {
@@ -121,16 +127,21 @@ it('opens the cell on a double click, not on a slow second click or a double cli
     $b = B::open(TuiVault::sample(), mouse: true);
     $b->tty->type(
         clickCell('APP_DEBUG', 'staging'), $b->clock->after(0.5), clickCell('APP_DEBUG', 'staging'),   // too slow
-        $b->clock->after(0.1), clickCell('LONG', null, 2),                                              // a name
+        $b->clock->after(0.1), clickCell('LONG', null), clickCell('LONG', null),   // a name
         clickCell('EMPTY', 'default'), $b->clock->after(0.3), clickCell('EMPTY', 'default'),
     );
 
     expect($b->run())->toBe(MatrixView::OPEN)->and($b->cursor())->toBe('EMPTY/default');
 
-    // both presses in one read: a double click as well
-    $b->tty->type(clickCell('MAIL_PORT', 'staging', 2));
+    // both presses in one read are a paste: they select, they do not open
+    $b->tty->type(clickCell('MAIL_PORT', 'staging', 2), 'q');
 
-    expect($b->run())->toBe(MatrixView::OPEN)->and($b->cursor())->toBe('MAIL_PORT/staging');
+    expect($b->run())->toBe(MatrixView::QUIT)->and($b->cursor())->toBe('MAIL_PORT/staging');
+
+    // the paste selected the cell; a click from a later read on it is the second press of a double click
+    $b->tty->type(clickCell('MAIL_PORT', 'staging', 2), clickCell('MAIL_PORT', 'staging'));
+
+    expect($b->run())->toBe(MatrixView::OPEN);
 });
 
 it('moves the cursor three rows per wheel report, and a column with Shift or a tilt', function (): void {
@@ -155,7 +166,7 @@ it('ignores releases, other buttons and every report while the mouse is off', fu
     $b = B::open(TuiVault::sample());
     $log = [];
     $b->tty->type(
-        clickCell('MAIL_HOST', 'staging', 2), Sgr::wheel('down'), "\e[M !!", mouseCursor($b, $log),
+        clickCell('MAIL_HOST', 'staging'), clickCell('MAIL_HOST', 'staging'), Sgr::wheel('down'), "\e[M !!", mouseCursor($b, $log),
         static fn () => $b->screen->setMouse(true),
         Sgr::release(30, 11), Sgr::press(30, 11, 2), Sgr::press(30, 11, 1), mouseCursor($b, $log),
         'q',
@@ -325,7 +336,66 @@ it('does nothing on a click outside a confirmation, selects on the first click, 
 it('opens the cell panel on a double click in the editor', function (): void {
     $s = new S(TuiVault::seed(), mouse: true);
     $snap = null;
-    $s->keys(clickCell('MAIL_HOST', 'staging', 2), $s->snap($snap), B::ESC, S::QUIT);
+    $s->keys(doubleClick('MAIL_HOST', 'staging'), $s->snap($snap), B::ESC, S::QUIT);
 
     expect($s->run())->toBe(0)->and($snap)->toContain('MAIL_HOST in staging')->toContain('Change the plain value');
+});
+
+// ---------- two presses in one read (a paste) ----------
+
+/** A script step: the next read holds a click on $text $times over, as one paste of reports would. */
+function clicksTogether(string $text, int $times = 2, string $before = ''): Closure
+{
+    return static function (FakeTty $tty) use ($text, $times, $before): void {
+        $tty->next($before.str_repeat(Sgr::on($tty, $text), $times));
+    };
+}
+
+it('never chooses a picker entry with two presses of one read, with or without a paste in front', function (string $before): void {
+    // 1) the guard of a modal over a base view, 2) the picker alone: its own read check
+    $s = new S(TuiVault::seed(), mouse: true);
+    $snap = null;
+    $count = null;
+    $s->keys(
+        [...$s->open('MAIL_HOST', 'staging'), ...S::choose('plain value'), S::CTRL_U, 'x', B::ENTER],
+        S::DISCARD,
+        clicksTogether('Yes', 2, $before), $s->snap($snap),
+        $s->step(static function (S $s) use (&$count): void {
+            $count = $s->queue()->count();
+        }),
+        B::ESC, S::QUIT,
+    );
+
+    $s->run();
+
+    expect($snap)->toContain('Discard')->and($count)->toBe(1);
+
+    [$result, $tty] = mouseScreen([clicksTogether('Yes', 2, $before), "\e", null], static fn (Screen $s): bool => $s->confirm('Discard?'));
+
+    expect($result)->toBe('cancelled')->and($tty->transcript())->toContain('› Yes');
+})->with(['two presses' => [''], 'after a paste' => ["\e[200~y\e[201~"]]);
+
+it('chooses a picker entry with presses of two reads', function (): void {
+    [$result] = mouseScreen([Sgr::at('Yes'), Sgr::at('Yes')], static fn (Screen $s): bool => $s->confirm('Discard?'));
+
+    expect($result)->toBeTrue();
+
+    // the first press of a read selects, the next read's press chooses: a press that was ignored for being a second one does not count
+    [$result] = mouseScreen([clicksTogether('Yes'), Sgr::at('Yes')], static fn (Screen $s): bool => $s->confirm('Discard?'));
+
+    expect($result)->toBeTrue();
+});
+
+it('opens the cell that was the cursor before the double click, not the neighbour a scroll moved under the pointer', function (): void {
+    $b = B::open(mouseVault(5, 12), 60, 16, mouse: true);
+    $log = [];
+    // the column cut off by the right edge ("e11" at 60 columns): its first click scrolls it into view, the same cell then shows another (the second click is at the same x, y)
+    $x = null;
+    $clickPartly = static function (FakeTty $tty) use (&$x): void {
+        $x ??= Sgr::find($tty->screen(), '│ e11')[0] + 2;
+        $tty->next(Sgr::click($x, 3));
+    };
+    $b->tty->type($clickPartly, mouseCursor($b, $log), $clickPartly, mouseCursor($b, $log), 'q');
+
+    expect($b->run())->toBe(MatrixView::QUIT)->and($log)->toBe(['V02/e11', 'V02/e12']);
 });

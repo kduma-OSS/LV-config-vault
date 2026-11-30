@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Composer\Autoload\ClassLoader;
 use KDuma\ConfigVault\KeyCommand;
 use KDuma\ConfigVault\KeyEnvelope;
 use KDuma\ConfigVault\KeyPair;
@@ -240,6 +241,9 @@ final class FakeKeyEnvelope implements KeyEnvelope
 {
     public int $starts = 0;
 
+    /** The $passStderr the last start() was asked for (the script itself always runs with false, so tests stay quiet). */
+    public ?bool $passStderr = null;
+
     public function __construct(private readonly string $directory, private readonly string $key, private readonly bool $usable = true, private readonly string $script = 'printf %s "$0"') {}
 
     public function usable(string $env): bool
@@ -260,9 +264,10 @@ final class FakeKeyEnvelope implements KeyEnvelope
         return $command->output();
     }
 
-    public function start(string $env, array $environment = []): KeyCommand
+    public function start(string $env, array $environment = [], bool $passStderr = true): KeyCommand
     {
         $this->starts++;
+        $this->passStderr = $passStderr;
 
         return KeyCommand::start(
             $env,
@@ -721,4 +726,45 @@ it('adds noted lines to the stderr lines in order, once, even when the client pr
     $command->wait();
 
     expect($command->stderrLines())->toBe(['before', 'age-plugin-x: hello [redacted]', 'after']);
+});
+
+/** Runs startAsync() of a key command that writes to stderr in a child PHP process; returns [what the child wrote to its STDERR, the command's stderrLines()]. */
+function startAsyncInChild(string $root, string $dir, string $secretKey, bool $passStderr): array
+{
+    $autoload = dirname((new ReflectionClass(ClassLoader::class))->getFileName(), 2).'/autoload.php';
+    $script = $root.'/child.php';
+    file_put_contents($script, '<?php
+require '.var_export($autoload, true).';
+$resolver = new KDuma\ConfigVault\KeyResolver('.var_export($dir, true).', fn (string $k): ?string => $k === "VAULT_DECRYPTION_KEY_COMMAND_LOCAL" ? '.var_export("printf '\\033[?1049l\\033[?1000ltouch now, key %s\\n' ".escapeshellarg($secretKey).' >&2; printf %s '.escapeshellarg($secretKey), true).' : null);
+$command = $resolver->startAsync("local", [], '.($passStderr ? 'true' : 'false').');
+$command->wait();
+echo json_encode($command->stderrLines());
+');
+    exec(escapeshellarg(PHP_BINARY).' '.escapeshellarg($script).' 2>'.escapeshellarg($root.'/child.err'), $out);
+
+    return [(string) file_get_contents($root.'/child.err'), json_decode(implode('', $out), true)];
+}
+
+it('does not copy the stderr of an async key command to STDERR when asked not to, and still collects it redacted', function (): void {
+    [$raw, $lines] = startAsyncInChild($this->root, $this->dir, $this->pair->secretKey(), false);
+
+    expect($raw)->toBe('')->and($lines)->toBe(['touch now, key [redacted]']);
+
+    // the default is unchanged: the raw bytes reach STDERR
+    [$raw, $lines] = startAsyncInChild($this->root, $this->dir, $this->pair->secretKey(), true);
+
+    expect($raw)->toContain("\e[?1049l")->toContain('touch now')->and($lines)->toBe(['touch now, key [redacted]']);
+});
+
+it('hands the stderr switch of startAsync() to the envelope', function (): void {
+    file_put_contents($this->dir.'/local.public.key', $this->pair->publicKey()."\n");
+    file_put_contents($this->dir.'/local.decrypt.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\n");
+    $resolver = new KeyResolver($this->dir, ($this->reader)([]));
+    $resolver->useEnvelope($envelope = new FakeKeyEnvelope($this->dir, $this->pair->secretKey()));
+
+    $resolver->startAsync('local')->wait();
+    expect($envelope->passStderr)->toBeTrue();
+
+    $resolver->startAsync('local', [], false)->wait();
+    expect($envelope->passStderr)->toBeFalse();
 });

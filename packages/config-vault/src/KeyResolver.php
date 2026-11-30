@@ -295,9 +295,9 @@ final class KeyResolver
     }
 
     /** @param  array<string, string>  $environment */
-    private function launch(string $env, string $command, string $source, array $environment = []): KeyCommand
+    private function launch(string $env, string $command, string $source, array $environment = [], bool $passStderr = true): KeyCommand
     {
-        return KeyCommand::start($env, $command, $source, dirname($this->vaultDirectory), $this->commandTimeout, $environment);
+        return KeyCommand::start($env, $command, $source, dirname($this->vaultDirectory), $this->commandTimeout, $environment, $passStderr);
     }
 
     /** True when startAsync($env) would start a command: the key is not memoized and comes from a prompting source. */
@@ -311,10 +311,11 @@ final class KeyResolver
      * Null when nothing would prompt: the key is memoized already or comes from somewhere else.
      *
      * @param  array<string, string>  $environment  added to the environment of the command
+     * @param  bool  $passStderr  false for a caller that shows the command's output itself: it is collected only, not copied to STDERR
      *
      * @throws VaultException when the envelope cannot even be started (e.g. a missing binary)
      */
-    public function startAsync(string $env, array $environment = []): ?KeyCommand
+    public function startAsync(string $env, array $environment = [], bool $passStderr = true): ?KeyCommand
     {
         if (array_key_exists($env, $this->resolved)) {
             return null;
@@ -327,8 +328,8 @@ final class KeyResolver
         }
 
         return $source[0] === 'envelope' && $this->envelope !== null
-            ? $this->envelope->start($env, $environment)
-            : $this->launch($env, $source[1], $source[0], $environment);
+            ? $this->envelope->start($env, $environment, $passStderr)
+            : $this->launch($env, $source[1], $source[0], $environment, $passStderr);
     }
 
     /**

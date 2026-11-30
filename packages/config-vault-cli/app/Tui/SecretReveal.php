@@ -80,7 +80,7 @@ final class SecretReveal
         ?\Closure $brokers = null,
     ) {
         $this->brokers = $brokers ?? static fn (): ?PromptBroker => PromptBroker::create();
-        $this->unlock = new KeyUnlock($keys, $ttl->touch(...), $this->takeBroker(...));
+        $this->unlock = new KeyUnlock($keys, $ttl->touch(...), $this->takeBroker(...), passStderr: false);
         $this->detach = $screen->onTick($this->tick(...));
     }
 
