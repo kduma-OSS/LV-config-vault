@@ -58,7 +58,7 @@ config-vault check production --decrypt       # also decrypts every entry (prefl
 
 config-vault edit --open                      # local web editor on 127.0.0.1 (stops after 15 idle minutes; --idle=MIN, --port=N);
                                               # --open uses a temporary local file, so the token never appears in process arguments
-config-vault edit --reveal --key-ttl=5        # also allow revealing single secrets in the browser (needs the private key)
+config-vault edit --reveal --key-ttl=5        # also allow revealing single secrets in the browser (needs the private key; a YubiKey PIN is asked in the browser)
 config-vault yubikey setup                    # once per machine: save your YubiKey identity for reading age-wrapped keys and print your recipient (works outside a project)
 config-vault yubikey status                   # identities file, stored identities, age/age-plugin-yubikey availability, environments with an age-wrapped key
 config-vault tui                              # terminal UI on the same model as the editor (needs a TTY; --reveal allows revealing single secrets)

@@ -93,7 +93,7 @@ MAIL_PASSWORD=vault:v1:3fa9c1d2:5e884898:Z2VuZXJhdGVkLWNpcGhlcnRleHQ...
 
 1. `VAULT_DECRYPTION_KEY_{ENV}`,
 2. `VAULT_DECRYPTION_KEY_COMMAND_{ENV}`: a shell command printing the base64 key (age, YubiKey, 1Password, gpg, ...), run from the project directory,
-   only when something has to be decrypted, once per resolver, 120 s timeout. stderr goes to the terminal (PIN, touch),
+   only when something has to be decrypted, once per resolver, 120 s timeout. stderr goes to the terminal (PIN, touch); the web editor also captures it, sanitizes it and shows it in the browser, and asks the PIN there ([details](#key-commands-pin-and-yubikey-in-the-browser)),
 3. `VAULT_DECRYPTION_KEY`: used only when it matches `{env}.public.key`, otherwise ignored (`ignoredGenericKey()` tells, for error messages),
 4. `vault/{env}.decrypt.key`,
 5. `vault/{env}.decrypt.key.age`, decrypted with the identities of the user (`age -d -i identities.txt`, may ask for a PIN or touch of a YubiKey, same 120 s
@@ -373,11 +373,37 @@ the commands pass `--reveal` / `--key-ttl=MIN` through). Without `reveal` the ro
   reveal needs it in the `X-Vault-Reveal` header (`hash_equals`; missing or wrong is 403 with an empty body). The UI keeps it in memory only. Subsequent matrix responses omit the reveal key.
 - Key TTL: the resolved private keys are memoized by `KeyResolver`; when `keyTtlSeconds` pass after the last reveal (checked on the server's 1 s tick) and when the editor exits (any reason),
   `KeyResolver::forget()` drops them, and the next reveal looks the key up again (so a key command runs again). PHP strings cannot be wiped reliably, the references are only dropped.
-- Key commands (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`) run inside the reveal request. The editor is a single process, so it **blocks while the command runs** (a PIN prompt, a touch request);
-  the command's stderr goes to the terminal, so prompts are visible. The command timeout is 120 s by default (`new KeyResolver($dir, null, commandTimeout: 30)`); a timeout is a 422
+- Key commands (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`) and the age envelope (`vault/{env}.decrypt.key.age`, read with `identities.txt`, e.g. after `vault:yubikey setup`) do not block the editor: a reveal that needs one
+  answers `202` and the command runs as a background job (see [Key commands, PIN and YubiKey in the browser](#key-commands-pin-and-yubikey-in-the-browser)); the UI shows "Waiting for the private key…" meanwhile.
+  `KeyResolver::mayPrompt($env)` and `isResolved($env)` let front ends print a similar note.
+  The stderr of age or the command goes to the terminal, so prompts are visible there, and the web editor shows it too. The timeout is 120 s by default (`new KeyResolver($dir, null, commandTimeout: 30)`); a timeout fails the job
   ("timed out after Ns") and the server keeps serving.
-  The UI shows "Waiting for the private key… check the terminal where the editor runs (PIN / YubiKey touch)." when a reveal takes longer than 400 ms. `KeyResolver::mayPrompt($env)` and `isResolved($env)` let front ends print a similar note.
 - Secret inputs of the UI are one-line textareas masked with CSS (`-webkit-text-security`, so Safari AutoFill does not treat them as password fields); a `type=password` input is used only as a fallback, and they carry the opt-out attributes of common password managers.
+
+#### Key commands, PIN and YubiKey in the browser
+
+- Sources: both prompting sources run in the background, `VAULT_DECRYPTION_KEY_COMMAND_{ENV}` and the age envelope `{env}.decrypt.key.age` (`age -d -i identities.txt`; the editor of `vault:edit` / `config-vault edit` enables it like the other vault commands),
+  in the order of the resolver. `vault:yubikey` setup users get the PIN prompt in the browser. Failure messages stay source-specific (`VAULT_DECRYPTION_KEY_COMMAND_X ... failed` or `reading X.decrypt.key.age ... failed`), plus the same detail lines.
+- Routes: `POST /api/reveal` answers `202 {"pending":true,"job","env"}` when the key must come from a key command or the age envelope. The page polls `POST /api/key/status {job}` (state `running|done|failed|cancelled`,
+  elapsed and timeout, `log` with the command's stderr lines, optional `prompt`, `status: "waiting-device"`, on failure `error: {message, detail[], triesLeft?, locked?}`); `POST /api/key/cancel {job}` stops it.
+  When the job is `done` the reveal is repeated and answered as above (200). One job at a time: another env gets `409 {"error":"key_busy"}`. The key routes need `X-Vault-Reveal`, CSRF and JSON like reveal.
+- Prompts: the job gets a private directory (0700) with a unix socket (0600, random token), and `age-plugin-*` shims first on the PATH of the key command or of age (one per `age-plugin-*` found on PATH).
+  A shim runs the dependency-free `resources/helper/prompt-helper.php` (`php -n`), which proxies the age plugin protocol between `age`/`rage` and the real plugin. Why a proxy: neither Go `age` nor
+  `age-plugin-yubikey` uses pinentry: the plugin asks age through the protocol and age asks through /dev/tty only. The plugin's `request-secret` (PIN), `request-public` and `confirm` ("Please insert YubiKey with serial N") questions are shown in the
+  browser and answered with `POST /api/key/answer {job, prompt, value | confirm | dismiss | fail}` (204; 409 `stale_prompt`). `msg` and `error` texts go to the log; everything else passes through unchanged.
+  "Use terminal" (`dismiss`) hands the question back to age, which then asks in the terminal.
+- Messages: the dialog shows the error message and every detail line, e.g. `Invalid PIN (2 tries remaining before it is blocked)`, `PIN locked`, `pcscd is not running.`. It warns when one PIN attempt
+  is left and offers no retry when the PIN is locked. Touch is not announced by the plugin: "waiting for the YubiKey, touch it" is a heuristic (the plugin is silent ~1.5 s after a PIN was given).
+- Time limits: the 120 s command timeout does not count the time a prompt waits for an answer; a single prompt waits at most 120 s and is then failed.
+- Security: the answer is never echoed, logged or stored. stdout (the key) never appears in any message. The stderr lines shown are sanitized (control characters, ANSI) and redacted: the command's
+  stdout, base64 32-byte-key-like tokens, `AGE-SECRET-KEY-1…` and every typed answer, as whole tokens; bounded to ~20 lines / 4 KB. This is the editor path only; terminal commands and exception
+  messages are unchanged (`VaultException::detail()` carries the lines). The directory is removed when the job ends, is cancelled, or the editor stops.
+- Fallback: on Windows, or when `PHP_BINARY` is unusable, there are no shims: the job is still async and the log is shown, but age asks in the terminal. Commands other than age/rage with a plugin
+  (gpg, op, pass) keep their prompts in the terminal (the same for the envelope when age is not Go `age`/`rage`); the browser shows the live log and the hint "the key command may be waiting for input in the terminal". `vault:tui` and every other command are
+  unchanged: they resolve keys synchronously and the terminal asks.
+- Core API: `KeyResolver::startAsync(string $env, array $environment = []): ?KeyCommand` (the key command, else the envelope; null when nothing would prompt or the key is memoized) and
+  `complete(string $env, KeyCommand $c): KeyPair` are the async path (`resolve()` is unchanged); `AgeEnvelope::start()` builds the envelope's `KeyCommand`.
+  Classes: `KDuma\ConfigVault\KeyCommand`, `KDuma\ConfigVault\Editor\KeyUnlock`, `KDuma\ConfigVault\Editor\PromptBroker`.
 
 ### CSV export
 
