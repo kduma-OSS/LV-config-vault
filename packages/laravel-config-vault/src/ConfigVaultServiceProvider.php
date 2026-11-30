@@ -8,13 +8,11 @@ use Illuminate\Support\ServiceProvider;
 use KDuma\LaravelConfigVault\Commands\AccessCommand;
 use KDuma\LaravelConfigVault\Commands\CheckCommand;
 use KDuma\LaravelConfigVault\Commands\CommentCommand;
-use KDuma\LaravelConfigVault\Commands\EditCommand;
 use KDuma\LaravelConfigVault\Commands\ExportCommand;
 use KDuma\LaravelConfigVault\Commands\KeysCommand;
 use KDuma\LaravelConfigVault\Commands\ListCommand;
 use KDuma\LaravelConfigVault\Commands\RemoveCommand;
 use KDuma\LaravelConfigVault\Commands\SetCommand;
-use KDuma\LaravelConfigVault\Commands\TuiCommand;
 use KDuma\LaravelConfigVault\Commands\YubikeyCommand;
 
 class ConfigVaultServiceProvider extends ServiceProvider
@@ -37,8 +35,6 @@ class ConfigVaultServiceProvider extends ServiceProvider
                 ListCommand::class,
                 ExportCommand::class,
                 CheckCommand::class,
-                EditCommand::class,
-                TuiCommand::class,
                 YubikeyCommand::class,
             ]);
         }

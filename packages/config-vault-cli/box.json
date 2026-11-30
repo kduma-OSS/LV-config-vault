@@ -5,7 +5,7 @@
     "output": "builds/config-vault.phar",
     "finder": [
         {
-            "in": ["app", "bootstrap", "config", "vendor"],
+            "in": ["app", "bootstrap", "config", "resources", "vendor"],
             "notPath": [
                 "jolicode/jolinotif/bin",
                 "laravel-zero/framework/bin",
