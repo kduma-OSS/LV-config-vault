@@ -5,3 +5,4 @@ parameters:
     paths:
         - packages/config-vault/src
         - packages/laravel-config-vault/src
+        - packages/config-vault/resources/helper

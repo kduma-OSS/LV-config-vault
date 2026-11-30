@@ -37,11 +37,33 @@ final class KeyUnlock
     /** @var array{elapsed: int, timeout: int, log: list<string>}|null frozen when the job ends */
     private ?array $final = null;
 
-    /** @param  ?\Closure(): void  $onUnlocked  called when a key was unlocked (resets the key TTL) */
+    private ?PromptBroker $broker = null;
+
+    /** @var ?float when the outstanding prompt appeared (the key command clock is paused meanwhile) */
+    private ?float $promptSince = null;
+
+    /** @var array<string, string> error texts reported by the plugin (bare text => labelled), kept after the broker is closed */
+    private array $pluginErrors = [];
+
+    /** @var int how many broker events were taken over already */
+    private int $eventsSeen = 0;
+
+    /** @var \Closure(): ?PromptBroker */
+    private readonly \Closure $brokerFactory;
+
+    /**
+     * @param  ?\Closure(): void  $onUnlocked  called when a key was unlocked (resets the key TTL)
+     * @param  ?\Closure(): ?PromptBroker  $brokerFactory  creates the broker of a job (null result: no browser prompts); default PromptBroker::create()
+     * @param  int  $promptSeconds  how long one prompt may wait for an answer before it is failed
+     */
     public function __construct(
         private readonly KeyResolver $keys,
         private readonly ?\Closure $onUnlocked = null,
-    ) {}
+        ?\Closure $brokerFactory = null,
+        private readonly int $promptSeconds = 120,
+    ) {
+        $this->brokerFactory = $brokerFactory ?? static fn (): ?PromptBroker => PromptBroker::create();
+    }
 
     /**
      * Starts (or attaches to) the job of $env. Null when no background work is needed (key already known or nothing would prompt).
@@ -66,11 +88,30 @@ final class KeyUnlock
             return ['job' => (string) $this->id, 'env' => $env];
         }
 
-        $command = $this->keys->startAsync($env);
-
-        if ($command === null) {
+        if ($this->keys->isResolved($env) || ! $this->keys->mayPrompt($env)) {
             return null;
         }
+
+        $broker = ($this->brokerFactory)();
+
+        try {
+            $command = $this->keys->startAsync($env, $broker?->environment() ?? []);
+        } catch (\Throwable $e) {
+            $broker?->close();
+
+            throw $e;
+        }
+
+        if ($command === null) {
+            $broker?->close();
+
+            return null;
+        }
+
+        $this->broker = $broker;
+        $this->promptSince = null;
+        $this->pluginErrors = [];
+        $this->eventsSeen = 0;
 
         $this->id = bin2hex(random_bytes(8));
         $this->env = $env;
@@ -90,11 +131,21 @@ final class KeyUnlock
     /** Non-blocking: finishes the job when its command is done. */
     public function pump(): void
     {
-        if ($this->state !== self::RUNNING || $this->command === null || $this->env === null || $this->command->running()) {
+        if ($this->state !== self::RUNNING || $this->command === null || $this->env === null) {
             return;
         }
 
         $command = $this->command;
+        $this->broker?->pump();
+        $this->collectEvents($command);
+        $this->watchPrompt($command);
+
+        if ($command->running()) {
+            return;
+        }
+
+        $this->broker?->pump(); // what the helpers sent just before the command ended
+        $this->collectEvents($command);
 
         try {
             $this->keys->complete($this->env, $command);
@@ -104,9 +155,119 @@ final class KeyUnlock
                 ($this->onUnlocked)();
             }
         } catch (VaultException $e) {
-            $this->error = ['message' => $e->getMessage(), 'detail' => $e->detail()];
+            $this->error = ['message' => $e->getMessage(), 'detail' => $this->withPluginErrors($e->detail())];
             $this->finish(self::FAILED);
         }
+    }
+
+    /** Stops the key command clock while a person is asked (the answer may take long) and fails a prompt nobody answers in time. */
+    private function watchPrompt(KeyCommand $command): void
+    {
+        $prompt = $this->broker?->prompt();
+
+        if ($prompt === null) {
+            if ($this->promptSince !== null) {
+                $this->promptSince = null;
+                $command->resumeClock();
+            }
+
+            return;
+        }
+
+        if ($this->promptSince === null) {
+            $this->promptSince = microtime(true);
+            $command->pauseClock();
+        } elseif (microtime(true) - $this->promptSince > $this->promptSeconds) {
+            $this->broker?->answer($prompt['id'], ['fail' => true]);
+            $this->promptSince = null; // a plugin that asks again gets its own full time window
+            $command->resumeClock();
+        }
+    }
+
+    /** Takes over what the plugin said: messages go to the log (age discards them), errors are kept for the failure detail. */
+    private function collectEvents(KeyCommand $command): void
+    {
+        $events = $this->broker?->events() ?? [];
+
+        foreach (array_slice($events, $this->eventsSeen) as $event) {
+            $text = $command->clean($event['text']);
+
+            if ($text === '') {
+                continue;
+            }
+
+            if ($event['type'] === 'message') {
+                $command->note($this->label($event['source'], $command).$text);
+            } elseif ($event['type'] === 'error') {
+                $this->pluginErrors[$text] = $this->label($event['source'], $command).$text;
+            }
+        }
+
+        $this->eventsSeen = count($events);
+    }
+
+    private function label(string $source, KeyCommand $command): string
+    {
+        $source = $command->clean($source);
+
+        return $source === '' ? '' : 'age-plugin-'.$source.': ';
+    }
+
+    /**
+     * Plugin errors first, unless the stderr lines say it already (the helper copies them there).
+     *
+     * @param  list<string>  $detail
+     * @return list<string>
+     */
+    private function withPluginErrors(array $detail): array
+    {
+        $extra = [];
+
+        foreach ($this->pluginErrors as $text => $labelled) {
+            foreach ($detail as $line) {
+                if (str_contains($line, (string) $text)) {
+                    continue 2;
+                }
+            }
+
+            $extra[] = $labelled;
+        }
+
+        return [...$extra, ...$detail];
+    }
+
+    /**
+     * Gives the outstanding prompt its answer: ['value' => string] | ['confirm' => bool] | ['dismiss' => true] | ['fail' => true].
+     *
+     * @param  array<string, mixed>  $reply
+     * @return bool|null null for an unknown job, false when $prompt is not the outstanding prompt (stale), true when delivered
+     */
+    public function answer(string $job, int $prompt, #[\SensitiveParameter] array $reply): ?bool
+    {
+        if ($job !== $this->id || $this->env === null) {
+            return null;
+        }
+
+        $this->pump();
+
+        if ($this->state !== self::RUNNING || $this->broker === null || ($this->broker->prompt()['id'] ?? null) !== $prompt) {
+            return false;
+        }
+
+        if (isset($reply['value']) && is_string($reply['value'])) {
+            $this->command?->redact($reply['value']);
+        }
+
+        if (! $this->broker->answer($prompt, $reply)) {
+            return false;
+        }
+
+        if ($this->promptSince !== null) {
+            $this->promptSince = null;
+            $this->command?->resumeClock();
+        }
+
+        return true;
     }
 
     /** @return array<string, mixed>|null null for an unknown job */
@@ -151,6 +312,9 @@ final class KeyUnlock
             $this->final = ['elapsed' => $this->command->elapsed(), 'timeout' => $this->command->timeout(), 'log' => $this->command->stderrLines()];
         }
 
+        $this->broker?->close();
+        $this->broker = null;
+        $this->promptSince = null;
         $this->state = $state;
         $this->command = null;
     }
@@ -168,6 +332,16 @@ final class KeyUnlock
             'timeout' => $now['timeout'],
             'log' => $now['log'],
         ];
+
+        if ($this->state === self::RUNNING && $this->command !== null && $this->broker !== null) {
+            $prompt = $this->broker->prompt();
+
+            if ($prompt !== null) {
+                $status['prompt'] = $this->describePrompt($prompt, $this->command);
+            } elseif ($this->broker->waiting()) {
+                $status['status'] = 'waiting-device';
+            }
+        }
 
         if ($this->state === self::FAILED && $this->error !== null) {
             $error = $this->error;
@@ -200,5 +374,22 @@ final class KeyUnlock
         }
 
         return $status;
+    }
+
+    /**
+     * @param  array{id: int, kind: string, source: string, text: string, yes?: string, no?: string}  $prompt
+     * @return array<string, mixed>
+     */
+    private function describePrompt(array $prompt, KeyCommand $command): array
+    {
+        $data = ['id' => $prompt['id'], 'kind' => $prompt['kind'], 'source' => $command->clean($prompt['source']), 'text' => $command->clean($prompt['text'])];
+
+        foreach (['yes', 'no'] as $label) {
+            if (isset($prompt[$label])) {
+                $data[$label] = $command->clean($prompt[$label]);
+            }
+        }
+
+        return $data;
     }
 }

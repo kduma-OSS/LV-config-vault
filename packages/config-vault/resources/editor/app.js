@@ -384,7 +384,8 @@
 
   // ---------- key unlock dialog ----------
   // The server runs the key command in the background; this dialog polls it and shows its progress and errors.
-  const unlockState = { running: false, job: null, timer: null };
+  // answeredId: the last prompt this page answered (never rendered again while polling); shownId: the prompt whose form is on screen.
+  const unlockState = { running: false, job: null, timer: null, answeredId: null, shownId: null, sawPrompt: false, dismissed: false, env: null, warning: '', warningEnv: null };
 
   function stopUnlockPolling() {
     clearTimeout(unlockState.timer);
@@ -392,7 +393,17 @@
     unlockState.running = false;
   }
 
+  /** The last-attempt / tries-left warning for a PIN (kept visible while the next PIN is typed). */
+  function pinWarning(triesLeft, locked) {
+    if (locked) return 'The PIN is locked. Unblock the device (PUK) before trying again.';
+    if (typeof triesLeft !== 'number') return '';
+    if (triesLeft <= 1) return 'Warning: ' + triesLeft + ' PIN attempt left. Another wrong PIN will block the device.';
+    return triesLeft + ' PIN attempts left.';
+  }
+
   function closeKeyDialog() {
+    unlockState.warning = '';
+    unlockState.warningEnv = null;
     stopUnlockPolling();
     const dlg = $('key-dialog');
     if (dlg && dlg.open) dlg.close();
@@ -416,6 +427,11 @@
     $('key-hint').hidden = true;
     $('key-log').textContent = '';
     $('key-log').hidden = true;
+    $('key-input').replaceChildren();
+    unlockState.answeredId = null;
+    unlockState.shownId = null;
+    unlockState.sawPrompt = false;
+    unlockState.dismissed = false;
     $('key-error').hidden = true;
     $('key-retry').hidden = true;
     $('key-cancel').hidden = true;
@@ -430,27 +446,118 @@
     $('key-status').textContent = '';
     $('key-hint').hidden = true;
     $('key-cancel').hidden = true;
+    $('key-input').replaceChildren();
+    unlockState.shownId = null;
     const box = $('key-error');
     box.hidden = false;
     $('key-error-messages').replaceChildren(...messages.map((m) => el('p', { text: m })));
     $('key-error-detail').replaceChildren(...(detail || []).map((line) => el('li', { text: line })));
     const warning = $('key-warning');
     warning.textContent = '';
-    if (o.locked) warning.textContent = 'The PIN is locked. Unblock the device (PUK) before trying again.';
-    else if (typeof o.triesLeft === 'number' && o.triesLeft <= 1) warning.textContent = 'Warning: ' + o.triesLeft + ' PIN attempt left. Another wrong PIN will block the device.';
-    else if (typeof o.triesLeft === 'number') warning.textContent = o.triesLeft + ' PIN attempts left.';
+    warning.textContent = pinWarning(o.triesLeft, o.locked);
+    unlockState.warning = warning.textContent; // stays on screen when the next PIN is asked (retry)
+    unlockState.warningEnv = unlockState.env;
     warning.hidden = warning.textContent === '';
     $('key-retry').hidden = !o.retry || !!o.locked;
     $('key-close').hidden = false;
     $('key-retry').onclick = () => { if (o.retry) o.retry(); };
   }
 
-  function renderKeyStatus(s) {
+  /** Sends the answer to the outstanding prompt. The typed value is cleared from the page before the request leaves. */
+  async function answerKeyPrompt(job, prompt, answer, controls) {
+    unlockState.answeredId = prompt.id;
+    for (const c of controls) c.disabled = true;
+    let res;
+    try {
+      res = await api('/api/key/answer', Object.assign({ job, prompt: prompt.id }, answer), { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true });
+    } catch (error) {
+      if (unlockState.job === job && unlockState.running) {
+        unlockState.answeredId = null; // shown again by the next poll
+        unlockState.shownId = null;
+        toast('The answer could not be sent.', true);
+      }
+      return;
+    }
+    if (unlockState.job !== job || !unlockState.running) return;
+    if (res.status === 403) { closeKeyDialog(); toast('Reveal key rejected. Restart the editor.', true); return; }
+    if (res.status !== 204 && res.status !== 409) {
+      unlockState.answeredId = null;
+      unlockState.shownId = null;
+      toast('The answer was rejected.', true);
+      return;
+    }
+    $('key-input').replaceChildren();
+    unlockState.shownId = null;
+  }
+
+  /** Shows the question of the key command (once per prompt id: polling must not wipe what is being typed). */
+  function renderKeyPrompt(job, prompt) {
+    const box = $('key-input');
+    if (!prompt || prompt.id === unlockState.answeredId) {
+      if (unlockState.shownId !== null) { box.replaceChildren(); unlockState.shownId = null; }
+      return;
+    }
+    if (unlockState.shownId === prompt.id) return;
+    unlockState.shownId = prompt.id;
+    const text = el('p', { class: 'key-prompt-text', text: prompt.text || '' });
+    const warning = unlockState.warning ? el('p', { class: 'key-warning', text: unlockState.warning }) : null;
+    if (prompt.kind === 'confirm') {
+      const yes = el('button', { type: 'button', class: 'primary', text: prompt.yes || 'Yes' });
+      const no = prompt.no ? el('button', { type: 'button', text: prompt.no }) : null;
+      const controls = [yes, no].filter(Boolean);
+      yes.addEventListener('click', () => answerKeyPrompt(job, prompt, { confirm: true }, controls));
+      if (no) no.addEventListener('click', () => answerKeyPrompt(job, prompt, { confirm: false }, controls));
+      box.replaceChildren(...[warning, text, el('div', { class: 'key-prompt-actions' }, [yes, no])].filter(Boolean));
+      yes.focus();
+      return;
+    }
+    const secret = prompt.kind === 'secret';
+    const input = el('input', {
+      type: secret ? 'password' : 'text',
+      class: 'key-prompt-input',
+      autocomplete: 'off',
+      autocapitalize: 'off',
+      spellcheck: 'false',
+      'aria-label': secret ? 'Secret requested by the key command' : 'Answer to the key command',
+      'data-lpignore': 'true',
+      'data-1p-ignore': 'true',
+    });
+    const submit = el('button', { type: 'submit', class: 'primary', text: 'Submit' });
+    const terminal = el('button', { type: 'button', text: 'Use terminal' });
+    const controls = [input, submit, terminal];
+    const form = el('form', { class: 'key-prompt-form' }, [input, el('div', { class: 'key-prompt-actions' }, [submit, terminal])]);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (input.disabled || (secret && input.value === '')) return;
+      const value = input.value;
+      input.value = '';
+      answerKeyPrompt(job, prompt, { value }, controls);
+    });
+    terminal.addEventListener('click', () => {
+      input.value = '';
+      unlockState.dismissed = true;
+      $('key-hint').hidden = false;
+      answerKeyPrompt(job, prompt, { dismiss: true }, controls);
+    });
+    box.replaceChildren(...[warning, text, form].filter(Boolean));
+    input.focus();
+  }
+
+  function renderKeyStatus(s, job) {
     const log = Array.isArray(s.log) ? s.log : [];
+    const prompt = s.prompt && typeof s.prompt === 'object' ? s.prompt : null;
+    if (prompt) unlockState.sawPrompt = true;
     $('key-log').textContent = log.join('\n');
     $('key-log').hidden = log.length === 0;
-    $('key-status').textContent = 'Waiting for the key command\u2026 (' + (s.elapsed | 0) + 's of ' + (s.timeout | 0) + 's)';
-    $('key-hint').hidden = !((s.elapsed | 0) >= 3 && log.length === 0);
+    for (const line of log) { // a plugin that reports the tries left and asks again within the same job
+      const m = /(\d+) tr(?:y|ies) remaining/.exec(String(line));
+      if (m) unlockState.warning = pinWarning(parseInt(m[1], 10), false);
+    }
+    renderKeyPrompt(job, prompt);
+    if (prompt && prompt.id !== unlockState.answeredId) $('key-status').textContent = 'The key command needs your input.';
+    else if (s.status === 'waiting-device') $('key-status').textContent = 'Waiting for the YubiKey \u2014 touch it if it is blinking.';
+    else $('key-status').textContent = 'Waiting for the key command\u2026 (' + (s.elapsed | 0) + 's of ' + (s.timeout | 0) + 's)';
+    $('key-hint').hidden = !(unlockState.dismissed || (!unlockState.sawPrompt && (s.elapsed | 0) >= 3 && log.length === 0));
   }
 
   /** Polls the job until it ends. onDone runs once the key is unlocked; retry re-requests the reveal after a failure. */
@@ -458,6 +565,8 @@
     stopUnlockPolling();
     unlockState.running = true;
     unlockState.job = job;
+    unlockState.env = env;
+    if (unlockState.warningEnv !== env) unlockState.warning = ''; // only a retry for the same environment keeps the warning
     showKeyDialog('Unlocking key for ' + env, 'Waiting for the key command\u2026');
     $('key-cancel').hidden = false;
     $('key-cancel').disabled = false;
@@ -476,7 +585,7 @@
       if (status === 403) { closeKeyDialog(); toast('Reveal key rejected. Restart the editor.', true); abandonJob(job); return; }
       if (status !== 200 || !json) { showKeyError(['The key command is no longer known to the editor.'], [], { retry }); abandonJob(job); return; }
       if (json.state === 'running') {
-        renderKeyStatus(json);
+        renderKeyStatus(json, job);
         unlockState.timer = setTimeout(poll, 400);
       } else if (json.state === 'done') {
         closeKeyDialog();

@@ -614,6 +614,15 @@ it('strips ANSI sequences and control characters from stderr lines and redacts r
     expect($command->stderrLines())->toBe(['red pin [redacted]', '?bad']);
 });
 
+it('redacts registered secrets only as whole tokens', function (): void {
+    $command = KeyCommand::start('local', "printf 'serial 12345678\\nPIN: 123456\\nwas 123456 here\\nx1234567 123456.\\n' >&2; exit 1", 'X', sys_get_temp_dir(), 10, passStderr: false);
+    $command->redact('123456');
+    $command->wait();
+
+    expect($command->stderrLines())->toBe(['serial 12345678', 'PIN: [redacted]', 'was [redacted] here', 'x1234567 [redacted].'])
+        ->and($command->clean('Enter PIN for YubiKey with serial 12345678, not 123456'))->toBe('Enter PIN for YubiKey with serial 12345678, not [redacted]');
+});
+
 it('does not count paused time against the key command deadline', function (): void {
     $command = KeyCommand::start('local', 'sleep 4; printf done', 'X', sys_get_temp_dir(), 2, passStderr: false);
     $command->pauseClock();
@@ -751,3 +760,14 @@ it('stops the whole process tree of a key command', function (string $shell): vo
     'pipeline' => ['sleep 30 | cat'],
     'nested shell' => ["sh -c 'sleep 30; true'"],
 ]);
+
+it('adds noted lines to the stderr lines in order, once, even when the client prints them too', function (): void {
+    $command = KeyCommand::start('local', "echo before >&2; sleep 0.3; echo 'age-plugin-x: hello 123456' >&2; sleep 0.3; echo after >&2; exit 1", 'X', sys_get_temp_dir(), 10, passStderr: false);
+    $command->redact('123456');
+    usleep(150_000);
+    $command->running(); // reads what the command wrote so far
+    $command->note("age-plugin-x: hello 123456\x1b[0m");
+    $command->wait();
+
+    expect($command->stderrLines())->toBe(['before', 'age-plugin-x: hello [redacted]', 'after']);
+});
