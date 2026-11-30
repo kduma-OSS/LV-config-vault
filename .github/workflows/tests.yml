@@ -120,7 +120,7 @@ jobs:
           composer config prefer-stable true
           manifest=$(unzip -p "$GITHUB_WORKSPACE/build/composer-package.zip" composer.json | jq -c --arg zip "$GITHUB_WORKSPACE/build/composer-package.zip" '. + {version: "0.0.0", dist: {type: "zip", url: ("file://" + $zip)}}')
           composer config repositories.cli --json "{\"type\": \"package\", \"package\": $manifest}"
-          composer require --no-interaction --no-progress "kduma/config-vault-cli:0.0.0"
+          composer --no-cache require --no-interaction --no-progress "kduma/config-vault-cli:0.0.0"
           vendor/bin/config-vault --version
           vendor/bin/config-vault keys dev
           vendor/bin/config-vault set dev FOO bar --plain
@@ -140,7 +140,7 @@ jobs:
           composer require --no-interaction --no-progress "laravel/framework:^12"
           manifest=$(unzip -p "$GITHUB_WORKSPACE/build/composer-package.zip" composer.json | jq -c --arg zip "$GITHUB_WORKSPACE/build/composer-package.zip" '. + {version: "0.0.0", dist: {type: "zip", url: ("file://" + $zip)}}')
           composer config repositories.cli --json "{\"type\": \"package\", \"package\": $manifest}"
-          composer require --no-interaction --no-progress "kduma/config-vault-cli:0.0.0"
+          composer --no-cache require --no-interaction --no-progress "kduma/config-vault-cli:0.0.0"
           vendor/bin/config-vault --version
 
   node:
