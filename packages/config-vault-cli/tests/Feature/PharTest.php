@@ -6,6 +6,7 @@ use Symfony\Component\Process\Process;
 use Tests\CliProject;
 use Tests\EditorSession;
 use Tests\Runner;
+use Tests\Tui\Pty;
 
 /*
  * Smoke test of the built PHAR: CONFIG_VAULT_PHAR=/path/to/config-vault vendor/bin/pest tests/Feature/PharTest.php
@@ -168,6 +169,48 @@ it('has a tui command that refuses to run without a terminal (phar)', function (
     $result = (new CliProject(phar()))->run(['tui']);
 
     expect($result->exitCode)->toBe(1)->and($result->text())->toContain('The terminal UI needs an interactive terminal (TTY).');
+});
+
+it('opens the terminal editor, shows the seeded variables and quits (phar)', function (): void {
+    if (($reason = Pty::unavailable()) !== null) {
+        $this->markTestSkipped($reason);
+    }
+
+    tuiOpenScenario(phar());
+});
+
+it('reveals one secret in the terminal editor with --reveal (phar)', function (): void {
+    if (($reason = Pty::unavailable()) !== null) {
+        $this->markTestSkipped($reason);
+    }
+
+    tuiRevealScenario(phar());
+});
+
+it('contains the terminal editor and none of the dev fixtures (phar)', function (): void {
+    if (Runner::isNative(phar())) {
+        $this->markTestSkipped('a native binary is not a PHAR file that Phar can open');
+    }
+
+    $copy = sys_get_temp_dir().'/config-vault-'.bin2hex(random_bytes(6)).'.phar';
+    copy(phar(), $copy);
+
+    try {
+        $files = [];
+
+        foreach (new RecursiveIteratorIterator(new Phar($copy)) as $file) {
+            $files[] = (string) $file;
+        }
+
+        $inApp = static fn (string $name): bool => array_filter($files, static fn (string $f): bool => str_ends_with($f, '/app/Tui/'.$name)) !== [];
+
+        expect($inApp('TuiEditor.php'))->toBeTrue()
+            ->and($inApp('PosixTty.php'))->toBeTrue()
+            ->and($inApp('SecretReveal.php'))->toBeTrue()
+            ->and(array_filter($files, static fn (string $f): bool => str_contains($f, '/tests/Tui/') || str_contains($f, '/Fixtures/pty/')))->toBe([]);
+    } finally {
+        unlink($copy);
+    }
 });
 
 it('sets up and reports a YubiKey identity (phar)', function () {
