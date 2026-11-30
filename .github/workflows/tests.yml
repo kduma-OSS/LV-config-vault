@@ -140,10 +140,18 @@ jobs:
         working-directory: packages/config-vault-cli
         run: vendor/bin/phpstan analyse --no-progress
 
-      - run: shellcheck bin/build-cli-package
+      - run: shellcheck bin/build-cli-package bin/build-micro bin/build-cli-binary bin/smoke-cli-binary
 
       - name: Build the PHAR and stage the Composer package
         run: PHP=php bin/build-cli-package 0.0.0-ci
+
+      # The PHAR is the input of the native binaries (cli-binary job).
+      - uses: actions/upload-artifact@v4
+        with:
+          name: config-vault-phar
+          path: build/composer-package/bin/config-vault
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Pest against the PHAR
         working-directory: packages/config-vault-cli
@@ -186,6 +194,86 @@ jobs:
           composer config repositories.cli --json "{\"type\": \"package\", \"package\": $manifest}"
           composer --no-cache require --no-interaction --no-progress "kduma/config-vault-cli:0.0.0"
           vendor/bin/config-vault --version
+
+  cli-binary:
+    name: CLI binary (${{ matrix.target }})
+    needs: cli
+    strategy:
+      fail-fast: false
+      matrix:
+        # target -> runner, the same map as in micro-cache.yml and release.yml: no target is first built on a release.
+        # macos-15, not macos-latest: a drifting image would change the minimum macOS of the binary without changing the cache key.
+        include:
+          - { target: linux-x86_64, runner: ubuntu-24.04 }
+          - { target: linux-aarch64, runner: ubuntu-24.04-arm }
+          - { target: macos-x86_64, runner: macos-15-intel }
+          - { target: macos-arm64, runner: macos-15 }
+          - { target: windows-x64, runner: windows-latest }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: config-vault-phar
+          path: phar
+
+      - uses: ./.github/actions/micro-sfx
+        id: micro
+        with:
+          target: ${{ matrix.target }}
+
+      # also lets bin/build-cli-binary check the extensions required by the PHAR against the micro.sfx
+      - uses: shivammathur/setup-php@v2
+        if: runner.os != 'Windows'
+        with:
+          php-version: '8.5'
+          extensions: sodium, mbstring, pcntl, sockets
+          coverage: none
+          tools: composer:v2
+
+      - name: Build the binary
+        id: build
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          MICRO: ${{ steps.micro.outputs.path }}
+        run: |
+          # without a php >= 8.5 (Windows) the check of the required extensions is skipped; the Linux and macOS runs do it
+          bin/build-cli-binary --phar phar/config-vault --micro "$MICRO" --target "$TARGET"
+          binary=$(find build/binaries -type f -name 'config-vault-*')
+          echo "binary=$PWD/$binary" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test
+        shell: bash
+        env:
+          BINARY: ${{ steps.build.outputs.binary }}
+        run: bin/smoke-cli-binary "$BINARY" 0.0.0-ci
+
+      - name: Install age (tests with the real binary)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y age
+
+      - name: Install age (tests with the real binary)
+        if: runner.os == 'macOS'
+        run: brew install age
+
+      - name: Require age (age-dependent tests must not be skipped silently)
+        if: runner.os != 'Windows'
+        run: command -v age && command -v age-keygen
+
+      - name: Install the CLI
+        if: runner.os != 'Windows'
+        working-directory: packages/config-vault-cli
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      # The test harness runs a native binary directly (it is not started with php).
+      - name: Pest against the binary
+        if: runner.os != 'Windows'
+        working-directory: packages/config-vault-cli
+        env:
+          CONFIG_VAULT_PHAR: ${{ steps.build.outputs.binary }}
+        run: vendor/bin/pest tests/Feature/PharTest.php tests/Feature/EnvironmentTest.php --fail-on-warning --fail-on-risky --fail-on-deprecation
 
   node:
     name: Node 22

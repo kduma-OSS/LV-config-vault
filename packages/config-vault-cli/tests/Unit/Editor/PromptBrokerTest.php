@@ -34,6 +34,7 @@ it('creates a private directory and socket', function (): void {
         ->and(filetype($dir.'/s'))->toBe('socket')
         ->and($env['PATH'])->toStartWith($dir.'/bin:')->toEndWith(':/usr/bin')
         ->and($env['VAULT_PROMPT_SOCKET'])->toBe($dir.'/s')
+        ->and($env['VAULT_PROMPT_SHIMS'])->toBe($dir.'/bin')
         ->and($env['VAULT_PROMPT_TOKEN'])->toMatch('/\A[0-9a-f]{32}\z/')
         ->and(strlen($env['VAULT_PROMPT_SOCKET']))->toBeLessThan(100)
         ->and(file_get_contents($dir.'/prompt-helper.php'))->toBe(file_get_contents(dirname(__DIR__, 3).'/resources/helper/prompt-helper.php'));
@@ -67,6 +68,28 @@ it('writes a shim for every executable age plugin on the PATH', function (): voi
     unlink($tools.'/age-plugin-plain');
     unlink($tools.'/other');
     rmdir($tools);
+});
+
+it('runs the binary itself in the shims when standalone, without a copy of the helper', function (): void {
+    $tools = sys_get_temp_dir().'/cv-tools-'.bin2hex(random_bytes(4));
+    mkdir($tools);
+    file_put_contents($tools.'/age-plugin-one', "#!/bin/sh\n");
+    chmod($tools.'/age-plugin-one', 0755);
+    $binary = PHP_BINARY; // any executable file stands in for the native binary
+
+    $broker = PromptBroker::create(standalone: $binary);
+    $env = $broker->environment(['PATH' => $tools]);
+    $directory = $broker->directory();
+
+    expect(file_get_contents($directory.'/bin/age-plugin-one'))->toBe("#!/bin/sh\nexec ".escapeshellarg($binary).' --config-vault-prompt-helper plugin '.escapeshellarg(realpath($tools.'/age-plugin-one'))." \"\$@\"\n")
+        ->and(file_exists($directory.'/prompt-helper.php'))->toBeFalse()
+        ->and($env['VAULT_PROMPT_SHIMS'])->toBe($directory.'/bin');
+
+    $broker->close();
+    unlink($tools.'/age-plugin-one');
+    rmdir($tools);
+
+    expect(PromptBroker::create(standalone: '/nonexistent/binary'))->toBeNull();
 });
 
 it('queues an authenticated prompt and delivers the answer', function (): void {

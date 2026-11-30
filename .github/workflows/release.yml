@@ -8,6 +8,12 @@ name: Release
 # the registry needs a credential with the `publish` role and a `gh` secret that trusts this repository
 # (ref refs/tags/*, workflow .github/workflows/release.yml).
 #
+# config-vault-cli is published twice, independently: the PHAR as a Composer package (config-vault-cli), and as native binaries
+# (config-vault-cli-binary: micro.sfx of static-php-cli + the PHAR, one per target, built on a matching runner and smoke tested;
+# config-vault-cli-binary-publish: a generic package with the five binaries and SHA256SUMS in the registry, published only when all
+# five were built and tested). Both need only config-vault-cli-phar (builds and smoke tests the PHAR and the Composer zip, kept as
+# artifacts for 7 days), so a hiccup of one publish does not block the other, and "Re-run failed jobs" reuses the same bytes.
+#
 # Normally started by "Prepare release" (bin/release): tags pushed with GITHUB_TOKEN do not trigger workflows, so it runs
 # `gh workflow run release.yml --ref <tag>`. A tag pushed by hand also works. Run workflow_dispatch only with a tag as the ref.
 on:
@@ -93,13 +99,14 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: bin/release-notes "$TAG"
 
-  config-vault-cli:
+  # Builds the PHAR once; the Composer publish and the native binaries both start from these artifacts. Retention of 7 days keeps
+  # "Re-run failed jobs" possible for a week.
+  config-vault-cli-phar:
     needs: tag
     if: needs.tag.outputs.package == 'config-vault-cli'
     runs-on: ubuntu-latest
     permissions:
-      id-token: write
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: shivammathur/setup-php@v2
@@ -119,6 +126,36 @@ jobs:
         run: |
           build/composer-package/bin/config-vault --version | tee /dev/stderr | grep -F -- "$VERSION"
           build/composer-package/bin/config-vault list --raw
+      # The input of the native binaries (config-vault-cli-binary).
+      - uses: actions/upload-artifact@v4
+        with:
+          name: config-vault-phar
+          path: build/composer-package/bin/config-vault
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+      # The input of the Composer publish (config-vault-cli).
+      - uses: actions/upload-artifact@v4
+        with:
+          name: config-vault-composer-package
+          path: build/composer-package.zip
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+
+  config-vault-cli:
+    needs: [tag, config-vault-cli-phar]
+    if: needs.tag.outputs.package == 'config-vault-cli'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: config-vault-composer-package
+          path: build
       - name: Normalise the registry URL
         id: registry
         env:
@@ -137,6 +174,153 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: bin/release-notes "$TAG"
+
+  # Native binaries: micro.sfx (static-php-cli, bin/build-micro, cached by .github/actions/micro-sfx) with the PHAR appended.
+  # Independent of the Composer publish. A failed target fails the run before anything is published.
+  config-vault-cli-binary:
+    name: Binary (${{ matrix.target }})
+    needs: [tag, config-vault-cli-phar]
+    if: needs.tag.outputs.package == 'config-vault-cli'
+    strategy:
+      fail-fast: false
+      matrix:
+        # target -> runner. Keep in sync with the matrix in micro-cache.yml.
+        include:
+          - { target: linux-x86_64, runner: ubuntu-24.04 }
+          - { target: linux-aarch64, runner: ubuntu-24.04-arm }
+          - { target: macos-x86_64, runner: macos-15-intel }
+          - { target: macos-arm64, runner: macos-15 }
+          - { target: windows-x64, runner: windows-latest }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: config-vault-phar
+          path: phar
+      - uses: ./.github/actions/micro-sfx
+        id: micro
+        with:
+          target: ${{ matrix.target }}
+      - name: Build the binary
+        id: build
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          MICRO: ${{ steps.micro.outputs.path }}
+        run: |
+          bin/build-cli-binary --phar phar/config-vault --micro "$MICRO" --target "$TARGET"
+          binary=$(find build/binaries -type f -name 'config-vault-*')
+          echo "binary=$PWD/$binary" >> "$GITHUB_OUTPUT"
+      - name: Smoke test
+        shell: bash
+        env:
+          BINARY: ${{ steps.build.outputs.binary }}
+          VERSION: ${{ needs.tag.outputs.version }}
+        run: bin/smoke-cli-binary "$BINARY" "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: config-vault-binary-${{ matrix.target }}
+          path: build/binaries/config-vault-*
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+
+  # One generic package kduma/config-vault-cli in the registry, a version with the five binaries and SHA256SUMS. Labels apply per
+  # call, so there is one call per file; sreg appends files to the version within the registry's append window. skip-existing makes
+  # a re-run of a half-finished publish succeed (the 409 file_exists of an already published file exits 0). Nothing is published
+  # unless all five binaries were built and passed the smoke test (needs).
+  # SHA256SUMS is published first, so it exists as soon as the version does. A half-finished publish is completed by "Re-run failed
+  # jobs" only within the registry's APPEND_WINDOW_HOURS (24 h by default): that re-run reuses this run's artifacts, so the bytes
+  # match SHA256SUMS. A full "Re-run all jobs" rebuilds the binaries and must not be used after a partial publish.
+  config-vault-cli-binary-publish:
+    needs: [tag, config-vault-cli-binary]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: config-vault-binary-*
+          merge-multiple: true
+          path: binaries
+      - name: SHA256SUMS
+        working-directory: binaries
+        run: |
+          test "$(find . -type f | wc -l)" -eq 5
+          sha256sum -- config-vault-* | LC_ALL=C sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+      - name: Normalise the registry URL
+        id: registry
+        env:
+          REGISTRY_URL: ${{ vars.REGISTRY_URL }}
+        run: echo "url=${REGISTRY_URL%/}" >> "$GITHUB_OUTPUT"
+      - uses: kduma-OSS/serverless-registry-action/publish@v1
+        with:
+          ecosystem: generic
+          registry: ${{ steps.registry.outputs.url }}
+          package: kduma/config-vault-cli
+          version: ${{ needs.tag.outputs.version }}
+          generic-files: binaries/SHA256SUMS
+          skip-existing: true
+      - uses: kduma-OSS/serverless-registry-action/publish@v1
+        with:
+          ecosystem: generic
+          registry: ${{ steps.registry.outputs.url }}
+          package: kduma/config-vault-cli
+          version: ${{ needs.tag.outputs.version }}
+          generic-files: binaries/config-vault-linux-x86_64
+          generic-labels: |
+            os=linux
+            arch=x86_64
+          skip-existing: true
+      - uses: kduma-OSS/serverless-registry-action/publish@v1
+        with:
+          ecosystem: generic
+          registry: ${{ steps.registry.outputs.url }}
+          package: kduma/config-vault-cli
+          version: ${{ needs.tag.outputs.version }}
+          generic-files: binaries/config-vault-linux-aarch64
+          generic-labels: |
+            os=linux
+            arch=aarch64
+          skip-existing: true
+      - uses: kduma-OSS/serverless-registry-action/publish@v1
+        with:
+          ecosystem: generic
+          registry: ${{ steps.registry.outputs.url }}
+          package: kduma/config-vault-cli
+          version: ${{ needs.tag.outputs.version }}
+          generic-files: binaries/config-vault-macos-x86_64
+          generic-labels: |
+            os=macos
+            arch=x86_64
+          skip-existing: true
+      - uses: kduma-OSS/serverless-registry-action/publish@v1
+        with:
+          ecosystem: generic
+          registry: ${{ steps.registry.outputs.url }}
+          package: kduma/config-vault-cli
+          version: ${{ needs.tag.outputs.version }}
+          generic-files: binaries/config-vault-macos-arm64
+          generic-labels: |
+            os=macos
+            arch=arm64
+          skip-existing: true
+      - uses: kduma-OSS/serverless-registry-action/publish@v1
+        with:
+          ecosystem: generic
+          registry: ${{ steps.registry.outputs.url }}
+          package: kduma/config-vault-cli
+          version: ${{ needs.tag.outputs.version }}
+          generic-files: binaries/config-vault-windows-x64.exe
+          generic-labels: |
+            os=windows
+            arch=x86_64
+          skip-existing: true
 
   vite-plugin-config-vault:
     needs: tag

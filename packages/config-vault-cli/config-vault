@@ -11,6 +11,13 @@ use Symfony\Component\Console\Output\ConsoleOutput;
 
 define('LARAVEL_START', microtime(true));
 
+// The prompt shims of the YubiKey support run the helper through this entry: a native binary has no `php -n helper.php`.
+if (($_SERVER['argv'][1] ?? '') === '--config-vault-prompt-helper') {
+    require __DIR__.'/resources/helper/prompt-helper.php';
+
+    exit(\App\PromptHelper\main(['prompt-helper', ...array_slice($_SERVER['argv'], 2)]));
+}
+
 require __DIR__.'/vendor/autoload.php';
 
 // Before anything else is bootstrapped: without sodium nothing in the vault works.

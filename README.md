@@ -9,7 +9,7 @@ This monorepo holds the packages:
 | --- | --- | --- |
 | [`kduma/config-vault`](packages/config-vault/README.md) | Composer | Framework-agnostic core: vault format, crypto, key lookup, loader, export. No Illuminate dependency. |
 | [`kduma/laravel-config-vault`](packages/laravel-config-vault/README.md) | Composer | Laravel integration: boot hook, service provider and the day-to-day `vault:*` Artisan commands (`set`, `comment`, `remove`, `list`, `export`, `check`). Depends on `illuminate/*` only. Key management, the age/YubiKey envelope and the editors are in the CLI, so they never reach a production `vendor/`. |
-| [`kduma/config-vault-cli`](packages/config-vault-cli/README.md) | Composer (PHAR only) | Standalone `config-vault` command (Laravel Zero, built into a PHAR): the day-to-day commands plus the authoring tools (`keys`, `access`, `yubikey`, the web editor `edit` and the terminal UI `tui`) in any directory with a `vault/`, no Laravel needed. The package contains only the PHAR; its source lives in `packages/config-vault-cli`. |
+| [`kduma/config-vault-cli`](packages/config-vault-cli/README.md) | Composer (PHAR only), generic (native binaries) | Standalone `config-vault` command (Laravel Zero, built into a PHAR): the day-to-day commands plus the authoring tools (`keys`, `access`, `yubikey`, the web editor `edit` and the terminal UI `tui`) in any directory with a `vault/`, no Laravel needed. The Composer package contains only the PHAR; the same version is also published as self-contained native binaries that need no PHP (generic package `kduma/config-vault-cli`). Its source lives in `packages/config-vault-cli`. |
 | [`@kduma/vite-plugin-config-vault`](packages/vite-plugin-config-vault/README.md) | npm | Vite plugin inlining the plain `VITE_*` / `MIX_*` entries of the vault. |
 
 The packages are published to a private [Serverless Registry](https://opensource.duma.sh/systems/serverless-registry), not to Packagist or npmjs.com.
@@ -47,7 +47,7 @@ Every package is versioned and released separately; releases are cut with the **
 | --- | --- |
 | `v0.1.0-config-vault` | `kduma/config-vault` 0.1.0 (Composer) |
 | `v0.1.0-laravel-config-vault` | `kduma/laravel-config-vault` 0.1.0 (Composer) |
-| `v0.1.0-config-vault-cli` | `kduma/config-vault-cli` 0.1.0 (Composer, contains only the PHAR; not published yet) |
+| `v0.1.0-config-vault-cli` | `kduma/config-vault-cli` 0.1.0 (Composer, contains only the PHAR; not published yet) and generic (the five native binaries) |
 | `v0.0.2-vite-plugin-config-vault` | `@kduma/vite-plugin-config-vault` 0.0.2 (npm) |
 
 ### Cutting a release
@@ -103,6 +103,13 @@ What happens:
    not committed, so it cannot be published with `path`, which packages committed files with `git archive`).
    A hand-pushed tag `git push origin vX.Y.Z-<package>` triggers the same workflow. Re-running is safe (`skip-existing`; the Release is created once).
 
+The `vX.Y.Z-config-vault-cli` tag runs three jobs after `config-vault-cli-phar` (builds and smoke-tests the PHAR, keeps it and the Composer zip as artifacts for 7 days): `config-vault-cli` (Composer publish and GitHub Release),
+and `config-vault-cli-binary`, one runner per target (linux-x86_64, linux-aarch64, macos-x86_64, macos-arm64, windows-x64), which builds each native binary and smoke-tests it.
+`config-vault-cli-binary-publish` publishes `SHA256SUMS` first, then the five binaries, as the generic package `kduma/config-vault-cli`, and only when all five passed.
+The binary jobs no longer depend on the Composer publish: both need only the PHAR job, so a Composer or GitHub Release hiccup does not block the binaries (and the other way round).
+A failed job is completed with "Re-run failed jobs": it reuses the artifacts of this run (so the bytes match `SHA256SUMS`) and files already published are skipped, but the registry accepts new files
+for a version only within its `APPEND_WINDOW_HOURS` (24 h by default). Never use "Re-run all jobs" after a partial publish: it rebuilds the binaries, and their checksums would differ from the published `SHA256SUMS`.
+
 **Shared line:** published so far: `config-vault` and `laravel-config-vault` at `0.1.0`, `vite-plugin-config-vault` at `0.0.2`; `config-vault-cli` is not published yet. A package that has never been tagged joins the shared line: `patch` gives it `X.Y.0` of the highest tag, `minor` and `major` give it the shared version like everyone else.
 
 Registry versions are immutable, so a published version cannot be redone: release the next one. `main` must accept pushes from `github-actions[bot]`
@@ -116,7 +123,7 @@ A real run (also locally with `--yes`) refuses to start with uncommitted tracked
 
 1. Deploy the registry and set the repository **variable** `REGISTRY_URL` to its `PUBLIC_URL`. A trailing slash (`https://registry.caston.pl/`) is fine:
    the workflow strips it before passing it to the action, which wants exactly the `PUBLIC_URL`.
-2. In the registry create a credential with the `publish` role and grants on `kduma/*` and `@kduma/*`, and add a `gh` secret scoped to `publish`
+2. In the registry create a credential with the `publish` role and grants on `kduma/*` and `@kduma/*` (`kduma/*` covers the generic package `kduma/config-vault-cli` as well as the Composer one), and add a `gh` secret scoped to `publish`
    that trusts this repository (`kduma-OSS/LV-config-vault`) for `ref: refs/tags/*` and the workflow `.github/workflows/release.yml`.
    That is why publishing is a separate workflow started on the tag ref, and not a job of Prepare release.
 
@@ -177,6 +184,16 @@ npm install --save-dev @kduma/vite-plugin-config-vault
 
 Do not commit the token line; `sreg auth npm --write .npmrc` (or `--login`) writes it, and the `auth@v1` action does the same in CI.
 npm does not support credentials in the URL.
+
+### Generic (CLI binaries)
+
+The native `config-vault` binaries are the generic package `kduma/config-vault-cli`; the public mirror `https://opensource-registry.duma.dev` serves them without a token:
+
+```bash
+curl -fL "https://opensource-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:linux&label=arch:x86_64" -o config-vault && chmod +x config-vault
+```
+
+Other platforms, specific versions, checksums and the notes for the binaries are in the [CLI README](packages/config-vault-cli/README.md#standalone-binary-no-php).
 
 ## License
 

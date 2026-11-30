@@ -69,6 +69,12 @@ class TuiCommand extends VaultCommand
         return $this->input->isInteractive() && stream_isatty(STDIN) && stream_isatty(STDOUT);
     }
 
+    /** Whether this is Windows, where the terminal UI does not run; tests override it. */
+    protected function windows(): bool
+    {
+        return PHP_OS_FAMILY === 'Windows';
+    }
+
     /** Whether the input is gone (closed terminal, dropped SSH session); tests override it. */
     protected function inputClosed(): bool
     {
@@ -78,6 +84,12 @@ class TuiCommand extends VaultCommand
     #[\Override]
     protected function perform(): int
     {
+        if ($this->windows()) {
+            $this->components->error('The terminal UI is not supported on Windows; use `config-vault edit`.');
+
+            return self::FAILURE;
+        }
+
         if (! $this->interactive()) {
             $this->components->error('The terminal UI needs an interactive terminal (TTY).');
 

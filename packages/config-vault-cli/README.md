@@ -4,10 +4,11 @@ Standalone command line tool for the [config vault](../../README.md), for any pr
 It is the superset of the Artisan commands of [`kduma/laravel-config-vault`](../laravel-config-vault/README.md): the day-to-day commands the plugin also has
 (`set`, `comment`, `remove`, `show`, `export`, `check`), plus the authoring commands that do not belong in a production application
 (`keys`, `access`, `yubikey`, `edit`, `tui`). It reads and writes the same vault files and accepts the same key sources, plus the age envelope.
-It is a [Laravel Zero](https://laravel-zero.com) 13 application shipped as one PHAR (`config-vault`).
+It is a [Laravel Zero](https://laravel-zero.com) 13 application shipped as one PHAR (`config-vault`), and as self-contained native binaries that need no PHP ([Standalone binary](#standalone-binary-no-php)).
 
 Requirements: PHP 8.5+ with `ext-sodium`, `ext-dom`, `ext-fileinfo`, `ext-filter`, `ext-iconv`, `ext-json`, `ext-pcre`, `ext-phar` and `ext-tokenizer`
 (all of them are in a default PHP build; the Composer package declares exactly the ones the PHAR checks at startup, so `composer require` fails up front on a PHP without them).
+These apply to the PHAR; the [standalone binary](#standalone-binary-no-php) needs no PHP at all.
 The environment is read like artisan does: `{project}/.env` or `.env.{APP_ENV}` / `--env=NAME`, real environment variables win; a `.env` next to the PHAR is ignored,
 and the cache files of a Laravel application (`APP_CONFIG_CACHE`, `APP_SERVICES_CACHE`, ...) are never read.
 
@@ -22,6 +23,58 @@ see [Consuming the packages](../../README.md#composer).
 composer require --dev kduma/config-vault-cli      # per project: vendor/bin/config-vault
 composer global require kduma/config-vault-cli     # for all projects: ~/.composer/vendor/bin (or ~/.config/composer/vendor/bin) on PATH
 ```
+
+### Standalone binary (no PHP)
+
+Native binaries for Linux (x86_64, aarch64), macOS (x86_64, arm64) and Windows (x86_64) need no PHP. Each one is PHP 8.5 (static-php-cli, `micro.sfx`) with the same
+PHAR appended, so it behaves like the PHAR and `config-vault --version` reports the same version. They are the generic package `kduma/config-vault-cli`
+(same version as the Composer package, tag `vX.Y.Z-config-vault-cli`): one file per platform, labelled `os` and `arch` (the `uname -m` names; Windows is `x86_64`), and `SHA256SUMS`.
+
+| File | `os` | `arch` |
+| --- | --- | --- |
+| `config-vault-linux-x86_64` | `linux` | `x86_64` |
+| `config-vault-linux-aarch64` | `linux` | `aarch64` |
+| `config-vault-macos-x86_64` | `macos` | `x86_64` |
+| `config-vault-macos-arm64` | `macos` | `arm64` |
+| `config-vault-windows-x64.exe` | `windows` | `x86_64` |
+
+The public mirror `https://opensource-registry.duma.dev` serves them without a token. The latest version for a platform, chosen by its labels:
+
+```bash
+curl -fL "https://opensource-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:linux&label=arch:x86_64" -o config-vault && chmod +x config-vault
+```
+
+The answer redirects to a short-lived presigned URL (hence `-L`). A given version is `https://opensource-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/<version>/<file>`;
+verify the download against `SHA256SUMS` of the same version:
+
+```bash
+curl -fL "https://opensource-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/<version>/SHA256SUMS" -o SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+On Windows (PowerShell):
+
+```powershell
+Invoke-WebRequest -Uri "https://opensource-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:windows&label=arch:x86_64" -OutFile config-vault.exe
+```
+
+From the registry itself (not the mirror) the same paths need a token with the `read` role (`-H "Authorization: Bearer <read-token>"`; `curl -L` does not send it on to the
+presigned URL), or the [`sreg` CLI](https://github.com/kduma-OSS/serverless-registry-cli): `sreg generic get kduma/config-vault-cli latest --label os=linux --label arch=x86_64 --sole --out ./`
+(`--login` signs in through the browser).
+
+- The binary does not contain `age`. `age` (and `age-plugin-yubikey` for YubiKeys) are separate programs, found on `PATH`; see [The age envelope and identities.txt](#the-age-envelope-and-identitiestxt).
+- macOS: a file downloaded by a browser is quarantined, and Gatekeeper refuses to run it: `xattr -d com.apple.quarantine config-vault`. Downloads with `curl` are not affected.
+  The binaries are ad-hoc signed only, not notarized.
+
+#### Windows
+
+- No `tui`: the command refuses to start; use `edit`.
+- The editor cannot show the browser PIN or touch prompt of an age plugin; the plugin's own prompt in the terminal is used.
+- Ctrl+C does not clean up the temporary files of `edit`.
+- Key commands (`VAULT_DECRYPTION_KEY_COMMAND` and the others) run through `cmd.exe`.
+- There are no POSIX file modes: `identities.txt` relies on the ACL of the user's profile, not on `0600`.
+- The user configuration is in `%APPDATA%\config-vault\`, used when neither `XDG_CONFIG_HOME` nor `HOME` is set.
+- Started through a short (8.3) path, the binary runs as two processes: the outer one starts the inner one by the long path and waits. Killing only the outer PID leaves the inner one running.
 
 ## Usage
 
@@ -423,3 +476,41 @@ compiles `box.json` twice in two directories and fails unless both PHARs are byt
 and alias, fixed umask), then writes the Composer package `kduma/config-vault-cli` (`composer.json`, `bin/config-vault`, `README.md`,
 `LICENSE.md`) to `DIR` (default `build/composer-package`, gitignored) and its zip next to it (`DIR.zip`: the files at the archive root, fixed order
 and timestamps, so it is reproducible too). The zip is what the release publishes (`sreg composer publish --archive`).
+
+### Native binaries
+
+A native binary is `micro.sfx` (static-php-cli's self-extracting PHP runtime, with the PHP version and extensions of `bin/micro.env`) with the PHAR appended.
+Versions, checksums and extensions are set only in `bin/micro.env`. The PHAR is the same one the Composer package ships. Its stub (`stub.php`) is Box's generated one plus one case: micro hides its runtime only for files
+opened by exactly its own path, so a binary started through a Windows 8.3 short path (`C:\Users\RUNNER~1\...`) starts itself again by the long path, as a second process (the guard `CONFIG_VAULT_LONG_PATH` is passed to that child only and removed from the environment at once, so programs the application starts
+see none of it).
+
+```bash
+bin/build-micro linux-x86_64                    # on a Linux x86_64 host: build/micro/linux-x86_64/micro.sfx
+bin/build-cli-binary --phar build/composer-package/bin/config-vault --micro build/micro/linux-x86_64/micro.sfx --target linux-x86_64
+bin/smoke-cli-binary build/binaries/config-vault-linux-x86_64 0.0.0-dev
+```
+
+- `bin/build-micro TARGET` (`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-arm64` or `windows-x64`) runs on a host of that target only (Git Bash on Windows).
+  static-php-cli builds natively, there is no cross compilation. The first build takes about 18 minutes on Linux; the work directory `build/spc/TARGET` is kept, so later builds are much faster.
+- `bin/build-cli-binary --phar PATH --micro PATH --target TARGET [--out DIR]` writes `build/binaries/config-vault-TARGET` (`.exe` on Windows). With a PHP 8.5 it also checks
+  the extensions the PHAR requires against `bin/micro.env`; `PHP=php85` selects that PHP. Without one the check is skipped with a notice.
+- `bin/smoke-cli-binary BINARY VERSION` runs the binary in a new project with a new `HOME`: version, command list, a vault round trip and an export to an absolute path.
+  It fails if any file appears next to the binary.
+
+To run the PHAR tests against a binary, set `CONFIG_VAULT_PHAR` to it. The harness starts a native binary directly, not with `php`:
+
+```bash
+CONFIG_VAULT_PHAR=/abs/path/to/binary vendor/bin/pest tests/Feature/PharTest.php tests/Feature/EnvironmentTest.php
+```
+
+The editor's age-plugin shims run the program with the hidden entry argument `--config-vault-prompt-helper`, followed by `plugin PATH ARGS...`, which runs the prompt helper
+(`resources/helper/prompt-helper.php`). The PHAR runs the helper as `php -n prompt-helper.php`; a native binary has no `php -n`, so `app/Editor/PromptBroker.php` makes the shims call the binary itself
+with that argument (`app/Support/Standalone.php` tells a native binary from `php`).
+
+CI: `.github/actions/micro-sfx` restores `micro.sfx` from the Actions cache, keyed on `bin/micro.env` and `bin/build-micro`, and builds it on a miss.
+`.github/workflows/micro-cache.yml` builds them on `main` when the recipe changes and twice a week, because entries saved on `main` are the ones pull requests and tag runs can read, and an entry unused for 7 days is evicted.
+`tests.yml` (job `cli-binary`) builds and smoke-tests all five targets on every push and pull request (so no target is first built on a release), and runs the PHAR tests against the binary on Linux and macOS.
+The `config-vault-cli-binary` job of `release.yml` builds all five on a release tag. The target-to-runner map is repeated in these three workflows (the macOS arm64 runner is pinned to `macos-15`, not `macos-latest`: a drifting image would change the minimum macOS of the binary without changing the cache key) and must stay in sync.
+
+To bump static-php-cli, PHP or the extensions, edit `bin/micro.env`: `SPC_VERSION` with all five `SPC_SHA256_*` (the digests GitHub shows for the release assets), `PHP_VERSION`,
+and `MICRO_EXTENSIONS_UNIX` / `MICRO_EXTENSIONS_WINDOWS`. The cache key hashes that file, so the next CI run builds the five `micro.sfx` files again by itself (about 18 minutes each).

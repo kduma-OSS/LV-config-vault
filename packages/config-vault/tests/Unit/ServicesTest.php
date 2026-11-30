@@ -211,3 +211,18 @@ it('lists the comment of the layer each value comes from', function (): void {
     expect($rows[0]->name)->toBe('A')
         ->and($rows[0]->comment)->toBe('base');
 });
+
+it('decides whether a path is inside a forbidden directory', function (string $path, string $root, string $os, bool $inside): void {
+    expect(Exporter::isInside($path, $root, $os))->toBe($inside);
+})->with([
+    'POSIX nested' => ['/srv/app/public/build/x.json', '/srv/app/public', 'Linux', true],
+    'POSIX sibling with the same prefix' => ['/srv/app/public-assets/x.json', '/srv/app/public', 'Linux', false],
+    'POSIX is case-sensitive' => ['/srv/app/Public/x.json', '/srv/app/public', 'Linux', false],
+    'POSIX backslash is a name character' => ['/srv/app/public\\x.json', '/srv/app/public', 'Linux', false],
+    'POSIX the root itself is no file inside' => ['/srv/app/public', '/srv/app/public', 'Linux', false],
+    'Windows nested, backslashes, other case' => ['C:\\Srv\\App\\PUBLIC\\build\\x.json', 'c:\\srv\\app\\public', 'Windows', true],
+    'Windows mixed separators' => ['C:/srv/app\\public/build/x.json', 'C:\\srv\\app\\public', 'Windows', true],
+    'Windows trailing separator of the root' => ['C:\\srv\\app\\public\\x.json', 'C:\\srv\\app\\public\\', 'Windows', true],
+    'Windows sibling with the same prefix' => ['C:\\srv\\app\\public-assets\\x.json', 'C:\\srv\\app\\public', 'Windows', false],
+    'Windows other drive' => ['D:\\srv\\app\\public\\x.json', 'C:\\srv\\app\\public', 'Windows', false],
+]);

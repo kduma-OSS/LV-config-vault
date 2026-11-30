@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace App\Editor;
 
+use App\Support\Standalone;
+
 /**
  * The editor's end of the prompt helper (resources/helper/prompt-helper.php): a private unix socket the helper connects to, so the questions
  * of an age plugin (PIN, "insert the YubiKey") reach the browser. One broker per key command job. JSON lines, token authenticated.
  *
  * Layout of the private directory (0700): s (the socket, 0600), prompt-helper.php (a copy of the helper) and bin/age-plugin-* (sh shims that
- * run the helper with the real plugin). The key command gets the shim directory first on its PATH.
+ * run the helper with the real plugin). A native binary has no `php -n`: there the shims run the binary itself with
+ * --config-vault-prompt-helper (see the entry script) and no copy of the helper is made. The key command gets the shim directory first on its PATH.
  *
  * POSIX only; elsewhere create() returns null and the feature degrades to the plain key command.
  */
@@ -43,20 +46,23 @@ final class PromptBroker
     private bool $closed = false;
 
     /** @param  resource  $server */
-    private function __construct(private readonly string $directory, $server, private readonly string $token, private readonly string $php)
+    private function __construct(private readonly string $directory, $server, private readonly string $token, private readonly string $program, private readonly bool $standalone)
     {
         $this->server = $server;
     }
 
-    /** Whether a broker can work here: POSIX and a usable PHP binary to run the helper with. */
+    /** Whether a broker can work here: POSIX and a usable executable to run the helper with (PHP, or the native binary). */
     public static function supported(string $os = PHP_OS_FAMILY, string $php = PHP_BINARY): bool
     {
         return $os !== 'Windows' && $os !== '' && $php !== '' && is_file($php) && is_executable($php) && function_exists('stream_socket_server');
     }
 
-    public static function create(string $os = PHP_OS_FAMILY, string $php = PHP_BINARY, ?string $temp = null): ?self
+    /** @param  string|null  $standalone  path of the native binary when running as one (default: detected), else null */
+    public static function create(string $os = PHP_OS_FAMILY, string $php = PHP_BINARY, ?string $temp = null, ?string $standalone = null): ?self
     {
-        if (! self::supported($os, $php)) {
+        $standalone ??= Standalone::binary();
+
+        if (! self::supported($os, $standalone ?? $php)) {
             return null;
         }
 
@@ -85,16 +91,18 @@ final class PromptBroker
         @chmod($directory.'/s', 0600);
         stream_set_blocking($server, false);
 
-        $helper = @file_get_contents(dirname(__DIR__, 2).'/resources/helper/prompt-helper.php'); // also works for phar:// paths
+        if ($standalone === null) {
+            $helper = @file_get_contents(dirname(__DIR__, 2).'/resources/helper/prompt-helper.php'); // also works for phar:// paths
 
-        if ($helper === false || file_put_contents($directory.'/prompt-helper.php', $helper) === false) {
-            fclose($server);
-            self::remove($directory);
+            if ($helper === false || file_put_contents($directory.'/prompt-helper.php', $helper) === false) {
+                fclose($server);
+                self::remove($directory);
 
-            return null;
+                return null;
+            }
         }
 
-        return new self($directory, $server, bin2hex(random_bytes(16)), $php);
+        return new self($directory, $server, bin2hex(random_bytes(16)), $standalone ?? $php, $standalone !== null);
     }
 
     public function directory(): string
@@ -122,6 +130,7 @@ final class PromptBroker
             'PATH' => $this->directory.'/bin'.($path !== '' ? ':'.$path : ''),
             'VAULT_PROMPT_SOCKET' => $this->directory.'/s',
             'VAULT_PROMPT_TOKEN' => $this->token,
+            'VAULT_PROMPT_SHIMS' => $this->directory.'/bin', // __DIR__ of the helper is no help to it inside a binary
         ];
     }
 
@@ -149,7 +158,8 @@ final class PromptBroker
                     continue;
                 }
 
-                $script = "#!/bin/sh\nexec ".escapeshellarg($this->php).' -n '.escapeshellarg($this->directory.'/prompt-helper.php').' plugin '.escapeshellarg($real)." \"\$@\"\n";
+                $run = $this->standalone ? ' --config-vault-prompt-helper' : ' -n '.escapeshellarg($this->directory.'/prompt-helper.php');
+                $script = "#!/bin/sh\nexec ".escapeshellarg($this->program).$run.' plugin '.escapeshellarg($real)." \"\$@\"\n";
 
                 if (file_put_contents($bin.'/'.$file, $script) !== false) {
                     chmod($bin.'/'.$file, 0700);
