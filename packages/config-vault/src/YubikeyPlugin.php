@@ -18,7 +18,17 @@ final readonly class YubikeyPlugin
 
     public const string IDENTITY_PREFIX = 'AGE-PLUGIN-YUBIKEY-1';
 
-    public function __construct(private int $timeout = 60) {}
+    /** @var (callable(string): (string|false|null))|null */
+    private mixed $envReader;
+
+    /**
+     * @param  string|null  $osFamily  override of PHP_OS_FAMILY for the locale workaround (tests)
+     * @param  (callable(string): (string|false|null))|null  $envReader  override of getenv for the locale workaround (tests)
+     */
+    public function __construct(private int $timeout = 60, private ?string $osFamily = null, ?callable $envReader = null)
+    {
+        $this->envReader = $envReader;
+    }
 
     /** Path of the binary, null when it is not installed. */
     public static function find(): ?string
@@ -47,7 +57,7 @@ final readonly class YubikeyPlugin
             array_push($command, '--slot', (string) $slot);
         }
 
-        $process = new Process($command);
+        $process = new Process($command, null, Age::childEnvironment($this->envReader, $this->osFamily));
         $process->setTimeout($this->timeout);
 
         try {
@@ -86,7 +96,7 @@ final readonly class YubikeyPlugin
             throw new VaultException('There is no terminal to run the age-plugin-yubikey setup wizard on. Run `age-plugin-yubikey` yourself in a terminal, then retry.');
         }
 
-        $process = new Process([$binary]);
+        $process = new Process([$binary], null, Age::childEnvironment($this->envReader, $this->osFamily));
         $process->setTimeout(null);
         $process->setTty(true);
         $process->run();

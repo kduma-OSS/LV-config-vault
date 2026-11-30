@@ -89,6 +89,13 @@ describe('with a fake binary', function (): void {
             ->and(trim((string) file_get_contents($this->bin.'/args')))->toBe('--identity --serial 9 --slot 2');
     });
 
+    it('passes LANG to the plugin when the macOS locale workaround applies', function (): void {
+        fakePlugin($this->bin, 'echo "${LANG-unset}" > '.$this->bin.'/lang; exit 0');
+
+        (new YubikeyPlugin(60, 'Darwin', static fn (string $name): false => false))->identities();
+        expect(trim((string) file_get_contents($this->bin.'/lang')))->toBe('en_US.UTF-8');
+    });
+
     it('treats no output and exit code 0 as no device', function (): void {
         fakePlugin($this->bin, 'exit 0');
 
