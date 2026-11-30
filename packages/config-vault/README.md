@@ -19,8 +19,8 @@ Requirements: PHP 8.5+, `ext-sodium`.
 composer require kduma/config-vault
 ```
 
-The package is published to a private [Serverless Registry](https://opensource.duma.sh/systems/serverless-registry), not to Packagist.
-Add the registry as a Composer repository first, see the [repository README](../../README.md#consuming-the-packages).
+The package is published to a [Serverless Registry](https://opensource.duma.sh/systems/serverless-registry), not to Packagist; the public mirror needs no token.
+Add it as a Composer repository first (`composer config repositories.sreg-public composer https://opensource-registry.duma.dev/composer`), see the [repository README](../../README.md#consuming-the-packages).
 
 ```bash
 composer require kduma/config-vault

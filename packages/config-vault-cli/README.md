@@ -15,9 +15,9 @@ and the cache files of a Laravel application (`APP_CONFIG_CACHE`, `APP_SERVICES_
 ## Installation
 
 The package `kduma/config-vault-cli` contains only the PHAR (`bin/config-vault`), nothing else, so it adds no dependencies to your project
-(it installs next to Laravel, whatever its version). Packages are published to a private
-[Serverless Registry](https://opensource.duma.sh/systems/serverless-registry): configure the Composer repository and the read token first,
-see [Consuming the packages](../../README.md#composer).
+(it installs next to Laravel, whatever its version). Packages are published to a
+[Serverless Registry](https://opensource.duma.sh/systems/serverless-registry) and mirrored publicly: configure the Composer repository first
+(no token is needed for the mirror), see [Consuming the packages](../../README.md#composer).
 
 ```bash
 composer require --dev kduma/config-vault-cli      # per project: vendor/bin/config-vault
