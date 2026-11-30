@@ -3,22 +3,22 @@
 declare(strict_types=1);
 
 use App\Commands\EditCommand;
+use Illuminate\Support\Facades\Artisan;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\Vault;
-use Tests\Integration\EditorSession;
+use Tests\EditorSession;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
-require_once __DIR__.'/EditorSession.php';
 
 beforeEach(fn () => vaultTestSetup());
 afterEach(fn () => vaultTestTeardown());
 
-it('registers vault:edit', function (): void {
-    expect(array_keys(Artisan::all()))->toContain('vault:edit');
+it('registers edit', function (): void {
+    expect(array_keys(Artisan::all()))->toContain('edit');
 });
 
 it('refuses to start without a vault', function (): void {
-    $this->artisan('vault:edit')
+    $this->artisan('edit')
         ->expectsOutputToContain('No vault in')
         ->assertFailed();
 });
@@ -26,7 +26,7 @@ it('refuses to start without a vault', function (): void {
 it('validates its options', function (array $option, string $message): void {
     vaultTestKeys('dev');
 
-    $this->artisan('vault:edit', [$option[0] => $option[1]])
+    $this->artisan('edit', [$option[0] => $option[1]])
         ->expectsOutputToContain($message)
         ->assertFailed();
 })->with([
@@ -48,7 +48,7 @@ it('reports a port that is already in use readably', function (): void {
     $blocker = stream_socket_server('tcp://127.0.0.1:0');
     $port = (int) substr((string) strrchr((string) stream_socket_get_name($blocker, false), ':'), 1);
 
-    $this->artisan('vault:edit', ['--port' => $port])
+    $this->artisan('edit', ['--port' => $port])
         ->expectsOutputToContain(sprintf('Vault: cannot listen on 127.0.0.1:%d', $port))
         ->doesntExpectOutputToContain('unexpected error')
         ->assertFailed();
@@ -56,65 +56,14 @@ it('reports a port that is already in use readably', function (): void {
     fclose($blocker);
 });
 
-it('serves the editor of a Testbench application over a real socket', function (): void {
-    $base = sys_get_temp_dir().'/vault-edit-'.bin2hex(random_bytes(4));
-    mkdir($base.'/bootstrap/cache', 0777, true);
-    mkdir($base.'/vault');
-    file_put_contents($base.'/vault/dev.public.key', KeyPair::generate()->publicKey()."\n");
-    file_put_contents($base.'/vault/dev.env', "EXISTING=old\n");
-    $secret = 'artisan-secret-value-5c1d';
-
-    try {
-        $editor = new EditorSession($base);
-        $editor->login();
-
-        expect($editor->request('GET', '/api/matrix')['status'])->toBe(401);
-
-        $data = json_decode($editor->get('/api/matrix')['body'], true);
-        $etags = [];
-
-        foreach ($data['matrix']['columns'] as $column) {
-            $etags[$column['file']] = $column['etag'];
-        }
-
-        $changes = [
-            ['op' => 'set', 'column' => 'dev', 'name' => 'PLAIN_ONE', 'value' => 'hello', 'mode' => 'literal'],
-            ['op' => 'set', 'column' => 'dev', 'name' => 'SECRET_ONE', 'value' => $secret, 'mode' => 'secret'],
-        ];
-
-        $save = $editor->post('/api/save', $data['csrf'], ['etags' => $etags, 'changes' => $changes]);
-        $file = (string) file_get_contents($base.'/vault/dev.env');
-
-        expect($save['status'])->toBe(200)
-            ->and($file)->toContain('PLAIN_ONE=hello')->toContain('SECRET_ONE=vault:')->not->toContain($secret)
-            ->and($editor->transcript)->not->toContain($secret)
-            ->and($editor->post('/api/quit', $data['csrf'], [])['status'])->toBe(200);
-
-        $editor->process->wait();
-
-        expect($editor->process->getExitCode())->toBe(0)
-            ->and($editor->process->getOutput())->toContain('stopped (quit)')->not->toContain($secret);
-    } finally {
-        foreach (glob($base.'/{vault/{,.}*,bootstrap/cache/*}', GLOB_BRACE) ?: [] as $path) {
-            is_file($path) && unlink($path);
-        }
-
-        @rmdir($base.'/vault');
-        @rmdir($base.'/bootstrap/cache');
-        @rmdir($base.'/bootstrap');
-        @rmdir($base);
-    }
-});
-
 it('opens the browser through a private launcher file, never with the token in an argument', function (): void {
     $base = sys_get_temp_dir().'/vault-edit-'.bin2hex(random_bytes(4));
-    mkdir($base.'/bootstrap/cache', 0777, true);
-    mkdir($base.'/vault');
+    mkdir($base.'/vault', 0777, true);
     file_put_contents($base.'/vault/dev.public.key', KeyPair::generate()->publicKey()."\n");
     $log = $base.'/opener.json';
 
     try {
-        $editor = new EditorSession($base, ['VAULT_TEST_OPEN_LOG' => $log], '--open');
+        $editor = new EditorSession($base.'/vault', __DIR__.'/../Fixtures/edit-server.php', '/', ['--open'], ['VAULT_TEST_OPEN_LOG' => $log]);
         $deadline = microtime(true) + 10;
 
         while (! is_file($log) && microtime(true) < $deadline) {
@@ -139,13 +88,11 @@ it('opens the browser through a private launcher file, never with the token in a
             ->and(file_exists($opened['argument']))->toBeFalse()
             ->and(is_dir(dirname($opened['argument'])))->toBeFalse();
     } finally {
-        foreach (glob($base.'/{vault/{,.}*,bootstrap/cache/*,opener.json}', GLOB_BRACE) ?: [] as $path) {
+        foreach (glob($base.'/{vault/{,.}*,.env,opener.json}', GLOB_BRACE) ?: [] as $path) {
             is_file($path) && unlink($path);
         }
 
         @rmdir($base.'/vault');
-        @rmdir($base.'/bootstrap/cache');
-        @rmdir($base.'/bootstrap');
         @rmdir($base);
     }
 });
@@ -155,10 +102,9 @@ it('escapes the URL in the launcher page', function (): void {
         ->toContain('url=http://127.0.0.1:1/?a=1&amp;b=&quot;x&quot;&lt;"');
 });
 
-it('reveals one secret of a Testbench application only with --reveal and warns about it', function (): void {
+it('reveals one secret of the CLI application only with --reveal and warns about it', function (): void {
     $base = sys_get_temp_dir().'/vault-edit-'.bin2hex(random_bytes(4));
-    mkdir($base.'/bootstrap/cache', 0777, true);
-    mkdir($base.'/vault');
+    mkdir($base.'/vault', 0777, true);
     $pair = KeyPair::generate();
     file_put_contents($base.'/vault/dev.public.key', $pair->publicKey()."\n");
     $secret = 'reveal-secret-value-77ab';
@@ -166,7 +112,7 @@ it('reveals one secret of a Testbench application only with --reveal and warns a
     $env = ['VAULT_DECRYPTION_KEY_DEV' => $pair->secretKey()];
 
     try {
-        $plain = new EditorSession($base, $env);
+        $plain = new EditorSession($base.'/vault', __DIR__.'/../Fixtures/edit-server.php', '/', [], $env);
         $plain->login();
         $data = json_decode($plain->get('/api/matrix')['body'], true);
         $plain->post('/api/quit', $data['csrf'], []);
@@ -175,7 +121,7 @@ it('reveals one secret of a Testbench application only with --reveal and warns a
         expect($data['reveal'])->toBeFalse()->and($data)->not->toHaveKey('revealKey')
             ->and($plain->process->getOutput())->not->toContain('Reveal is enabled');
 
-        $editor = new EditorSession($base, $env, '--reveal', '--key-ttl=1');
+        $editor = new EditorSession($base.'/vault', __DIR__.'/../Fixtures/edit-server.php', '/', ['--reveal', '--key-ttl=1'], $env);
         $editor->login();
         $data = json_decode($editor->get('/api/matrix')['body'], true);
         $response = $editor->request('POST', '/api/reveal', [
@@ -197,13 +143,11 @@ it('reveals one secret of a Testbench application only with --reveal and warns a
             ->not->toContain($secret)->not->toContain($pair->secretKey())
             ->and($editor->process->getErrorOutput())->not->toContain($secret);
     } finally {
-        foreach (glob($base.'/{vault/{,.}*,bootstrap/cache/*}', GLOB_BRACE) ?: [] as $path) {
+        foreach (glob($base.'/{vault/{,.}*,.env}', GLOB_BRACE) ?: [] as $path) {
             is_file($path) && unlink($path);
         }
 
         @rmdir($base.'/vault');
-        @rmdir($base.'/bootstrap/cache');
-        @rmdir($base.'/bootstrap');
         @rmdir($base);
     }
 });

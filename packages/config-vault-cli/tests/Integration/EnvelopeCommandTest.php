@@ -32,10 +32,10 @@ it('reveals through the age envelope and announces the prompt once', function ()
     expect(vaultTestAgeCalls())->toBe(1); // memoized in the shared resolver
 });
 
-it('finds the key through the envelope although the app boot already memoized "no key"', function (): void {
+it('gets the age envelope on a resolver made after the app boot, so a late-made key file is found', function (): void {
     vaultTestEnvelope('staging', $this->pair);
     $resolver = app(KeyResolver::class);
-    expect($resolver->resolve('staging'))->toBeNull(); // what a boot without the envelope leaves behind
+    expect($resolver->hasEnvelope())->toBeTrue(); // bootstrap/app.php enables it lazily; the plugin boot never does
 
     $this->artisan('show', ['env' => 'staging', '--reveal' => true])->expectsOutputToContain('hunter 2')->assertSuccessful();
 });

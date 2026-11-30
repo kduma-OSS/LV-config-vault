@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Commands\TuiCancelled;
 use App\Keys\RecipientsEditor;
 use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Support\Facades\Artisan;
 use KDuma\ConfigVault\Recipients;
 use KDuma\ConfigVault\Vault;
 use Laravel\Prompts\Key;

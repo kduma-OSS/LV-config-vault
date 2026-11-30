@@ -76,7 +76,7 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.5'
-          extensions: sodium, mbstring
+          extensions: sodium, mbstring, pcntl, sockets
           coverage: none
           tools: composer:v2
 
@@ -91,6 +91,14 @@ jobs:
       - name: Pest
         run: vendor/bin/pest --fail-on-warning --fail-on-risky --fail-on-deprecation
 
+      - name: Install the CLI
+        working-directory: packages/config-vault-cli
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Pest (CLI)
+        working-directory: packages/config-vault-cli
+        run: vendor/bin/pest --fail-on-warning --fail-on-risky --fail-on-deprecation
+
   cli:
     name: CLI (PHAR)
     runs-on: ubuntu-latest
@@ -100,7 +108,7 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.5'
-          extensions: sodium, mbstring
+          extensions: sodium, mbstring, pcntl, sockets
           coverage: none
           tools: composer:v2
 

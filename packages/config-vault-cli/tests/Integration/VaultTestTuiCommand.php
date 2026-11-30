@@ -9,7 +9,7 @@ use App\Editor\ChangeSet;
 use App\Editor\SavePlan;
 use Symfony\Component\Console\Input\InputInterface;
 
-/** vault:tui with a controllable "is there a terminal" answer and a hook between the review and the write. */
+/** tui with a controllable "is there a terminal" answer and a hook between the review and the write. */
 class VaultTestTuiCommand extends TuiCommand
 {
     public static bool $tty = true;
