@@ -18,6 +18,9 @@ final readonly class Recipients
     /** Starts with a letter: a numeric name would become an int key in a PHP array and be renumbered or merged. */
     public const string NAME_PATTERN = '/^[a-z][a-z0-9._-]*\z/';
 
+    /** An age recipient: age1... or an SSH public key. */
+    public const string RECIPIENT_PATTERN = '/^(age1[a-z0-9]+|ssh-[a-z0-9-]+ [A-Za-z0-9+\/=]+)\z/';
+
     private const array TOP_LEVEL_KEYS = ['version', 'envelope_sha256', 'recipients'];
 
     /**
@@ -45,7 +48,7 @@ final readonly class Recipients
                 throw new VaultException(sprintf('Vault: invalid recipient name "%s" (a lowercase letter, then lowercase letters, digits, ".", "_" and "-").', $name));
             }
 
-            Age::assertRecipients([$recipient]);
+            self::assertRecipients([$recipient]);
 
             if (isset($seen[$recipient])) {
                 throw new VaultException(sprintf('Vault: the recipient of "%s" is already listed as "%s".', $name, $seen[$recipient]));
@@ -89,7 +92,7 @@ final readonly class Recipients
         try {
             $data = json_decode($content, false, 8, JSON_THROW_ON_ERROR);
         } catch (\JsonException) {
-            throw VaultException::invalidFile($file, 'not valid JSON (a merge conflict? fix it, then run vault:access sync)');
+            throw VaultException::invalidFile($file, 'not valid JSON (a merge conflict? fix it, then run `config-vault access sync <env>`)');
         }
 
         if (! $data instanceof \stdClass) {
@@ -203,18 +206,6 @@ final readonly class Recipients
         return $this->fileSha256;
     }
 
-    /** The manifest file content for an envelope. */
-    public function render(string $envelope): string
-    {
-        $json = json_encode([
-            'version' => self::VERSION,
-            'envelope_sha256' => self::hashOf($envelope),
-            'recipients' => (object) $this->map,
-        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-
-        return $json."\n";
-    }
-
     /** @return array<string, string> name => recipient, sorted by name */
     public function all(): array
     {
@@ -249,33 +240,6 @@ final readonly class Recipients
         return $this->envelopeSha256;
     }
 
-    /** @throws VaultException on a duplicate name or recipient, an invalid name or recipient */
-    public function with(string $name, string $recipient): self
-    {
-        if ($this->has($name)) {
-            throw new VaultException(sprintf('Vault: a recipient named "%s" already exists.', $name));
-        }
-
-        $map = $this->all();
-        $map[$name] = $recipient;
-
-        return self::fromMap($map);
-    }
-
-    /** @throws VaultException on an unknown name or when it is the last recipient */
-    public function without(string $name): self
-    {
-        if (! $this->has($name)) {
-            throw new VaultException(sprintf('Vault: there is no recipient named "%s".', $name));
-        }
-
-        if ($this->count() === 1) {
-            throw new VaultException('Vault: cannot remove the last recipient (nobody could read the private key any more).');
-        }
-
-        return self::fromMap(array_diff_key($this->all(), [$name => true]));
-    }
-
     /** @param  list<string>  $recipients */
     public function sameSet(array $recipients): bool
     {
@@ -285,5 +249,101 @@ final readonly class Recipients
         sort($theirs);
 
         return $mine === $theirs;
+    }
+
+    public static function isValidRecipient(string $recipient): bool
+    {
+        return preg_match(self::RECIPIENT_PATTERN, $recipient) === 1;
+    }
+
+    /**
+     * @param  list<string>  $recipients
+     *
+     * @throws VaultException on an empty or malformed recipient
+     */
+    public static function assertRecipients(array $recipients): void
+    {
+        foreach ($recipients as $recipient) {
+            if (trim($recipient) === '') {
+                throw new VaultException('An age recipient is empty (age1...); is the variable it came from unset?');
+            }
+
+            if (! self::isValidRecipient($recipient)) {
+                throw new VaultException('Invalid age recipient: '.$recipient);
+            }
+        }
+    }
+
+    /** Whether the envelope matches the manifest, null when consistent. Needs no key.
+     *
+     * @internal shared with {@see Vault::check()} */
+    public static function consistencyProblem(string $env, Recipients $recipients, string $envelopePath): ?string
+    {
+        if (! is_file($envelopePath)) {
+            return sprintf('Vault: %s.recipients.json exists but %s.decrypt.key.age does not (run `config-vault access sync %s`, or init again after deleting the manifest).', $env, $env, $env);
+        }
+
+        $envelope = (string) file_get_contents($envelopePath);
+        $problems = [];
+        $stanzaMismatch = false;
+
+        if (self::hashOf($envelope) !== $recipients->envelopeSha256()) {
+            $problems[] = sprintf('%s.decrypt.key.age changed outside config-vault access (hash mismatch with %s.recipients.json)', $env, $env);
+        }
+
+        // Always checked, never masked by the hash: the hash does not cover the manifest, someone may have edited only the list.
+        // Without any key the envelope still tells for how many recipients it is wrapped.
+        $stanzas = self::stanzaCount($envelope);
+
+        if ($stanzas !== null && $stanzas !== $recipients->count()) {
+            $stanzaMismatch = true;
+            $problems[] = sprintf('%s.decrypt.key.age is wrapped for %d recipient(s), but %s.recipients.json lists %d', $env, $stanzas, $env, $recipients->count());
+        }
+
+        if ($problems === []) {
+            return null;
+        }
+
+        // A different number of recipients means the list was edited (or the envelope replaced): re-wrapping would
+        // grant access to whatever the list says, so the advice is to review first, not to sync.
+        return 'Vault: '.implode('; ', $problems).($stanzaMismatch
+            ? sprintf('. Review vault/%s.recipients.json and its git history (git log -p) before any re-wrap; it may have been edited to add someone.', $env)
+            : sprintf('; review the change, then run `config-vault access sync %s`.', $env));
+    }
+
+    /**
+     * Number of recipient stanzas ("-> type ...") in the header of an armored age file, null when it cannot be read
+     * (then nothing is claimed). age writes one stanza per recipient (X25519, ssh-ed25519, ssh-rsa, plugin types such as
+     * piv-p256); stanzas whose type contains "grease" (random filler other implementations may add) are not counted.
+     *
+     * @internal
+     */
+    public static function stanzaCount(string $armored): ?int
+    {
+        if (preg_match('/-----BEGIN AGE ENCRYPTED FILE-----\s*(.*?)\s*-----END AGE ENCRYPTED FILE-----/s', str_replace("\r\n", "\n", $armored), $m) !== 1) {
+            return null;
+        }
+
+        $binary = base64_decode(preg_replace('/\s+/', '', $m[1]) ?? '', true);
+
+        if ($binary === false || ! str_starts_with($binary, "age-encryption.org/v1\n")) {
+            return null;
+        }
+
+        $end = strpos($binary, "\n--- ");
+
+        if ($end === false) {
+            return null;
+        }
+
+        $count = 0;
+
+        foreach (explode("\n", substr($binary, 0, $end)) as $line) {
+            if (str_starts_with($line, '-> ') && ! str_contains(strtolower((string) strtok(substr($line, 3), ' ')), 'grease')) {
+                $count++;
+            }
+        }
+
+        return $count;
     }
 }

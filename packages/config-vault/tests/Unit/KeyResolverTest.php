@@ -2,14 +2,11 @@
 
 declare(strict_types=1);
 
-use KDuma\ConfigVault\AgeEnvelope;
-use KDuma\ConfigVault\AgeIdentities;
 use KDuma\ConfigVault\KeyCommand;
+use KDuma\ConfigVault\KeyEnvelope;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
-use KDuma\ConfigVault\UserConfig;
 use KDuma\ConfigVault\VaultException;
-use Symfony\Component\Process\ExecutableFinder;
 
 beforeEach(function (): void {
     $this->root = sys_get_temp_dir().'/vault-keys-'.bin2hex(random_bytes(4));
@@ -238,52 +235,72 @@ it('tells whether a key command is configured and whether the key is memoized', 
     rmdir($dir);
 });
 
-describe('age envelope', function (): void {
+/** An envelope that "decrypts" to a fixed key through a real KeyCommand, counting how often it was started. */
+final class FakeKeyEnvelope implements KeyEnvelope
+{
+    public int $starts = 0;
+
+    public function __construct(private readonly string $directory, private readonly string $key, private readonly bool $usable = true, private readonly string $script = 'printf %s "$0"') {}
+
+    public function usable(string $env): bool
+    {
+        return $this->usable;
+    }
+
+    public function setupHint(string $env): string
+    {
+        return " fake setup hint for {$env}.";
+    }
+
+    public function decrypt(string $env): string
+    {
+        $command = $this->start($env);
+        $command->wait();
+
+        return $command->output();
+    }
+
+    public function start(string $env, array $environment = []): KeyCommand
+    {
+        $this->starts++;
+
+        return KeyCommand::start(
+            $env,
+            ['sh', '-c', $this->script, $this->key],
+            $env.'.decrypt.key.age',
+            dirname($this->directory),
+            120,
+            $environment,
+            passStderr: false,
+            failure: fn (?int $exitCode, ?string $reason): VaultException => VaultException::envelopeFailed($env, $exitCode, $reason),
+        );
+    }
+}
+
+describe('envelope', function (): void {
     beforeEach(function (): void {
-        $this->bin = $this->root.'/bin';
-        mkdir($this->bin);
-        $this->path = (string) getenv('PATH');
         file_put_contents($this->dir.'/local.public.key', $this->pair->publicKey()."\n");
         file_put_contents($this->dir.'/local.decrypt.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\n");
-        file_put_contents($this->root.'/secret.txt', $this->pair->secretKey()."\n");
-        // a fake age: logs its arguments, prints the "decrypted" key, behaviour tuned by FAKE_AGE_MODE in the script
-        $this->fakeAge = function (string $body = 'cat '.'SECRET') {
-            file_put_contents($this->bin.'/age', "#!/bin/sh\necho \"\$@\" >> ".$this->bin."/calls\n".str_replace('SECRET', $this->root.'/secret.txt', $body)."\n");
-            chmod($this->bin.'/age', 0755);
-            putenv('PATH='.$this->bin.':'.$this->path);
-        };
-        mkdir($this->root.'/xdg/config-vault', 0777, true);
-        $this->envelope = function (bool $identities = true, int $timeout = 120): AgeEnvelope {
-            if ($identities) {
-                file_put_contents($this->root.'/xdg/config-vault/identities.txt', "# name: test\nAGE-SECRET-KEY-1ABC\n");
-            }
-
-            return new AgeEnvelope($this->dir, new AgeIdentities(new UserConfig(fn (string $k): ?string => $k === 'XDG_CONFIG_HOME' ? $this->root.'/xdg' : null)), $timeout);
-        };
-        $this->calls = fn (): int => is_file($this->bin.'/calls') ? count(file($this->bin.'/calls')) : 0;
+        $this->envelope = fn (bool $usable = true, ?string $key = null): FakeKeyEnvelope => new FakeKeyEnvelope($this->dir, $key ?? $this->pair->secretKey(), $usable);
     });
 
-    afterEach(fn () => putenv('PATH='.$this->path));
-
-    it('reads the key through the envelope and passes an argument array to age', function (): void {
-        ($this->fakeAge)();
+    it('reads the key through the envelope', function (): void {
         $resolver = new KeyResolver($this->dir, ($this->reader)([]));
-        $resolver->useEnvelope(($this->envelope)());
+        $resolver->useEnvelope($envelope = ($this->envelope)());
 
-        expect($resolver->resolve('local')?->publicKey())->toBe($this->pair->publicKey())
-            ->and(trim(file_get_contents($this->bin.'/calls')))->toBe('-d -i '.$this->root.'/xdg/config-vault/identities.txt '.$this->dir.'/local.decrypt.key.age');
+        expect($resolver->hasEnvelope())->toBeTrue()
+            ->and($resolver->resolve('local')?->publicKey())->toBe($this->pair->publicKey())
+            ->and($envelope->starts)->toBe(1);
     });
 
     it('ignores the envelope unless it is enabled', function (): void {
-        ($this->fakeAge)();
-        ($this->envelope)();
+        $envelope = ($this->envelope)();
 
         expect((new KeyResolver($this->dir, ($this->reader)([])))->resolve('local'))->toBeNull()
-            ->and(($this->calls)())->toBe(0);
+            ->and($envelope->starts)->toBe(0);
     });
 
     it('lets every other source win over the envelope', function (string $source): void {
-        ($this->fakeAge)('exit 9');
         $secret = $this->pair->secretKey();
         $file = $source === 'decrypt.key';
         $env = match ($source) {
@@ -294,14 +311,13 @@ describe('age envelope', function (): void {
         };
         $file && file_put_contents($this->dir.'/local.decrypt.key', $this->pair->secretKey());
         $resolver = new KeyResolver($this->dir, ($this->reader)($env));
-        $resolver->useEnvelope(($this->envelope)());
+        $resolver->useEnvelope($envelope = ($this->envelope)(key: 'would-not-match'));
 
         expect($resolver->resolve('local')?->publicKey())->toBe($this->pair->publicKey())
-            ->and(($this->calls)())->toBe(0);
+            ->and($envelope->starts)->toBe(0);
     })->with(['variable', 'command', 'generic key', 'decrypt.key']);
 
     it('falls back to the envelope when the generic key belongs to another pair', function (): void {
-        ($this->fakeAge)();
         $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY' => KeyPair::generate()->secretKey()]));
         $resolver->useEnvelope(($this->envelope)());
 
@@ -310,130 +326,56 @@ describe('age envelope', function (): void {
     });
 
     it('rejects an envelope holding a key of another pair', function (): void {
-        ($this->fakeAge)('echo '.escapeshellarg(KeyPair::generate()->secretKey()));
         $resolver = new KeyResolver($this->dir, ($this->reader)([]));
-        $resolver->useEnvelope(($this->envelope)());
+        $resolver->useEnvelope(($this->envelope)(key: KeyPair::generate()->secretKey()));
 
         $resolver->resolve('local');
     })->throws(VaultException::class, 'local.decrypt.key.age does not match');
 
-    it('does not run age without identities and points to the setup', function (): void {
-        ($this->fakeAge)();
+    it('does not use an envelope that is not usable and points to the CLI', function (): void {
         $resolver = new KeyResolver($this->dir, ($this->reader)([]));
-        $resolver->useEnvelope(($this->envelope)(identities: false));
+        $resolver->useEnvelope($envelope = ($this->envelope)(usable: false));
 
         expect($resolver->resolve('local'))->toBeNull()
-            ->and(($this->calls)())->toBe(0)
+            ->and($envelope->starts)->toBe(0)
             ->and($resolver->envelopeNeedsSetup('local'))->toBeTrue()
-            ->and(VaultException::missingKey('local', ['A'], false, true)->getMessage())->toContain('vault:yubikey setup')->toContain('config-vault yubikey setup')
-            ->and(VaultException::missingKeyForRewrap('local', false, true)->getMessage())->toContain('vault:yubikey setup')
-            ->and(VaultException::missingKey('local', ['A'])->getMessage())->not->toContain('yubikey');
-    });
-
-    it('fails clearly without the age binary', function (): void {
-        putenv('PATH='.$this->bin);
-        $resolver = new KeyResolver($this->dir, ($this->reader)([]));
-        $resolver->useEnvelope(($this->envelope)());
-
-        expect(fn () => $resolver->resolve('local'))->toThrow(VaultException::class, '"age" binary is not installed');
-    });
-
-    it('fails on a non-zero exit code without echoing the output', function (): void {
-        ($this->fakeAge)('echo TOPSECRET; exit 4');
-        $resolver = new KeyResolver($this->dir, ($this->reader)([]));
-        $resolver->useEnvelope(($this->envelope)());
-
-        try {
-            $resolver->resolve('local');
-            $this->fail('expected an exception');
-        } catch (VaultException $e) {
-            expect($e->getMessage())->toContain('(exit code 4)')->not->toContain('TOPSECRET');
-        }
-    });
-
-    it('fails on empty output and on a timeout', function (): void {
-        ($this->fakeAge)('true');
-        $resolver = new KeyResolver($this->dir, ($this->reader)([]));
-        $resolver->useEnvelope(($this->envelope)());
-        expect(fn () => $resolver->resolve('local'))->toThrow(VaultException::class, 'empty output');
-
-        ($this->fakeAge)('sleep 5');
-        $resolver = new KeyResolver($this->dir, ($this->reader)([]));
-        $resolver->useEnvelope(($this->envelope)(timeout: 1));
-        expect(fn () => $resolver->resolve('local'))->toThrow(VaultException::class, 'timed out after 1s');
-    });
-
-    it('does not hand VAULT_DECRYPTION_KEY* variables to age, whichever way they entered the process', function (): void {
-        ($this->fakeAge)('env > '.$this->root.'/child-env; cat '.$this->root.'/secret.txt');
-        $names = ['VAULT_DECRYPTION_KEY', 'VAULT_DECRYPTION_KEY_LOCAL', 'VAULT_DECRYPTION_KEY_COMMAND_LOCAL'];
-
-        foreach ($names as $name) {
-            putenv($name.'=leak-'.$name);
-            $_SERVER[$name] = $_ENV[$name] = 'leak-'.$name;
-        }
-
-        try {
-            $resolver = new KeyResolver($this->dir, ($this->reader)([]));
-            $resolver->useEnvelope(($this->envelope)());
-
-            expect($resolver->resolve('local')?->publicKey())->toBe($this->pair->publicKey());
-        } finally {
-            foreach ($names as $name) {
-                putenv($name);
-                unset($_SERVER[$name], $_ENV[$name]);
-            }
-        }
-
-        $childEnv = (string) file_get_contents($this->root.'/child-env');
-
-        expect($childEnv)->toContain('PATH=')->not->toContain('VAULT_DECRYPTION_KEY')->not->toContain('leak-');
-    });
-
-    it('hints at the missing age-plugin-yubikey when a YubiKey identity is stored', function (): void {
-        ($this->fakeAge)('exit 1');
-        $envelope = ($this->envelope)();
-        file_put_contents($this->root.'/xdg/config-vault/identities.txt', "AGE-PLUGIN-YUBIKEY-1ABC\n");
-        $resolver = new KeyResolver($this->dir, ($this->reader)([]));
-        $resolver->useEnvelope($envelope);
-
-        // only the fake bin and the directory of sh (the ExecutableFinder fallback runs `command -v`): a real
-        // age-plugin-yubikey installed on the machine must not make the test pass or fail
-        $sh = (new ExecutableFinder)->find('sh') ?? '/bin/sh';
-        putenv('PATH='.$this->bin.':'.dirname($sh)); // afterEach restores PATH, also when this expectation fails
-
-        expect(fn () => $resolver->resolve('local'))->toThrow(VaultException::class, 'age-plugin-yubikey is not installed');
+            ->and($resolver->envelopeHint('local'))->toBe(' fake setup hint for local.')
+            ->and(VaultException::missingKey('local', ['A'], false, $resolver->envelopeHint('local'))->getMessage())->toContain('fake setup hint for local.')->not->toContain('standalone CLI')
+            ->and(VaultException::missingKeyForRewrap('local', false, $resolver->envelopeHint('local'))->getMessage())->toContain('fake setup hint for local.')
+            ->and(VaultException::missingKey('local', ['A'])->getMessage())->not->toContain('yubikey')
+            ->and((new KeyResolver($this->dir, ($this->reader)([])))->envelopeHint('local'))
+            ->toContain('only the standalone CLI (`config-vault`) reads it')->toContain('VAULT_DECRYPTION_KEY_COMMAND_LOCAL')
+            ->and((new KeyResolver($this->dir, ($this->reader)([])))->envelopeHint('other'))->toBeNull();
     });
 
     it('drops a memoized null when the envelope is enabled', function (): void {
-        ($this->fakeAge)();
         $resolver = new KeyResolver($this->dir, ($this->reader)([]));
 
         expect($resolver->resolve('local'))->toBeNull()
             ->and($resolver->isResolved('local'))->toBeTrue();
 
-        $resolver->useEnvelope(($this->envelope)());
+        $resolver->useEnvelope($envelope = ($this->envelope)());
 
         expect($resolver->isResolved('local'))->toBeFalse()
             ->and($resolver->resolve('local')?->publicKey())->toBe($this->pair->publicKey());
 
-        $resolver->useEnvelope(($this->envelope)()); // idempotent, a found key stays memoized
+        $resolver->useEnvelope($envelope); // idempotent, a found key stays memoized
         expect($resolver->isResolved('local'))->toBeTrue()
-            ->and(($this->calls)())->toBe(1);
+            ->and($envelope->starts)->toBe(1);
     });
 
     it('may prompt only when the envelope would really be tried', function (): void {
         $off = new KeyResolver($this->dir, ($this->reader)([]));
         $on = new KeyResolver($this->dir, ($this->reader)([]));
-        $on->useEnvelope(($this->envelope)(identities: false));
-        $noIdentities = $on->mayPrompt('local');
+        $on->useEnvelope(($this->envelope)(usable: false));
+        $notUsable = $on->mayPrompt('local');
         $on->useEnvelope(($this->envelope)());
         $withKeyFile = new KeyResolver($this->dir, ($this->reader)([]));
         $withKeyFile->useEnvelope(($this->envelope)());
 
         expect($off->mayPrompt('local'))->toBeFalse()
-            ->and($noIdentities)->toBeFalse()
-            ->and($on->mayPrompt('local'))->toBeTrue()
-            ->and($on->mayPrompt('other'))->toBeFalse();
+            ->and($notUsable)->toBeFalse()
+            ->and($on->mayPrompt('local'))->toBeTrue();
 
         file_put_contents($this->dir.'/local.decrypt.key', $this->pair->secretKey());
 
@@ -453,9 +395,8 @@ describe('age envelope', function (): void {
     });
 
     it('starts the envelope in the background and memoizes the key on completion', function (): void {
-        ($this->fakeAge)('echo "touch your key" >&2; cat SECRET');
         $resolver = new KeyResolver($this->dir, ($this->reader)([]));
-        $resolver->useEnvelope(($this->envelope)());
+        $resolver->useEnvelope($envelope = ($this->envelope)());
 
         $command = $resolver->startAsync('local', ['SOME_VAR' => '1']);
         expect($command)->toBeInstanceOf(KeyCommand::class)->and($command->source())->toBe('local.decrypt.key.age');
@@ -465,34 +406,31 @@ describe('age envelope', function (): void {
         expect($pair->publicKey())->toBe($this->pair->publicKey())
             ->and($resolver->isResolved('local'))->toBeTrue()
             ->and($resolver->startAsync('local'))->toBeNull()
-            ->and(($this->calls)())->toBe(1);
+            ->and($envelope->starts)->toBe(1);
     });
 
     it('returns no async job for the envelope when it is not enabled or an earlier source wins', function (): void {
-        ($this->fakeAge)();
         $off = new KeyResolver($this->dir, ($this->reader)([]));
         $explicit = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_LOCAL' => $this->pair->secretKey()]));
-        $explicit->useEnvelope(($this->envelope)());
+        $explicit->useEnvelope($envelope = ($this->envelope)());
 
-        expect($off->startAsync('local'))->toBeNull()->and($explicit->startAsync('local'))->toBeNull()->and(($this->calls)())->toBe(0);
+        expect($off->startAsync('local'))->toBeNull()->and($explicit->startAsync('local'))->toBeNull()->and($envelope->starts)->toBe(0);
     });
 
     it('prefers the key command over the envelope when starting asynchronously', function (): void {
-        ($this->fakeAge)('exit 9');
         $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => 'printf %s '.escapeshellarg($this->pair->secretKey())]));
-        $resolver->useEnvelope(($this->envelope)());
+        $resolver->useEnvelope($envelope = ($this->envelope)(key: 'would-not-match'));
 
         $command = $resolver->startAsync('local');
         expect($command?->source())->toBe('VAULT_DECRYPTION_KEY_COMMAND_LOCAL');
         $command->wait();
 
-        expect($resolver->complete('local', $command)->publicKey())->toBe($this->pair->publicKey())->and(($this->calls)())->toBe(0);
+        expect($resolver->complete('local', $command)->publicKey())->toBe($this->pair->publicKey())->and($envelope->starts)->toBe(0);
     });
 
-    it('reports an async envelope failure as an envelope error with the stderr lines as detail', function (): void {
-        ($this->fakeAge)('echo "Invalid PIN (2 tries remaining)" >&2; echo TOPSECRET; exit 1');
+    it('reports a failing envelope as an envelope error and memoizes nothing', function (): void {
         $resolver = new KeyResolver($this->dir, ($this->reader)([]));
-        $resolver->useEnvelope(($this->envelope)());
+        $resolver->useEnvelope(new FakeKeyEnvelope($this->dir, 'x', script: 'echo "Invalid PIN (2 tries remaining)" >&2; echo TOPSECRET; exit 1'));
         $command = $resolver->startAsync('local');
         $command->wait();
 
@@ -505,41 +443,6 @@ describe('age envelope', function (): void {
         }
 
         expect($resolver->isResolved('local'))->toBeFalse();
-    });
-
-    it('adds the plugin hint to an async failure', function (): void {
-        ($this->fakeAge)('exit 1');
-        $envelope = ($this->envelope)();
-        file_put_contents($this->root.'/xdg/config-vault/identities.txt', "AGE-PLUGIN-YUBIKEY-1ABC\n");
-        $resolver = new KeyResolver($this->dir, ($this->reader)([]));
-        $resolver->useEnvelope($envelope);
-        putenv('PATH='.$this->bin.':'.dirname((new ExecutableFinder)->find('sh') ?? '/bin/sh')); // age-plugin-yubikey may be installed on the machine running the tests (e.g. Homebrew)
-        $command = $resolver->startAsync('local');
-        $command->wait();
-
-        expect(fn () => $resolver->complete('local', $command))->toThrow(VaultException::class, 'age-plugin-yubikey is not installed');
-    });
-
-    it('fails immediately when age is missing for an async start', function (): void {
-        putenv('PATH='.$this->bin);
-        $resolver = new KeyResolver($this->dir, ($this->reader)([]));
-        $resolver->useEnvelope(($this->envelope)());
-
-        expect(fn () => $resolver->startAsync('local'))->toThrow(VaultException::class, '"age" binary is not installed');
-    });
-
-    it('times out and reports empty output of an async envelope', function (): void {
-        ($this->fakeAge)('exec sleep 5');
-        $resolver = new KeyResolver($this->dir, ($this->reader)([]));
-        $resolver->useEnvelope(($this->envelope)(timeout: 1));
-        $command = $resolver->startAsync('local');
-        $command->wait();
-        expect(fn () => $resolver->complete('local', $command))->toThrow(VaultException::class, 'timed out after 1s');
-
-        ($this->fakeAge)('true');
-        $command = $resolver->startAsync('local');
-        $command->wait();
-        expect(fn () => $resolver->complete('local', $command))->toThrow(VaultException::class, 'empty output');
     });
 });
 

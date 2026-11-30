@@ -44,6 +44,37 @@ final class OutputSafe
         return substr_count(self::clean($text, "\0"), "\0");
     }
 
+    /** Cuts to at most $width display columns with an ellipsis; built only on mb_ functions that symfony/polyfill-mbstring provides. */
+    public static function truncate(string $text, int $width): string
+    {
+        if (mb_strwidth($text, 'UTF-8') <= $width) {
+            return $text;
+        }
+
+        $ellipsis = "\u{2026}";
+        $room = $width - mb_strwidth($ellipsis, 'UTF-8');
+
+        if ($room < 0) {
+            return '';
+        }
+
+        $out = '';
+        $used = 0;
+
+        for ($i = 0, $n = mb_strlen($text, 'UTF-8'); $i < $n; $i++) {
+            $char = mb_substr($text, $i, 1, 'UTF-8');
+            $w = mb_strwidth($char, 'UTF-8');
+
+            if ($used + $w > $room) {
+                break;
+            }
+            $out .= $char;
+            $used += $w;
+        }
+
+        return $out.$ellipsis;
+    }
+
     private static function isUtf8(string $text): bool
     {
         return function_exists('mb_check_encoding') ? mb_check_encoding($text, 'UTF-8') : preg_match('//u', $text) === 1;

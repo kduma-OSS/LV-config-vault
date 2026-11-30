@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 use Tests\CliProject;
 use Tests\EditorSession;
+use Tests\TestCase;
+
+uses(TestCase::class)->in('Integration');
 
 /** A temporary project directory (cwd of the CLI) with the CLI run against the sources. */
 function project(): CliProject

@@ -43,7 +43,7 @@ class ListCommand extends VaultCommand
                         ($entry->encrypted ? 'encrypted' : 'plain').($mark ? ' (?)' : ''),
                         OutputSafe::message($entry->layer),
                         $entry->overriddenByEnvironment ? 'yes' : '',
-                        OutputSafe::message(TuiCommand::truncate(str_replace("\n", ' ⏎ ', $entry->comment ?? ''), 60)),
+                        OutputSafe::message(OutputSafe::truncate(str_replace("\n", ' ⏎ ', $entry->comment ?? ''), 60)),
                     ];
                 },
                 $entries,

@@ -13,9 +13,9 @@ namespace KDuma\ConfigVault;
  *                                          {E}.public.key (or there is no such file), otherwise ignored
  *                                          (ignoredGenericKey() tells, for the "no key" message)
  *  4. vault/{E}.decrypt.key                must match
- *  5. vault/{E}.decrypt.key.age            read with the user's age identities (identities.txt, e.g. a YubiKey; may ask
- *                                          for a PIN or touch); only after useEnvelope(), which vault commands call and
- *                                          the application boot never does
+ *  5. an envelope (KeyEnvelope, e.g. the CLI's age envelope over vault/{E}.decrypt.key.age with the user's identities;
+ *                                          may ask for a PIN or touch); only after useEnvelope(), which interactive tools
+ *                                          call and the application boot never does
  *
  * Memoized per env.
  */
@@ -30,7 +30,7 @@ final class KeyResolver
     /** @var array<string, true> */
     private array $ignoredGeneric = [];
 
-    private ?AgeEnvelope $envelope = null;
+    private ?KeyEnvelope $envelope = null;
 
     public function __construct(
         private readonly string $vaultDirectory,
@@ -77,8 +77,8 @@ final class KeyResolver
         return array_key_exists($env, $this->resolved);
     }
 
-    /** Enables source 5 (the age envelope). Memoized "no key" results are dropped, they may have been found before the envelope was on. */
-    public function useEnvelope(AgeEnvelope $envelope): void
+    /** Enables source 5 (an envelope, e.g. the CLI's age envelope). Memoized "no key" results are dropped, they may have been found before the envelope was on. */
+    public function useEnvelope(KeyEnvelope $envelope): void
     {
         $this->envelope = $envelope;
         $this->resolved = array_filter($this->resolved, static fn (?KeyPair $pair): bool => $pair !== null);
@@ -101,7 +101,7 @@ final class KeyResolver
     /**
      * The source of $env's key when it is one that may prompt, walking the sources in find()'s order without running anything.
      *
-     * @return array{0: string, 1: string}|null [variable name, command] for a key command, ['envelope', ''] for the age envelope
+     * @return array{0: string, 1: string}|null [variable name, command] for a key command, ['envelope', ''] for the envelope
      */
     private function promptingSource(string $env): ?array
     {
@@ -143,12 +143,27 @@ final class KeyResolver
         return ($this->envelope?->usable($env) ?? false) ? ['envelope', ''] : null;
     }
 
-    /** True when {env}.decrypt.key.age exists but cannot be read here (no envelope enabled or no identities): for the "no key" message. */
+    /** True when {env}.decrypt.key.age exists but cannot be read here (no envelope enabled or an unusable one). */
     public function envelopeNeedsSetup(string $env): bool
     {
-        return Vault::isValidName($env)
-            && is_file($this->vaultDirectory.'/'.$env.'.decrypt.key.age')
-            && ! ($this->envelope?->usable($env) ?? false);
+        return $this->envelopeHint($env) !== null;
+    }
+
+    /**
+     * For the "no key" message: null when there is no {env}.decrypt.key.age or the envelope can be used; otherwise why it cannot
+     * (the envelope's own setupHint(), or, without an envelope (the application, the plugin), that only the CLI reads it).
+     */
+    public function envelopeHint(string $env): ?string
+    {
+        if (! Vault::isValidName($env) || ! is_file($this->vaultDirectory.'/'.$env.'.decrypt.key.age')) {
+            return null;
+        }
+
+        if ($this->envelope === null) {
+            return VaultException::envelopeSetupHint($env);
+        }
+
+        return $this->envelope->usable($env) ? null : $this->envelope->setupHint($env);
     }
 
     /** Drops the memoized key pairs of $env (null = all), so the next resolve() looks the key up again (key commands run again). */
@@ -273,12 +288,12 @@ final class KeyResolver
     }
 
     /**
-     * Starts what resolve($env) would run (the key command, else the age envelope) without waiting for it (finish with complete()).
+     * Starts what resolve($env) would run (the key command, else the envelope) without waiting for it (finish with complete()).
      * Null when nothing would prompt: the key is memoized already or comes from somewhere else.
      *
      * @param  array<string, string>  $environment  added to the environment of the command
      *
-     * @throws VaultException when the envelope cannot even be started (no age binary)
+     * @throws VaultException when the envelope cannot even be started (e.g. a missing binary)
      */
     public function startAsync(string $env, array $environment = []): ?KeyCommand
     {

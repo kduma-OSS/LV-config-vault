@@ -23,13 +23,14 @@ final class EditorSession
     public string $transcript = '';
 
     /**
-     * @param  string|null  $binary  Script or PHAR to run; default: the entry script of this checkout
+     * @param  string|null  $binary  Script or PHAR to run, with the command line of the CLI (a test script, e.g. tests/Fixtures/edit-server.php, may stand in); default: the entry script of this checkout
      * @param  list<string>  $options  more options of `edit`, e.g. --reveal
+     * @param  array<string, string>  $env  added to the environment of the child
      */
-    public function __construct(string $vaultDirectory, ?string $binary = null, string $cwd = '/', array $options = [])
+    public function __construct(string $vaultDirectory, ?string $binary = null, string $cwd = '/', array $options = [], array $env = [])
     {
         $binary ??= dirname(__DIR__).'/config-vault';
-        $this->process = new Process([PHP_BINARY, $binary, '--no-ansi', '--no-interaction', 'edit', '--idle=1', '--port=0', '--vault-dir='.$vaultDirectory, ...$options], $cwd, null, null, 60);
+        $this->process = new Process([PHP_BINARY, $binary, '--no-ansi', '--no-interaction', 'edit', '--idle=1', '--port=0', '--vault-dir='.$vaultDirectory, ...$options], $cwd, $env === [] ? null : $env, null, 60);
         $this->process->start();
 
         $deadline = microtime(true) + 30;

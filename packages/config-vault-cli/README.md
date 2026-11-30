@@ -1,7 +1,9 @@
 # Config Vault CLI
 
-Standalone command line tool for the [config vault](../../README.md): the same commands as the `vault:*` Artisan commands of
-[`kduma/laravel-config-vault`](../laravel-config-vault/README.md), for any project that has a `vault/` directory, with or without Laravel.
+Standalone command line tool for the [config vault](../../README.md), for any project that has a `vault/` directory, with or without Laravel.
+It is the superset of the Artisan commands of [`kduma/laravel-config-vault`](../laravel-config-vault/README.md): the day-to-day commands the plugin also has
+(`set`, `comment`, `remove`, `show`, `export`, `check`), plus the authoring commands that do not belong in a production application
+(`keys`, `access`, `yubikey`, `edit`, `tui`). It reads and writes the same vault files and accepts the same key sources, plus the age envelope.
 It is a [Laravel Zero](https://laravel-zero.com) 13 application shipped as one PHAR (`config-vault`).
 
 Requirements: PHP 8.5+ with `ext-sodium`, `ext-dom`, `ext-fileinfo`, `ext-filter`, `ext-iconv`, `ext-json`, `ext-pcre`, `ext-phar` and `ext-tokenizer`
@@ -68,17 +70,20 @@ The editor sends an in-memory page key in the `X-Vault-Page` header alongside it
 
 | Command | Same as | Description |
 | --- | --- | --- |
-| `keys` | `vault:keys` | Generate (or rotate) the key pair of an environment |
-| `access` | `vault:access` | Named age recipients of an environment (`list`, `add`, `remove`, `init`, `sync`); every re-wrap shows the full list and asks (`--force` skips; refuses with `--no-interaction` otherwise) |
+| `keys` | CLI only | Generate (or rotate) the key pair of an environment |
+| `access` | CLI only | Named age recipients of an environment (`list`, `add`, `remove`, `init`, `sync`); every re-wrap shows the full list and asks (`--force` skips; refuses with `--no-interaction` otherwise) |
 | `set` | `vault:set` | Set a value (encrypted unless `--plain`); `--comment=` sets, changes (empty: removes) or keeps the comment |
 | `comment` | `vault:comment` | Set, change or remove the comment of a variable in one layer (the value is not touched, no private key needed) |
 | `remove` | `vault:remove` | Remove a value from a layer, with the comment lines directly above it |
 | `show` | `vault:list` | List the effective entries, their layers and comments (`list` is the built-in command listing commands) |
 | `export` | `vault:export` | Export the merged, decrypted vault |
 | `check` | `vault:check` | Check consistency (and decryptability with `--decrypt`) |
-| `tui` | `vault:tui` | Terminal UI of the vault (table, edit, comment, add, sections, review and save); `--reveal` allows revealing single secrets; needs a terminal (TTY) |
-| `yubikey` | `vault:yubikey` | `setup` saves the identities of your YubiKey (age-plugin-yubikey) into the identities file and prints your recipient, `status` shows what is set up; needs no vault or key |
-| `edit` | `vault:edit` | Local web editor of the vault (`--open`, `--idle=`, `--port=`, `--reveal`, `--key-ttl=`); needs no private key and never shows secrets unless `--reveal` |
+| `tui` | CLI only | Terminal UI of the vault (table, edit, comment, add, sections, review and save); `--reveal` allows revealing single secrets; needs a terminal (TTY) |
+| `yubikey` | CLI only | `setup` saves the identities of your YubiKey (age-plugin-yubikey) into the identities file and prints your recipient, `status` shows what is set up; needs no vault or key |
+| `edit` | CLI only | Local web editor of the vault (`--open`, `--idle=`, `--port=`, `--reveal`, `--key-ttl=`); needs no private key and never shows secrets unless `--reveal` |
+
+`keys`, `access`, `yubikey`, `edit` and `tui` are CLI only: the Laravel package has no equivalent artisan command (the `vault:*` commands it removed are listed in the
+[plugin README](../laravel-config-vault/README.md#authoring-with-the-cli)).
 
 `config-vault help <command>` shows every argument and option, `config-vault --version` the version of the tool.
 
@@ -93,7 +98,7 @@ vault, it works with every command. The **project directory** is the parent of t
 Same order as in Laravel (first match wins): `VAULT_DECRYPTION_KEY_{ENV}`, `VAULT_DECRYPTION_KEY_COMMAND_{ENV}`, `VAULT_DECRYPTION_KEY`,
 `vault/{env}.decrypt.key`, then `vault/{env}.decrypt.key.age` read with your age identities from `~/.config/config-vault/identities.txt`
 (`$XDG_CONFIG_HOME/config-vault/`, Windows `%APPDATA%\config-vault\`; a plain age identity file, for a YubiKey
-`config-vault yubikey setup` fills it for a YubiKey, or by hand `age-plugin-yubikey --identity >> ~/.config/config-vault/identities.txt` and `chmod 600`). The envelope may ask for a PIN or touch
+`config-vault yubikey setup` fills it, or by hand `age-plugin-yubikey --identity >> ~/.config/config-vault/identities.txt` and `chmod 600`). The envelope may ask for a PIN or touch
 once per command (nothing is cached on disk), `tui --reveal` and `edit --reveal` keep the key in memory. The variables come from the real environment or from the `.env` of the project, read exactly like
 `artisan` does (real environment variables win over `.env`, `.env.{APP_ENV}` is read too). `APP_ENV` and `VAULT_VARIANT` are the defaults
 of `check --decrypt`.
@@ -102,6 +107,283 @@ of `check --decrypt`.
 > exactly as `artisan vault:*` would do. Only run `config-vault` in repositories you trust.
 
 A malformed `.env` stops the command with `The environment file is invalid!` and the parser message.
+
+## Key management
+
+`config-vault keys ENV` generates the key pair of an environment. It creates `vault/` and `vault/.gitignore` when they are missing and writes
+`{env}.public.key` (committed) and the private key:
+
+- to `{env}.decrypt.key` (0600, git-ignored) by default, or
+- with `--wrap-age` only encrypted to `{env}.decrypt.key.age` (needs the `age` binary; the file may be committed, it is useless without an age identity).
+- The private key is printed only with `--wrap-age` (servers need the value) or `--show`.
+- An empty `--wrap-age=` value (typically an unset shell variable) is an error and writes nothing; it never falls back to a plain `{env}.decrypt.key`.
+- It refuses when `{env}.public.key` already exists (use `--rotate` or `--force`). `--rotate` re-encrypts every layer of the
+  environment with a new key pair; `--force` overwrites the pair without rotating, so existing secrets become unreadable (the command asks first).
+- `--rotate` needs the old key (resolved as usual, so the age envelope may ask for a PIN or touch). Everything is computed in memory first, so an error before
+  writing changes nothing. The writes then go in order: private key, layers, public key. The old private key is kept as `{env}.decrypt.key.bak` until the
+  rotation succeeds. If a write fails midway, the command says how to recover (`git checkout -- vault/`, then restore the key from the `.bak` file).
+- Rotation, `--rewrap`, `access` and the editor's save take the same exclusive lock on `vault/.vault-lock` (git-ignored, never deleted), so two writers never interleave.
+
+### Rotation order
+
+Rotation runs locally, on a machine that still has the old key available:
+
+```bash
+config-vault keys production --rotate --wrap-age=age1... --wrap-age=age1...
+```
+
+For an environment managed by `config-vault access` leave out `--wrap-age`: the recipients come from `vault/{env}.recipients.json`, you see the list and confirm it, and the hash in the manifest is updated.
+
+Order matters:
+
+1. Rotate, verify with `config-vault show production --reveal` (the CLI reads a new `{env}.decrypt.key.age` with your identities, so no other key source is needed), commit the changed `vault/` files.
+2. Merge or rebase branches that add secrets onto the rotated branch and run `config-vault check` (it detects ciphertexts of the old key).
+3. Pause auto-deploy, **first** set the new private key on the servers (old cached config keeps working), **then** deploy the rotated commit.
+   The reverse order leaves a server with the new vault and the old key.
+
+### Re-wrapping without rotating (`--rewrap`)
+
+`config-vault keys production --rewrap --wrap-age=age1yubikey1... --wrap-age=age1backup...` re-encrypts the **current** private key for a complete recipient set into
+`{env}.decrypt.key.age`, without rotating: the key pair, the secrets and the servers' `VAULT_DECRYPTION_KEY` stay as they are, and the key is not printed.
+It resolves the key through the usual sources (a YubiKey may ask for a PIN or touch). It needs at least one non-empty `--wrap-age` and cannot be combined with
+`--rotate`, `--force` or `--show`. A plain `{env}.decrypt.key` is kept (the command warns about it).
+
+- Add a second YubiKey (backup): rewrap with all recipients (`--wrap-age` repeated; the recipient of each key comes from `age-plugin-yubikey --list`).
+- Remove one: rewrap without it. This does not revoke it, the old `.age` file stays in git history: after a loss or compromise, rotate (`--rotate`).
+- Several identity files can be concatenated for `age -d -i` (one per YubiKey).
+
+## Named recipients
+
+An environment can name the age recipients that can read its `{env}.decrypt.key.age`. They are listed in the committed `vault/{env}.recipients.json`
+(its format is described in the [core package](../config-vault/README.md); the hash in it is the sha256 of the `.age` file), so "add a backup token" does not mean
+recalling the list from memory. The key pair, the secrets and the servers' `VAULT_DECRYPTION_KEY` never change.
+
+| Action | Does |
+| --- | --- |
+| `access list {env}` | Names and recipients; warns when the hash does not match the envelope. Needs no key. |
+| `access add {env} {name} {recipient}` | Adds a recipient. |
+| `access remove {env} {name}` | Removes one (refuses the last; warns when one is left: no backup). Does not revoke it, see below. |
+| `access init {env} {name=recipient}...` | Starts managing an environment. With an existing envelope (or a plain `.decrypt.key`, which is kept) it wraps the current key for the list; without a key pair it generates one and prints the private key once like `keys --wrap-age`. Refuses when a manifest exists. |
+| `access sync {env}` | Re-wraps for exactly the manifest's list (repair after an interrupted write or a merge conflict). |
+
+```bash
+config-vault access init production krystian=age1yubikey1... krystian-backup=age1...   # migrate an existing envelope
+config-vault access add production ci-bot age1...
+config-vault access remove production krystian-backup
+```
+
+Every operation that re-wraps (`add`, `remove`, `init`, `sync`, and `keys --rotate` or `--rewrap` of a managed environment) prints the **complete resulting list**
+(name and recipient) and asks for confirmation; `--force` skips the question. With `--no-interaction` and no `--force` it refuses, and declining writes nothing.
+`add`, `remove`, `sync` and `keys` also say that the list comes from the manifest as it is in the working tree, and inside a git repository every entry that differs
+from the manifest in `HEAD` is marked (`NEW`, `CHANGED ... (was ...)` for another recipient under an existing name, `REMOVED`).
+
+Before any re-wrap the CLI checks the manifest against the envelope (the problems `config-vault check` reports: hash mismatch, a different number of recipient
+stanzas than listed). While such a problem exists, `add`, `remove` and `keys --rotate`/`--force` refuse outright (the list may contain someone you did not add:
+review `git diff` / `git log -p` of the manifest). Only an interactive `access sync` (or `keys --rewrap`) can re-wrap then: it prints the problem and asks a question
+that names it; `--force` and `--no-interaction` do not apply to it. If the manifest changes while you are confirming, the command aborts without writing. The current key
+is resolved as usual (the age envelope may ask for a PIN or touch), age runs first and a failure changes nothing; then the envelope is written, then the manifest,
+under the vault lock. If that is interrupted (or a merge mixes two branches) `config-vault check` reports a hash mismatch; `config-vault access sync` repairs it.
+
+`keys` of a managed environment takes its recipients from the manifest (`--rotate` and `--force` need no `--wrap-age`); an explicit `--wrap-age` is accepted only when
+it equals the manifest set. Under `--no-interaction` a managed `keys` run refuses ("run it interactively") and writes nothing. Environments without a manifest behave
+as described in [Key management](#key-management).
+
+Removing a recipient does not revoke it: the old envelope stays in git history. After a loss or compromise rotate the key (`keys --rotate`).
+
+## YubiKey
+
+`config-vault yubikey setup` saves the identities of your YubiKey into your identities file, see [The age envelope and identities.txt](#the-age-envelope-and-identitiestxt).
+It is a per-user command: it needs no vault, no key and no environment (it works outside a project too).
+
+- `setup` (default) needs the `age` and `age-plugin-yubikey` binaries (it prints install links when one is missing) and asks the plugin (`age-plugin-yubikey --identity`)
+  for the identities on the connected YubiKeys. A multiselect lets you choose which to save (those already in the file are marked and adding them again changes nothing).
+  They are appended to `identities.txt` as `# name: yubikey-<serial>-slot<slot>`, `# recipient: age1yubikey1...` and the `AGE-PLUGIN-YUBIKEY-1...` line, existing entries
+  untouched (the file is created with mode 0600).
+  Then it prints the path of the file and your recipient(s) `age1yubikey1...` (public): send them to the vault admin, who grants access per environment with
+  `config-vault access add <env> yubikey-<serial>-slot<slot> age1yubikey1...` (one line per saved recipient). Environments without `vault/{env}.recipients.json`
+  are re-wrapped with `config-vault keys <env> --rewrap --wrap-age=<every recipient>` (the complete set).
+  When the token holds no age identity, it offers to run the plugin's own setup wizard (needs a terminal), then detects again.
+  Ctrl+C or an empty selection saves nothing.
+- With `--no-interaction` nothing is asked: the command saves the only identity found, or the one `--serial` / `--slot` narrow it down to (`--slot` is 1 to 20);
+  zero or several matches are an error (the message lists them).
+- `status` never touches the token and never runs `age-plugin-yubikey`: it prints the identities file (path, existence, a warning when its mode is looser than 0600 on POSIX),
+  the stored identities (name, recipient when known, kind: YubiKey / age X25519 / other plugin; identity lines are never printed), whether `age` and `age-plugin-yubikey`
+  are on `PATH` (with a warning when a plugin identity is stored but the plugin is missing: age then fails instead of trying your other identities) and the
+  environments of the vault that have a `{env}.decrypt.key.age`. For each of those it says whether the environment is managed (has a `vault/{env}.recipients.json`) and
+  whether one of your stored identities is listed in it (`production: managed, you are listed as "krystian"`, `managed, none of your identities is listed (only those
+  with a known recipient are compared)`, `no recipients manifest`, or `invalid recipients manifest (run config-vault check)`). The manifest is read only; the envelope is never opened.
+
+Setting it up by hand (same result as `yubikey setup`):
+
+```bash
+mkdir -p ~/.config/config-vault
+age-plugin-yubikey --identity >> ~/.config/config-vault/identities.txt
+chmod 600 ~/.config/config-vault/identities.txt
+```
+
+`age` tries the identities in file order; an `AGE-PLUGIN-YUBIKEY-1...` line needs `age-plugin-yubikey` installed even when another identity would match.
+On macOS without a usable `LANG`, age-plugin-yubikey 0.5 crashes on a system locale with a region override; the CLI sets `LANG=en_US.UTF-8` for age and the plugin in that case.
+Plain `age-keygen` identities work too (no hardware needed). Keep at least two recipients (a second YubiKey or an offline age key).
+
+## The age envelope and identities.txt
+
+`vault/{env}.decrypt.key.age` holds the private key of the environment, encrypted for [age](https://github.com/FiloSottile/age) recipients (typically a YubiKey).
+Creating it needs the `age` binary (`keys --wrap-age`, `access`, `keys --rewrap`). **Reading it is done by the CLI only**, with your age identities:
+
+- `identities.txt` lives in `$XDG_CONFIG_HOME/config-vault/`, else `~/.config/config-vault/`, else (Windows) `%APPDATA%\config-vault\`. Empty variables count as unset.
+- It is a plain age identity file, each identity optionally preceded by `# name: ...` and `# recipient: ...` comments. `config-vault yubikey setup` appends to it
+  (without duplicates, mode 0600); you can also edit it by hand.
+- A source earlier in the [key order](#where-the-private-key-comes-from) (variable, key command, `VAULT_DECRYPTION_KEY`, `vault/{env}.decrypt.key`) that provides the key
+  means the envelope is not touched.
+- Every command that needs the private key reads the envelope this way: `show --reveal`, `export`, `check --decrypt`, `keys --rotate` and `keys --rewrap`, `access`
+  (it re-wraps the key), and the reveal of `edit --reveal` and `tui --reveal`.
+- Every such command is a new process, so it asks for the PIN and the touch again; the key is not cached on disk. For many reads use `tui --reveal` or `edit --reveal`
+  (one resolution, kept in memory).
+
+**The Laravel application never uses the envelope.** Neither the application boot nor `php artisan vault:*` discover or read it, so the envelope never makes `artisan serve`, php-fpm,
+queue workers or `migrate` wait for a PIN or a touch. `vault:list --reveal`, `vault:export` and `vault:check --decrypt` need one of the other key sources, for example a key command
+in a local `.env` (never committed):
+
+```dotenv
+VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION="age -d -i ~/.config/age/yubikey-identity.txt vault/production.decrypt.key.age"
+```
+
+Such a key command also runs at boot whenever an encrypted value is loaded, and with a YubiKey it blocks until the PIN or touch is given: keep it to developer machines, never unattended servers, queue workers or CI.
+
+`gpg -d vault/production.decrypt.key.gpg`, `op read 'op://Vault/production/private-key'` and `security find-generic-password -s my-vault-production -w` work the same way.
+The key command runs in the background in the web editor, which asks for the PIN and the touch in the browser; other commands keep asking in the terminal.
+
+## Web editor
+
+`config-vault edit` starts a local web editor for the vault: a spreadsheet of names × layers (`default`, then each environment and its variants) with preview, diff
+and save. It prints a one-time URL (`http://127.0.0.1:<port>/?token=...`) and needs no private key. Secrets are write-only by default: no plaintext and no
+private key is sent to the browser.
+
+- It listens on `127.0.0.1` only. `--open` also opens the URL in the browser (`open`, `xdg-open` or `start`; if that fails you get a hint). It opens a temporary local
+  launcher file (private directory, mode 0600, removed when the editor stops) that redirects to the URL, so the one-time token never appears in process arguments.
+- `--idle` is the number of minutes (1 to 1440) without a successful authenticated API request after which it stops (the open page pings the server while changes are
+  queued). `--port` is a fixed port (0 = random). Stop it with the Quit button, Ctrl+C or by waiting. It refuses to start without a vault.
+- `--reveal` allows revealing single secrets one at a time in the browser. It needs the private key, found like everywhere else, including key commands, which run in the
+  background (see [below](#key-commands-pin-and-yubikey-in-the-browser)); it prints a warning when on. `--key-ttl` is the number of minutes the key stays in memory after the
+  last reveal (1 to 1440, default 5).
+- The editor sends an in-memory page key in the `X-Vault-Page` header alongside its session cookie on every API request, including CSV downloads. After refreshing the tab,
+  restart `config-vault edit` and open the new URL.
+
+Comments are shown under the value of each cell (of the layer's own entry; inherited cells show the comment of the layer they come from). The comment button of a
+cell edits its comment; a new variable or a cell without its own value can take a comment with its value. A comment is public text: it is never encrypted.
+
+Row order: the names of `default.env` in file order, then the names not seen yet in order of first appearance, going through `{env}.env` and its variants,
+environment after environment. A row takes its section and comments from the first layer that defines it.
+
+### Matrix model
+
+The editor and the TUI share one model (the matrix, `App\Matrix\VaultMatrix` in the CLI sources), built without any private key: names × layers.
+Inheritance is `{env}.{variant}` -> `{env}` -> `default`. Only plain values are exposed; encrypted cells carry `kid` and fingerprint only, so the model cannot leak a
+secret. A plain value that is not valid UTF-8 is shown read-only and the editor refuses (422) to set or remove such a key, so its bytes are never overwritten through
+the editor. A layer that cannot be read is a column with `editable = false` and a `reason`, and contributes no values.
+
+### Security model
+
+- Listens on `127.0.0.1` only (never `0.0.0.0` or `::`), one process, `Connection: close`, at most 16 connections.
+- The `Host` header must be exactly `127.0.0.1:<port>` or `localhost:<port>` (421 otherwise: DNS rebinding). A present `Origin` must equal `http://<Host>` (403 otherwise; `null` too).
+- The start URL carries a one-time token (32 random bytes). `GET /?token=...` exchanges it for an `HttpOnly; SameSite=Strict` session cookie and invalidates it; the answer is the editor page itself (200) rather than a redirect, because browsers withhold `SameSite=Strict` cookies from a redirect that follows a cross-site navigation (e.g. the `--open` launcher file), and the page removes the token from the address bar. A wrong or used token gets 403 (a redirect to `/` if the browser already has the session).
+  Subsequent requests for the editor page, JavaScript and stylesheet require the session cookie (401 if missing or invalid).
+- Only the exchange HTML contains an independent 32-byte page key in `<meta name="vault-page" content="...">`. JavaScript removes the element and keeps the key in memory. Every `/api/*` request requires both the session cookie and the `X-Vault-Page` header (401 if either credential is missing or invalid). Browsers send cookies to other services on the same host across ports. The page key prevents those services from using the cookie to access the API. Reloading loses the key, so restart the editor to get a fresh one.
+- `POST` needs `Content-Type: application/json` (415) and the `X-Vault-CSRF` header with the session's CSRF token (403).
+- Every response carries `Cache-Control: no-store`, a strict `Content-Security-Policy` (`default-src 'self'; frame-ancestors 'none'; ...`), `X-Content-Type-Options`, `Referrer-Policy: no-referrer`,
+  `X-Frame-Options: DENY` and the `Cross-Origin-*` policies. Only `GET` and `POST`; no `Transfer-Encoding`.
+- Limits: header block 16 KiB, body 1 MiB (decided from `Content-Length` before reading), 10 s to send a request. The server stops after 15 minutes (configurable) without a successful authenticated API request,
+  on `POST /api/quit` and on SIGINT/SIGTERM. It never logs requests.
+- Saving is a preview/save flow: changes are rendered per file (comments preserved), compared by etag with the files on disk (409 when they changed), and the result is validated with
+  `config-vault check` logic on a temporary copy (without any private key; the checks before and after the edit see the same files, symbolic links to layer files are left out, `.gitignore` and `*.public.key` are read by content);
+  only problems introduced by the change block the save (422). A save is all-or-nothing across files: under an exclusive lock on `vault/.vault-lock` (gitignored by `.vault-*`, never deleted) the etags are checked
+  again, every file is staged in a temporary file and then renamed; when a rename fails the files already replaced are restored and the save fails with "nothing was saved". Concurrent saves are serialised by the lock,
+  the later one gets a 409. The UI saves exactly the changes that the shown preview was made from: any change of the queue after the preview closes it and requires a new preview.
+
+### Reveal (opt-in)
+
+The reveal path is the single place that decrypts one cell; the web editor and the terminal UI (`tui --reveal`) both use it. It accepts only a column of the matrix (never `default`),
+refuses a symbolic link, decrypts only the column's own encrypted entry (an inherited value must be revealed in the column that defines it) and its messages never contain values.
+Without `--reveal` the route `POST /api/reveal` does not exist (404, exactly like any unknown route), and no private key is ever looked up.
+
+- A reveal decrypts exactly one entry: the encrypted value in the column's own layer file, with the key of that environment. Inherited cells must be revealed in the column
+  that defines them; plain, missing and `default` cells and a missing key are 422 (messages never contain values). The plaintext is only in that one `200 {column, name, value}` response
+  (`Cache-Control: no-store`); it is never in the matrix, a preview, the CSV export, a log line or an error. Private keys are never sent.
+- The one-shot reveal key: `/api/matrix` returns `reveal: true|false` and, only in the first matrix response of the editor session, a random `revealKey` (32 bytes, base64url). Every
+  reveal needs it in the `X-Vault-Reveal` header (`hash_equals`; missing or wrong is 403 with an empty body). The UI keeps it in memory only. Subsequent matrix responses omit the reveal key.
+- Key TTL: the resolved private keys are memoized by the key resolver; when `--key-ttl` minutes pass after the last reveal (checked on the server's 1 s tick) and when the editor exits (any reason),
+  they are forgotten, and the next reveal looks the key up again (so a key command runs again). PHP strings cannot be wiped reliably, the references are only dropped.
+- Key commands (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`) and the age envelope do not block the editor: a reveal that needs one
+  answers `202` and the command runs as a background job (see [Key commands, PIN and YubiKey in the browser](#key-commands-pin-and-yubikey-in-the-browser)); the UI shows "Waiting for the private key…" meanwhile.
+  The stderr of age or the command goes to the terminal, so prompts are visible there, and the web editor shows it too. The timeout is 120 s by default; a timeout fails the job
+  ("timed out after Ns") and the server keeps serving.
+- Secret inputs of the UI are one-line textareas masked with CSS (`-webkit-text-security`, so Safari AutoFill does not treat them as password fields); a `type=password` input is used only as a fallback, and they carry the opt-out attributes of common password managers.
+
+#### Key commands, PIN and YubiKey in the browser
+
+- Sources: both prompting sources run in the background, `VAULT_DECRYPTION_KEY_COMMAND_{ENV}` and the age envelope `{env}.decrypt.key.age` (`age -d -i identities.txt`),
+  in the order of the key resolution. `yubikey setup` users get the PIN prompt in the browser. Failure messages stay source-specific (`VAULT_DECRYPTION_KEY_COMMAND_X ... failed` or `reading X.decrypt.key.age ... failed`), plus the same detail lines.
+- Routes: `POST /api/reveal` answers `202 {"pending":true,"job","env"}` when the key must come from a key command or the age envelope. The page polls `POST /api/key/status {job}` (state `running|done|failed|cancelled`,
+  elapsed and timeout, `log` with the command's stderr lines, optional `prompt`, `status: "waiting-device"`, on failure `error: {message, detail[], triesLeft?, locked?}`); `POST /api/key/cancel {job}` stops it.
+  When the job is `done` the reveal is repeated and answered as above (200). One job at a time: another env that also needs unlocking gets `409 {"error":"key_busy"}` (envs whose key is already in memory or not prompting reveal normally meanwhile). The key routes need `X-Vault-Reveal`, CSRF and JSON like reveal.
+- Prompts: the job gets a private directory (0700) with a unix socket (0600, random token), and `age-plugin-*` shims first on the PATH of the key command or of age (one per `age-plugin-*` found on PATH).
+  A shim runs a dependency-free helper script (`resources/helper/prompt-helper.php`, `php -n`), which proxies the age plugin protocol between `age`/`rage` and the real plugin. Why a proxy: neither Go `age` nor
+  `age-plugin-yubikey` uses pinentry: the plugin asks age through the protocol and age asks through /dev/tty only. The plugin's `request-secret` (PIN), `request-public` and `confirm` ("Please insert YubiKey with serial N") questions are shown in the
+  browser and answered with `POST /api/key/answer {job, prompt, value | confirm | dismiss | fail}` (204; 409 `stale_prompt`). `msg` and `error` texts go to the log (relayed through the socket, as real age discards plugin stderr); everything else passes through unchanged.
+  "Use terminal" (`dismiss`) hands the question back to age, which then asks in the terminal.
+- Messages: the dialog shows the error message and every detail line, e.g. `Invalid PIN (2 tries remaining before it is blocked)`, `PIN locked`, `pcscd is not running.`. It warns when one PIN attempt
+  is left and offers no retry when the PIN is locked. Touch is not announced by the plugin: "waiting for the YubiKey, touch it" is a heuristic (the plugin is silent ~1.5 s after a PIN was given).
+- Time limits: the 120 s command timeout does not count the time a prompt waits for an answer; a single prompt waits at most 120 s and is then failed (a re-asked prompt gets its own window); a timeout of 0 means none.
+- Processes: cancel, timeout and editor stop terminate the whole process tree of the command (TERM, then KILL). The helper also stops the real plugin when age dies, and the plugin
+  does not see `VAULT_PROMPT_SOCKET`, `VAULT_PROMPT_TOKEN` or the shim directory on its PATH. `age` and its plugins never see `VAULT_DECRYPTION_KEY*` variables.
+- Security: the answer is never echoed, logged or stored. stdout (the key) never appears in any message. The stderr lines shown are sanitized (control characters, ANSI) and redacted: the command's
+  stdout (4+ characters), standalone base64 32-byte-key-like tokens (also after `=`, `:` or quotes; long paths survive), `AGE-SECRET-KEY-1…` and every typed answer (whole tokens).
+  Up to 16 KB of stderr is kept and redacted first, then cut to ~20 lines / 4 KB (a partial first line is dropped). This is the editor path only; terminal commands and exception
+  messages are unchanged. The directory is removed when the job ends, is cancelled, or the editor stops.
+- Fallback: on Windows, or when `PHP_BINARY` is unusable, there are no shims: the job is still async and the log is shown, but age asks in the terminal. Commands other than age/rage with a plugin
+  (gpg, op, pass) keep their prompts in the terminal (the same for the envelope when age is not Go `age`/`rage`); the browser shows the live log and the hint "the key command may be waiting for input in the terminal". `tui` and every other command are
+  unchanged: they resolve keys synchronously and the terminal asks.
+
+### CSV export
+
+The editor downloads the CSV through `fetch` so it can send the `X-Vault-Page` header with the session cookie.
+
+`GET /api/export.csv` (always available, read-only) downloads the matrix as `vault.csv` (`text/csv; charset=utf-8`, RFC 4180 quoting, CRLF, UTF-8 without BOM): the header is
+`section,name,` followed, for every column, by `<id>,<id> comment`; a cell is the plain value, `not UTF-8 fp=<fp>` (a plain value that is not valid UTF-8), `encrypted kid=<kid> fp=<fp>`, `inherited from <column>` or empty.
+The comment column holds the comment of the column's own entry (lines above and inline, joined by `\n`); inherited and missing cells are empty there. Fields starting with `=`, `+`, `-`, `@`, TAB or CR get a
+leading `'` (spreadsheet formula injection). Secrets are never included, not even with reveal.
+
+### API
+
+All routes in the table require the session cookie and the `X-Vault-Page` header. All JSON is UTF-8. `GET /`, `/app.js`, `/app.css` are the UI; anything else unknown is 404.
+
+| Route | Description |
+| --- | --- |
+| `GET /api/matrix` | `{csrf, vault, matrix, problems, idleSeconds, reveal, revealKey?}` (the UI pings every `min(60, max(5, idleSeconds/3))` s while changes are queued); the matrix columns carry the etag of their file; `revealKey` only in the first response, with reveal |
+| `GET /api/export.csv` | the matrix as CSV (see above) |
+| `POST /api/reveal` | reveal only; body `{column, name}` + header `X-Vault-Reveal` -> `{column, name, value, notUtf8?}` (`notUtf8`: the plaintext is not valid UTF-8 and `value` shows U+FFFD in place of those bytes) |
+| `POST /api/preview` | body `{etags, changes}` -> `{files: [{file, diff}], problems}` |
+| `POST /api/save` | same body -> `{saved, matrix}`; 409 `{error: "conflict", files}`; 422 `{error: "invalid", messages}` |
+| `GET /api/ping` | keep-alive: empty `204`; counts as activity. The UI calls it every 60 s while changes are queued (and the tab is visible) and warns when the server stops answering |
+| `POST /api/quit` | `{}` and the server stops |
+
+A change is `{op: "set", column, name, value, mode: "literal"|"expression"|"secret", section?, after?}`, `{op: "remove", column, name}`, `{op: "comment", column, name, comment: string|null}` (`null` or empty removes the comment; public text, normalised and validated as in the core `CommentText`), `{op: "add-section", column, name, before?}` or `{op: "remove-section", column, name}` (empty sections only, else 422); `column` is `default`, `{env}` or `{env}.{variant}`.
+A comment needs the key defined in that layer file, or set in the same save; within one file the comment edits run after its set and remove edits. Removing and commenting the same key in one save is rejected. Each column in the matrix carries `sections`: a list of `{name, entries, keys}` for the sections declared in that column's file, where `keys` are the variable names in the section and `entries` their count (a section is removable when it reaches 0).
+In the diff of a preview, bytes that are not valid UTF-8 are shown as U+FFFD (display only). A new key without `section`/`after` is placed outside every section: after the last entry above the first section header, or (when the file has only sections) before the first header.
+
+## Terminal UI
+
+`config-vault tui` is a terminal UI on the same matrix model as the [web editor](#web-editor). It needs an interactive terminal and refuses to start without one.
+It shows the matrix of names × layers as a table (by default `default` plus one environment and its variants; "Columns..." switches the environment), grouped by section: plain values
+(truncated), `🔒 <kid> <fingerprint>` for encrypted ones, `↑ <layer>` for inherited ones, empty for missing ones. Changes (`*`) are queued in memory: edit a variable (plain value as
+literal or `${...}` expression, secret through a hidden prompt, remove), comment it (add, change or remove the comment; a pending comment change is marked `*` on its cell),
+add a variable (name, section, layer, optional comment), add or remove sections, filter "missing in...", then "Review & save" prints the diffs and the problems of the result, asks for
+confirmation and writes atomically (same rules as the web editor: a file that changed on disk meanwhile is a conflict, nothing is written and the queue is kept; problems the vault
+did not have before block the save). Ctrl+C steps back to the menu. New secrets are encrypted with the public key only and live in memory until saved or discarded; plaintext secrets are never printed.
+
+`--reveal` adds a "Reveal" action for single encrypted cells (inherited ones are revealed in the layer that defines them): the value is printed once, never queued or kept, and the
+private key (found like everywhere else, including key commands and the age envelope) is dropped from memory when the command ends. Without `--reveal` no private key is ever looked up.
+Values are shown for display only: control characters are replaced and `<`/`>` are shown as typographic quotes in the table.
 
 ## Development
 

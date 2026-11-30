@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 use App\Application;
 use App\Kernel;
+use App\Keys\AgeEnvelope;
+use App\Keys\AgeIdentities;
+use App\Keys\UserConfig;
 use App\Support\VaultLocation;
 use Illuminate\Console\Application as Artisan;
+use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
 use KDuma\LaravelConfigVault\ConfigVault;
 use Symfony\Component\Console\Input\InputOption;
@@ -37,6 +41,15 @@ $app->useEnvironmentPath($location->projectDirectory);
 
 // Binds the KeyResolver (env reader: Illuminate\Support\Env). The Vault above is kept, the binding uses singletonIf.
 ConfigVault::bind($app);
+
+// The only place that turns the age envelope on (the plugin and the application boot never do): a command may wait for a
+// PIN or a touch. Lazy on purpose: the Vault binding can be swapped (tests) and the environment file path is only right
+// after the LoadEnvironmentVariables bootstrapper, so nothing is read before the resolver is first made.
+$app->extend(KeyResolver::class, static function (KeyResolver $resolver, $app): KeyResolver {
+    $resolver->useEnvelope(new AgeEnvelope($app->make(Vault::class)->directory(), new AgeIdentities(UserConfig::ignoringDotenv($app->environmentFilePath())), AgeEnvelope::TIMEOUT));
+
+    return $resolver;
+});
 
 // --vault-dir is read from argv above; this only lets Symfony accept it.
 Artisan::starting(static function ($artisan): void {

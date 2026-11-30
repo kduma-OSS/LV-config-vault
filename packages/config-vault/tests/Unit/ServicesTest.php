@@ -5,7 +5,6 @@ declare(strict_types=1);
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
 use KDuma\ConfigVault\Exporter;
-use KDuma\ConfigVault\KeyManager;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
@@ -20,46 +19,20 @@ beforeEach(function (): void {
     $this->keys = new KeyResolver($this->dir, static fn (string $k): ?string => null);
 });
 
+/** Writes the key files of an environment the way `config-vault keys` does (the key manager lives in the CLI). */
+function writeKeys(string $dir, string $env): KeyPair
+{
+    $pair = KeyPair::generate();
+    file_put_contents($dir.'/'.$env.'.decrypt.key', $pair->secretKey()."\n");
+    chmod($dir.'/'.$env.'.decrypt.key', 0600);
+    file_put_contents($dir.'/'.$env.'.public.key', $pair->publicKey()."\n");
+
+    return $pair;
+}
+
 afterEach(function (): void {
     array_map(unlink(...), glob($this->dir.'/{,.}[!.]*', GLOB_BRACE) ?: []);
     rmdir($this->dir);
-});
-
-it('generates a key pair, then refuses to overwrite without --force', function (): void {
-    $manager = new KeyManager($this->vault, $this->keys);
-
-    $result = $manager->generate('staging');
-
-    expect($result->wrapped)->toBeFalse()
-        ->and(trim((string) file_get_contents($this->dir.'/staging.public.key')))->toBe($result->pair->publicKey())
-        ->and(trim((string) file_get_contents($this->dir.'/staging.decrypt.key')))->toBe($result->pair->secretKey())
-        ->and(decoct(fileperms($this->dir.'/staging.decrypt.key') & 0777))->toBe('600')
-        ->and(file_get_contents($this->dir.'/.gitignore'))->toContain('*.decrypt.key');
-
-    expect(fn () => $manager->generate('staging'))->toThrow(VaultException::class, 'already exists');
-    expect($manager->generate('staging', force: true, confirmOverwrite: fn (): bool => false))->toBeNull();
-});
-
-it('rotates keys and re-encrypts the layers', function (): void {
-    $manager = new KeyManager($this->vault, new KeyResolver($this->dir, static fn (): ?string => null));
-    $old = $manager->generate('staging')->pair;
-    file_put_contents($this->dir.'/staging.env', 'A='.$this->vault->encrypt('staging', 'A', 'secret')."\nB=plain\n");
-
-    $result = (new KeyManager($this->vault, new KeyResolver($this->dir)))->generate('staging', rotate: true);
-
-    expect($result->rotated)->toBeTrue()
-        ->and($result->reencryptedFiles)->toBe(1)
-        ->and($result->pair->publicKey())->not->toBe($old->publicKey())
-        ->and(is_file($this->dir.'/staging.decrypt.key.bak'))->toBeFalse()
-        ->and($this->vault->check('staging'))->toBe([])
-        ->and($result->pair->open('staging', 'A', $this->vault->entries('staging', null)['A']->rawValue))->toBe('secret');
-});
-
-it('validates age recipients and rotation preconditions', function (): void {
-    $manager = new KeyManager($this->vault, $this->keys);
-
-    expect(fn () => $manager->generate('staging', ageRecipients: ['nope']))->toThrow(VaultException::class, 'Invalid age recipient')
-        ->and(fn () => $manager->generate('staging', rotate: true))->toThrow(VaultException::class, 'nothing to rotate');
 });
 
 it('exports resolved values as dotenv and json, filtered by prefix', function (): void {
@@ -97,7 +70,7 @@ it('resolves output paths and refuses forbidden directories', function (): void 
 });
 
 it('sets plain and encrypted values and reports overlaps', function (): void {
-    (new KeyManager($this->vault, $this->keys))->generate('staging');
+    writeKeys($this->dir, 'staging');
     file_put_contents($this->dir.'/default.env', "A=default\n");
     file_put_contents($this->dir.'/staging.app.env', "A=variant\n");
     $writer = new VaultWriter($this->vault);
@@ -112,7 +85,7 @@ it('sets plain and encrypted values and reports overlaps', function (): void {
 });
 
 it('rejects invalid names, public names, unknown environments and vault: plain values', function (): void {
-    (new KeyManager($this->vault, $this->keys))->generate('staging');
+    writeKeys($this->dir, 'staging');
     $writer = new VaultWriter($this->vault);
 
     expect(fn () => $writer->set('staging', 'bad-name', 'x', true, null))->toThrow(VaultException::class, 'Invalid key name')
@@ -126,7 +99,7 @@ it('rejects invalid names, public names, unknown environments and vault: plain v
 });
 
 it('lists entries with layer, fingerprint and environment overrides', function (): void {
-    (new KeyManager($this->vault, $this->keys))->generate('staging');
+    writeKeys($this->dir, 'staging');
     $writer = new VaultWriter($this->vault);
     $writer->set('staging', 'PLAINV', 'abc', true, null);
     $writer->set('staging', 'SECRET', 'topsecret', false, null);
@@ -159,7 +132,7 @@ it('reads the process environment by default', function (): void {
 });
 
 it('refuses to encrypt names of the declared public prefixes and allows the ones no longer declared', function (): void {
-    (new KeyManager($this->vault, $this->keys))->generate('staging');
+    writeKeys($this->dir, 'staging');
     $writer = new VaultWriter($this->vault);
 
     file_put_contents($this->dir.'/config.json', '{"public": {"prefixes": ["VITE_", "PUSHER_"]}}');
