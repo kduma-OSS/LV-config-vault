@@ -150,11 +150,40 @@ it('never puts the key into a response, even when the command prints it on stder
     $secret = $this->pair->secretKey();
     [$api, $key] = unlockApi($this, ['VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION' => 'printf %s '.escapeshellarg($secret).'; echo '.escapeshellarg('oops '.$secret).' >&2; exit 1']);
     [, $data] = unlockCall($api, '/api/reveal', $this->cell, $key);
-    [, , $body] = unlockCall($api, '/api/key/status', ['job' => $data['job']], $key);
-    sleep(1);
-    [, , $body] = unlockCall($api, '/api/key/status', ['job' => $data['job']], $key);
+    $bodies = [];
+    $deadline = microtime(true) + 15;
 
-    expect($body)->not->toContain($secret)->toContain('[redacted]');
+    do { // every status body (running and failed) must be free of the key
+        [, $status, $bodies[]] = unlockCall($api, '/api/key/status', ['job' => $data['job']], $key);
+        usleep(50_000);
+    } while ($status['state'] === 'running' && microtime(true) < $deadline);
+
+    expect($status['state'])->toBe('failed')->and(implode("\n", $bodies))->not->toContain($secret)
+        ->and(end($bodies))->toContain('[redacted]');
+});
+
+it('treats 0 tries remaining as a locked PIN', function (): void {
+    [$api, $key] = unlockApi($this, ['VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION' => 'echo "Invalid PIN (0 tries remaining)" >&2; exit 1']);
+    [, $data] = unlockCall($api, '/api/reveal', $this->cell, $key);
+    $final = unlockWait($api, $key, $data['job']);
+
+    expect($final['error']['triesLeft'])->toBe(0)->and($final['error']['locked'])->toBeTrue();
+});
+
+it('lets a reveal that needs no background work proceed while another environment unlocks', function (): void {
+    $staging = KeyPair::generate();
+    file_put_contents($this->dir.'/staging.public.key', $staging->publicKey());
+    file_put_contents($this->dir.'/staging.env', 'TOKEN='.(new Vault($this->dir))->encrypt('staging', 'TOKEN', 'stage-value')."\n");
+    [$api, $key] = unlockApi($this, [
+        'VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION' => 'sleep 5; '.$this->goodCommand,
+        'VAULT_DECRYPTION_KEY_STAGING' => $staging->secretKey(),
+    ]);
+    [, $first] = unlockCall($api, '/api/reveal', $this->cell, $key);
+    [$status, $data] = unlockCall($api, '/api/reveal', ['column' => 'staging', 'name' => 'TOKEN'], $key);
+
+    expect($status)->toBe(200)->and($data['value'])->toBe('stage-value');
+
+    unlockCall($api, '/api/key/cancel', ['job' => $first['job']], $key);
 });
 
 it('answers 409 key_busy for another environment while a job runs, and attaches for the same one', function (): void {

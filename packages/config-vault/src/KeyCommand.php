@@ -50,7 +50,7 @@ final class KeyCommand
     /**
      * @param  string|list<string>  $command  a shell command line, or an argv array (no shell)
      * @param  string  $source  label of where the key comes from (the variable name, "{env}.decrypt.key.age"), see source()
-     * @param  array<string, string>  $extraEnv  added to the environment of the command
+     * @param  array<string, string|false>  $extraEnv  added to the environment of the command (false unsets a variable)
      * @param  ?\Closure(?int, ?string): VaultException  $failure  builds the exception for (exit code, reason); default: keyCommandFailed()
      */
     public static function start(string $env, string|array $command, string $source, string $cwd, int $timeout, array $extraEnv = [], bool $passStderr = true, ?\Closure $failure = null): self

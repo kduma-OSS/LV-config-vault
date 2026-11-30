@@ -266,6 +266,12 @@ final class KeyResolver
         return KeyCommand::start($env, $command, $source, dirname($this->vaultDirectory), $this->commandTimeout, $environment);
     }
 
+    /** True when startAsync($env) would start a command: the key is not memoized and comes from a prompting source. */
+    public function needsUnlock(string $env): bool
+    {
+        return ! array_key_exists($env, $this->resolved) && $this->promptingSource($env) !== null;
+    }
+
     /**
      * Starts what resolve($env) would run (the key command, else the age envelope) without waiting for it (finish with complete()).
      * Null when nothing would prompt: the key is memoized already or comes from somewhere else.

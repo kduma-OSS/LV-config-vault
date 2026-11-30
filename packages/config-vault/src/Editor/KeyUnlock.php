@@ -56,6 +56,10 @@ final class KeyUnlock
 
         if ($this->state === self::RUNNING) {
             if ($this->env !== $env) {
+                if (! $this->keys->needsUnlock($env)) {
+                    return null; // nothing to wait for: the reveal can proceed while the other job runs
+                }
+
                 throw new KeyBusy((string) $this->env);
             }
 
@@ -173,6 +177,10 @@ final class KeyUnlock
             foreach ($error['detail'] as $line) {
                 if (preg_match('/(\d+) tr(?:y|ies) remaining/', $line, $m)) {
                     $triesLeft = (int) $m[1];
+
+                    if ($triesLeft === 0) {
+                        $locked = true;
+                    }
                 }
 
                 if (preg_match('/PIN (?:is )?(?:locked|blocked)/i', $line)) {

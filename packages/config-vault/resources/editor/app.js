@@ -405,6 +405,11 @@
     if (wasRunning && job) guarded(() => api('/api/key/cancel', { job }, { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true }));
   }
 
+  /** Best effort: stops the key command of a job we gave up on, so its environment is not blocked until the command times out. */
+  function abandonJob(job) {
+    if (job) Promise.resolve().then(() => api('/api/key/cancel', { job }, { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true })).catch(() => {});
+  }
+
   function showKeyDialog(title, status) {
     $('key-title').textContent = title;
     $('key-status').textContent = status || '';
@@ -463,13 +468,13 @@
       try {
         res = await api('/api/key/status', { job }, { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true });
       } catch (error) {
-        if (!stale()) { showKeyError(['Lost contact with the editor.'], [], { retry }); }
+        if (!stale()) { showKeyError(['Lost contact with the editor.'], [], { retry }); abandonJob(job); }
         return;
       }
       if (stale()) return;
       const { status, json } = res;
-      if (status === 403) { closeKeyDialog(); toast('Reveal key rejected. Restart the editor.', true); return; }
-      if (status !== 200 || !json) { showKeyError(['The key command is no longer known to the editor.'], [], { retry }); return; }
+      if (status === 403) { closeKeyDialog(); toast('Reveal key rejected. Restart the editor.', true); abandonJob(job); return; }
+      if (status !== 200 || !json) { showKeyError(['The key command is no longer known to the editor.'], [], { retry }); abandonJob(job); return; }
       if (json.state === 'running') {
         renderKeyStatus(json);
         unlockState.timer = setTimeout(poll, 400);
