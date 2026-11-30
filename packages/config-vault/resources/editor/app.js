@@ -385,7 +385,7 @@
   // ---------- key unlock dialog ----------
   // The server runs the key command in the background; this dialog polls it and shows its progress and errors.
   // answeredId: the last prompt this page answered (never rendered again while polling); shownId: the prompt whose form is on screen.
-  const unlockState = { running: false, job: null, timer: null, answeredId: null, shownId: null, sawPrompt: false, dismissed: false };
+  const unlockState = { running: false, job: null, timer: null, answeredId: null, shownId: null, sawPrompt: false, dismissed: false, env: null, warning: '', warningEnv: null };
 
   function stopUnlockPolling() {
     clearTimeout(unlockState.timer);
@@ -393,7 +393,17 @@
     unlockState.running = false;
   }
 
+  /** The last-attempt / tries-left warning for a PIN (kept visible while the next PIN is typed). */
+  function pinWarning(triesLeft, locked) {
+    if (locked) return 'The PIN is locked. Unblock the device (PUK) before trying again.';
+    if (typeof triesLeft !== 'number') return '';
+    if (triesLeft <= 1) return 'Warning: ' + triesLeft + ' PIN attempt left. Another wrong PIN will block the device.';
+    return triesLeft + ' PIN attempts left.';
+  }
+
   function closeKeyDialog() {
+    unlockState.warning = '';
+    unlockState.warningEnv = null;
     stopUnlockPolling();
     const dlg = $('key-dialog');
     if (dlg && dlg.open) dlg.close();
@@ -444,9 +454,9 @@
     $('key-error-detail').replaceChildren(...(detail || []).map((line) => el('li', { text: line })));
     const warning = $('key-warning');
     warning.textContent = '';
-    if (o.locked) warning.textContent = 'The PIN is locked. Unblock the device (PUK) before trying again.';
-    else if (typeof o.triesLeft === 'number' && o.triesLeft <= 1) warning.textContent = 'Warning: ' + o.triesLeft + ' PIN attempt left. Another wrong PIN will block the device.';
-    else if (typeof o.triesLeft === 'number') warning.textContent = o.triesLeft + ' PIN attempts left.';
+    warning.textContent = pinWarning(o.triesLeft, o.locked);
+    unlockState.warning = warning.textContent; // stays on screen when the next PIN is asked (retry)
+    unlockState.warningEnv = unlockState.env;
     warning.hidden = warning.textContent === '';
     $('key-retry').hidden = !o.retry || !!o.locked;
     $('key-close').hidden = false;
@@ -490,13 +500,14 @@
     if (unlockState.shownId === prompt.id) return;
     unlockState.shownId = prompt.id;
     const text = el('p', { class: 'key-prompt-text', text: prompt.text || '' });
+    const warning = unlockState.warning ? el('p', { class: 'key-warning', text: unlockState.warning }) : null;
     if (prompt.kind === 'confirm') {
       const yes = el('button', { type: 'button', class: 'primary', text: prompt.yes || 'Yes' });
       const no = prompt.no ? el('button', { type: 'button', text: prompt.no }) : null;
       const controls = [yes, no].filter(Boolean);
       yes.addEventListener('click', () => answerKeyPrompt(job, prompt, { confirm: true }, controls));
       if (no) no.addEventListener('click', () => answerKeyPrompt(job, prompt, { confirm: false }, controls));
-      box.replaceChildren(text, el('div', { class: 'key-prompt-actions' }, [yes, no]));
+      box.replaceChildren(...[warning, text, el('div', { class: 'key-prompt-actions' }, [yes, no])].filter(Boolean));
       yes.focus();
       return;
     }
@@ -528,7 +539,7 @@
       $('key-hint').hidden = false;
       answerKeyPrompt(job, prompt, { dismiss: true }, controls);
     });
-    box.replaceChildren(text, form);
+    box.replaceChildren(...[warning, text, form].filter(Boolean));
     input.focus();
   }
 
@@ -538,6 +549,10 @@
     if (prompt) unlockState.sawPrompt = true;
     $('key-log').textContent = log.join('\n');
     $('key-log').hidden = log.length === 0;
+    for (const line of log) { // a plugin that reports the tries left and asks again within the same job
+      const m = /(\d+) tr(?:y|ies) remaining/.exec(String(line));
+      if (m) unlockState.warning = pinWarning(parseInt(m[1], 10), false);
+    }
     renderKeyPrompt(job, prompt);
     if (prompt && prompt.id !== unlockState.answeredId) $('key-status').textContent = 'The key command needs your input.';
     else if (s.status === 'waiting-device') $('key-status').textContent = 'Waiting for the YubiKey \u2014 touch it if it is blinking.';
@@ -550,6 +565,8 @@
     stopUnlockPolling();
     unlockState.running = true;
     unlockState.job = job;
+    unlockState.env = env;
+    if (unlockState.warningEnv !== env) unlockState.warning = ''; // only a retry for the same environment keeps the warning
     showKeyDialog('Unlocking key for ' + env, 'Waiting for the key command\u2026');
     $('key-cancel').hidden = false;
     $('key-cancel').disabled = false;
