@@ -34,6 +34,7 @@ beforeEach(function (): void {
 });
 afterEach(fn () => vaultTestTeardown());
 
+const ACCESS_PROBLEM_QUESTION = 'The problem above exists. I reviewed vault/staging.recipients.json and want to re-wrap the private key of "staging" for exactly these 2 recipient(s) anyway?';
 const ACCESS_QUESTION_2 = 'Re-wrap the private key of "staging" for exactly these 2 recipient(s)?';
 
 it('migrates an existing envelope with init after confirming the full list', function (): void {
@@ -192,8 +193,9 @@ it('repairs an interrupted write with sync', function (): void {
     $this->artisan('vault:check')->expectsOutputToContain('hash mismatch')->assertFailed();
 
     $this->artisan('vault:access', ['action' => 'sync', 'env' => 'staging'])
-        ->expectsOutputToContain('The list comes from vault/staging.recipients.json as it is committed')
-        ->expectsConfirmation(ACCESS_QUESTION_2, 'yes')
+        ->expectsOutputToContain('The list comes from vault/staging.recipients.json as it is in the working tree')
+        ->expectsOutputToContain('hash mismatch')
+        ->expectsConfirmation(ACCESS_PROBLEM_QUESTION, 'yes')
         ->assertSuccessful();
 
     expect(accessRead('staging.decrypt.key.age'))->toContain('-r age1aaa -r age1bbb');
@@ -241,7 +243,7 @@ it('rotates a managed environment with the recipients of the manifest and update
 
     $this->artisan('vault:keys', ['env' => 'staging', '--rotate' => true])
         ->expectsOutputToContain('alice  age1aaa')
-        ->expectsOutputToContain('as it is committed; review its git diff')
+        ->expectsOutputToContain('as it is in the working tree; review its git diff')
         ->expectsConfirmation(ACCESS_QUESTION_2, 'yes')
         ->expectsOutputToContain('recipients.json was updated')
         ->assertSuccessful();
@@ -326,3 +328,102 @@ it('lets age identities of two real keys read the envelope before add and after 
 
     array_map(unlink(...), [$identity('1'), $identity('2')]);
 })->skip(fn () => trim((string) shell_exec('command -v age && command -v age-keygen')) === '', 'age is not installed');
+
+/** An environment managed with a REAL age envelope for two real identities, and a manifest that was edited to add "mallory" without a re-wrap. */
+function accessTamperedManifest(object $test): array
+{
+    putenv('PATH='.implode(':', array_filter(explode(':', (string) getenv('PATH')), fn (string $p): bool => $p !== $test->bin)));
+    $recipient = fn (): string => trim((string) shell_exec('age-keygen 2>&1 | sed -n "s/^# public key: //p"'));
+    [$one, $two, $mallory] = [$recipient(), $recipient(), $recipient()];
+    $envelope = (string) shell_exec('echo secret | age -e -a -r '.escapeshellarg($one).' -r '.escapeshellarg($two));
+    file_put_contents($test->dir.'/staging.decrypt.key.age', $envelope);
+    file_put_contents($test->dir.'/staging.recipients.json', Recipients::fromMap(['one' => $one, 'two' => $two])->render($envelope));
+    $honest = accessRead('staging.recipients.json');
+    file_put_contents($test->dir.'/staging.recipients.json', Recipients::fromMap(['one' => $one, 'two' => $two, 'mallory' => $mallory])->render($envelope));
+
+    return [$one, $two, $mallory, $honest];
+}
+
+it('refuses add, remove and rotate while the manifest lists someone the envelope is not wrapped for, even with --force', function (): void {
+    [,, $mallory] = accessTamperedManifest($this);
+    $state = ($this->state)();
+    $before = ($this->layers)();
+
+    foreach ([
+        ['vault:access', ['action' => 'add', 'env' => 'staging', 'args' => ['carol', 'age1ccc'], '--force' => true]],
+        ['vault:access', ['action' => 'remove', 'env' => 'staging', 'args' => ['two'], '--force' => true]],
+        ['vault:access', ['action' => 'add', 'env' => 'staging', 'args' => ['carol', 'age1ccc']]],
+        ['vault:keys', ['env' => 'staging', '--rotate' => true]],
+        ['vault:keys', ['env' => 'staging', '--rotate' => true, '--force' => true]],
+    ] as [$command, $arguments]) {
+        $this->artisan($command, $arguments)
+            ->expectsOutputToContain($mallory) // the full list is shown, with the attacker's entry in it
+            ->expectsOutputToContain('wrapped for 2 recipient(s), but staging.recipients.json lists 3')
+            ->expectsOutputToContain('Refusing to re-wrap')
+            ->assertFailed();
+    }
+
+    $this->artisan('vault:access', ['action' => 'add', 'env' => 'staging', 'args' => ['carol', 'age1ccc'], '--no-interaction' => true])->assertFailed();
+
+    expect(($this->state)())->toBe($state)->and(($this->layers)())->toBe($before);
+})->skip(fn () => trim((string) shell_exec('command -v age && command -v age-keygen')) === '', 'age is not installed');
+
+it('lets only an interactive, explicitly confirmed sync repair a tampered manifest', function (): void {
+    [, , $mallory, $honest] = accessTamperedManifest($this);
+    $state = ($this->state)();
+    $question = 'The problem above exists. I reviewed vault/staging.recipients.json and want to re-wrap the private key of "staging" for exactly these 3 recipient(s) anyway?';
+
+    $this->artisan('vault:access', ['action' => 'sync', 'env' => 'staging', '--force' => true])
+        ->expectsOutputToContain('--force and --no-interaction do not apply')
+        ->assertFailed();
+    $this->artisan('vault:access', ['action' => 'sync', 'env' => 'staging', '--no-interaction' => true])->assertFailed();
+    $this->artisan('vault:keys', ['env' => 'staging', '--rewrap' => true, '--no-interaction' => true])->assertFailed();
+
+    $this->artisan('vault:access', ['action' => 'sync', 'env' => 'staging'])
+        ->expectsOutputToContain($mallory)
+        ->expectsConfirmation($question, 'no')
+        ->expectsOutputToContain('Aborted, nothing was written.')
+        ->assertFailed();
+
+    expect(($this->state)())->toBe($state);
+
+    // the reviewer reverts the manifest instead: consistent again, add works
+    file_put_contents($this->dir.'/staging.recipients.json', $honest);
+    $this->artisan('vault:access', ['action' => 'add', 'env' => 'staging', 'args' => ['carol', $mallory], '--force' => true])->assertSuccessful();
+})->skip(fn () => trim((string) shell_exec('command -v age && command -v age-keygen')) === '', 'age is not installed');
+
+it('marks entries that differ from the committed manifest, including a recipient swapped under an existing name', function (): void {
+    ($this->managed)();
+    $git = fn (string $args) => shell_exec('cd '.escapeshellarg($this->dir).' && git -c user.email=t@t -c user.name=t -c commit.gpgsign=false '.$args.' 2>&1');
+    $git('init -q');
+    $git('add staging.recipients.json');
+    $git('commit -q -m manifest');
+
+    // an attacker's change in the working tree: bob's key replaced, a new entry added
+    file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap(['alice' => 'age1aaa', 'bob' => 'age1evil', 'dave' => 'age1ddd'])->render("-----BEGIN AGE ENCRYPTED FILE-----\nseed\n"));
+
+    $this->artisan('vault:access', ['action' => 'add', 'env' => 'staging', 'args' => ['carol', 'age1ccc'], '--force' => true])
+        ->expectsOutputToContain('bob    age1evil  <- CHANGED since the committed manifest (was age1bbb)')
+        ->expectsOutputToContain('dave   age1ddd  <- NEW since the committed manifest')
+        ->expectsOutputToContain('carol  age1ccc  <- NEW since the committed manifest')
+        ->assertSuccessful();
+
+    // outside git nothing is marked and nothing fails
+    shell_exec('rm -rf '.escapeshellarg($this->dir.'/.git'));
+    $this->artisan('vault:access', ['action' => 'remove', 'env' => 'staging', 'args' => ['carol'], '--force' => true])
+        ->doesntExpectOutputToContain('since the committed manifest')
+        ->assertSuccessful();
+})->skip(fn () => trim((string) shell_exec('command -v git')) === '', 'git is not installed');
+
+it('refuses init in generate mode next to a stale plain decrypt.key and keeps it', function (): void {
+    unlink($this->dir.'/staging.public.key'); // a plain key without its public key: the resolver would prefer it over a new envelope
+    $plain = accessRead('staging.decrypt.key');
+
+    $this->artisan('vault:access', ['action' => 'init', 'env' => 'staging', 'args' => ['one=age1aaa'], '--force' => true])
+        ->expectsOutputToContain('would be shadowed')
+        ->assertFailed();
+
+    expect(accessRead('staging.decrypt.key'))->toBe($plain)
+        ->and(is_file($this->dir.'/staging.recipients.json'))->toBeFalse()
+        ->and(is_file($this->dir.'/staging.decrypt.key.age'))->toBeFalse();
+});

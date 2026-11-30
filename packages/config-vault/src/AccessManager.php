@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace KDuma\ConfigVault;
 
+use Symfony\Component\Process\Process;
+
 /**
  * Who can read the private key of an environment: the named recipients of vault/{env}.recipients.json and the
  * envelope vault/{env}.decrypt.key.age that is wrapped for them.
@@ -50,6 +52,8 @@ final readonly class AccessManager
             throw new VaultException(sprintf('Vault: vault/%s.decrypt.key.age exists but %s.public.key does not; refusing to overwrite the envelope.', $env, $env));
         }
 
+        $this->keys->assertNoShadowingKey($env);
+
         return InitMode::Generate;
     }
 
@@ -62,11 +66,12 @@ final readonly class AccessManager
      * 3. the two renames follow back to back; when the manifest cannot be committed the old envelope is put back.
      *
      * @param  string|null  $plannedFileSha256  {@see Recipients::fileSha256()} of the manifest the new list was planned from; null when none existed (init)
+     * @param  string|null  $acknowledgedProblem  the {@see self::problem()} the user explicitly confirmed (null: there was none); a different state under the lock aborts
      * @return string content of the written envelope
      *
      * @throws VaultException
      */
-    public function apply(string $env, Recipients $recipients, ?string $plannedFileSha256): string
+    public function apply(string $env, Recipients $recipients, ?string $plannedFileSha256, ?string $acknowledgedProblem = null): string
     {
         $pair = $this->keys->resolveKey($env, $recipients->values(), $this->resolver);
         $manifestPath = $this->vault->recipientsPath($env);
@@ -80,6 +85,10 @@ final readonly class AccessManager
 
             if ($now !== $plannedFileSha256) {
                 throw new VaultException(sprintf('Vault: vault/%s.recipients.json changed while you were confirming; nothing was written, run the command again.', $env));
+            }
+
+            if ($this->problem($env) !== $acknowledgedProblem) {
+                throw new VaultException(sprintf('Vault: the state of %s.decrypt.key.age and %s.recipients.json differs from what you confirmed; nothing was written, run the command again.', $env, $env));
             }
 
             $wrapped = $this->keys->wrapCurrent($env, $recipients->values(), $this->resolver, $pair);
@@ -112,12 +121,65 @@ final readonly class AccessManager
         return $wrapped;
     }
 
-    /** Re-wraps for exactly the manifest's list (repair after an interrupted write or a merge conflict). */
-    public function sync(string $env): string
+    /**
+     * Re-wraps for exactly the manifest's list (repair after an interrupted write or a merge conflict).
+     *
+     * @param  string|null  $acknowledgedProblem  see {@see self::apply()}
+     */
+    public function sync(string $env, ?string $acknowledgedProblem = null): string
     {
         $current = $this->current($env);
 
-        return $this->apply($env, $current, $current->fileSha256());
+        return $this->apply($env, $current, $current->fileSha256(), $acknowledgedProblem);
+    }
+
+    /** The manifest as committed in git HEAD; null outside a git repository, when it is not committed yet, or when git fails. */
+    public function committed(string $env): ?Recipients
+    {
+        $file = basename($this->vault->recipientsPath($env));
+
+        try {
+            $process = new Process(['git', '-C', $this->vault->directory(), 'show', 'HEAD:./'.$file], null, ['GIT_OPTIONAL_LOCKS' => '0']);
+            $process->setTimeout(10);
+            $process->run();
+
+            return $process->isSuccessful() ? Recipients::parse($process->getOutput(), $file) : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * How a list differs from the manifest committed in git HEAD, by name: "new", "changed" (another recipient under
+     * an existing name) and "removed". Empty when it cannot be told (no git, not committed) or nothing differs.
+     *
+     * @return array<string, array{status: 'new'|'changed'|'removed', was: string|null}>
+     */
+    public function changesFromCommitted(string $env, Recipients $new): array
+    {
+        $old = $this->committed($env);
+
+        if ($old === null) {
+            return [];
+        }
+
+        $changes = [];
+
+        foreach ($new->all() as $name => $recipient) {
+            if (! $old->has($name)) {
+                $changes[$name] = ['status' => 'new', 'was' => null];
+            } elseif ($old->all()[$name] !== $recipient) {
+                $changes[$name] = ['status' => 'changed', 'was' => $old->all()[$name]];
+            }
+        }
+
+        foreach ($old->all() as $name => $recipient) {
+            if (! $new->has($name)) {
+                $changes[$name] = ['status' => 'removed', 'was' => $recipient];
+            }
+        }
+
+        return $changes;
     }
 
     /** What is wrong between manifest and envelope (null: consistent or no manifest). Needs no key. */
@@ -146,19 +208,31 @@ final readonly class AccessManager
         }
 
         $envelope = (string) file_get_contents($envelopePath);
+        $problems = [];
+        $stanzaMismatch = false;
 
         if (Recipients::hashOf($envelope) !== $recipients->envelopeSha256()) {
-            return sprintf('Vault: %s.decrypt.key.age changed outside vault:access (hash mismatch with %s.recipients.json); run vault:access sync or review the change.', $env, $env);
+            $problems[] = sprintf('%s.decrypt.key.age changed outside vault:access (hash mismatch with %s.recipients.json)', $env, $env);
         }
 
-        // The hash does not cover the manifest: someone may have edited only the list. Without any key the envelope still tells for how many recipients it is wrapped.
+        // Always checked, never masked by the hash: the hash does not cover the manifest, someone may have edited only the list.
+        // Without any key the envelope still tells for how many recipients it is wrapped.
         $stanzas = self::stanzaCount($envelope);
 
         if ($stanzas !== null && $stanzas !== $recipients->count()) {
-            return sprintf('Vault: %s.decrypt.key.age is wrapped for %d recipient(s), but %s.recipients.json lists %d; review vault/%s.recipients.json (git diff), then run vault:access sync.', $env, $stanzas, $env, $recipients->count(), $env);
+            $stanzaMismatch = true;
+            $problems[] = sprintf('%s.decrypt.key.age is wrapped for %d recipient(s), but %s.recipients.json lists %d', $env, $stanzas, $env, $recipients->count());
         }
 
-        return null;
+        if ($problems === []) {
+            return null;
+        }
+
+        // A different number of recipients means the list was edited (or the envelope replaced): re-wrapping would
+        // grant access to whatever the list says, so the advice is to review first, not to sync.
+        return 'Vault: '.implode('; ', $problems).($stanzaMismatch
+            ? sprintf('. Review vault/%s.recipients.json and its git history (git log -p) before any re-wrap; it may have been edited to add someone.', $env)
+            : sprintf('; review the change, then run vault:access sync.'));
     }
 
     /**

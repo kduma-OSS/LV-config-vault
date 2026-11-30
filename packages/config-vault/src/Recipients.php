@@ -80,6 +80,12 @@ final readonly class Recipients
             throw VaultException::invalidFile($file, 'cannot read the file');
         }
 
+        return self::parse($content, $file);
+    }
+
+    /** @throws VaultException when the content is invalid (the message names $file) */
+    public static function parse(string $content, string $file): self
+    {
         try {
             $data = json_decode($content, false, 8, JSON_THROW_ON_ERROR);
         } catch (\JsonException) {

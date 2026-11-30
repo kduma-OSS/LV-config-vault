@@ -46,7 +46,11 @@ class KeysCommand extends VaultCommand
 
         $wrapsManaged = $managed !== null && ($rotate || $this->option('force') || ! is_file($this->vault()->publicKeyPath($env)));
 
-        if ($managed !== null && $wrapsManaged && ! $this->confirmRecipients($env, $managed, false, true, false)) {
+        // A manifest that disagrees with its envelope is not replaced by a new key pair; only `sync` / --rewrap repairs it.
+        // (Without a key pair there is no envelope to disagree with.)
+        $problem = $managed !== null && is_file($this->vault()->publicKeyPath($env)) ? $this->manifestProblem($env) : null;
+
+        if ($managed !== null && $wrapsManaged && ! $this->confirmRecipients($env, $managed, false, true, false, $problem)) {
             return self::FAILURE;
         }
 
@@ -123,12 +127,14 @@ class KeysCommand extends VaultCommand
 
     private function rewrapManaged(string $env, Recipients $managed): int
     {
-        if (! $this->confirmRecipients($env, $managed, false, true, false)) {
+        $problem = $this->manifestProblem($env);
+
+        if (! $this->confirmRecipients($env, $managed, false, true, false, $problem, true)) {
             return self::FAILURE;
         }
 
         $this->noteKeyResolution($env);
-        $this->access()->apply($env, $managed, $managed->fileSha256());
+        $this->access()->apply($env, $managed, $managed->fileSha256(), $problem);
 
         $this->components->info(sprintf('Re-wrapped the private key of "%s" for the %d recipient(s) of vault/%s.recipients.json (manifest hash updated). The key pair, the secrets and the servers\' VAULT_DECRYPTION_KEY are unchanged.', $env, $managed->count(), $env));
         $this->warnPlainKeyRemains($env);

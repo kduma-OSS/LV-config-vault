@@ -121,7 +121,9 @@ it('reports an interrupted write (envelope only) in check and sync repairs it', 
         ->and($this->vault->check())->toHaveCount(1)->and($this->vault->check()[0])->toContain('hash mismatch')
         ->and($this->vault->check('staging'))->toHaveCount(1);
 
-    $access->sync('staging');
+    expect(fn () => $access->sync('staging'))->toThrow(VaultException::class, 'differs from what you confirmed');
+
+    $access->sync('staging', $access->problem('staging'));
 
     expect($access->problem('staging'))->toBeNull()->and($this->vault->check())->toBe([])
         ->and(file_get_contents($this->dir.'/staging.decrypt.key.age'))->toContain('-r age1aaa');
@@ -302,11 +304,39 @@ it('counts the recipient stanzas of a real envelope without any key and flags a 
     file_put_contents($this->dir.'/staging.decrypt.key.age', $envelope);
     file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap(['a' => $one, 'b' => $two, 'mallory' => 'age1mmm'])->render($envelope));
 
-    expect(($this->access)()->problem('staging'))->toContain('wrapped for 2 recipient(s), but staging.recipients.json lists 3')->toContain('vault:access sync')
+    expect(($this->access)()->problem('staging'))->toContain('wrapped for 2 recipient(s), but staging.recipients.json lists 3')->not->toContain('vault:access sync')
         ->and($this->vault->check()[0])->toContain('wrapped for 2 recipient(s)');
 
     file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap(['a' => $one, 'b' => $two])->render($envelope));
     expect(($this->access)()->problem('staging'))->toBeNull();
+});
+
+it('reports the count mismatch together with the hash mismatch and never recommends sync for it', function (): void {
+    $age = trim((string) shell_exec('command -v age'));
+
+    if ($age === '') {
+        $this->markTestSkipped('age is not installed');
+    }
+
+    $recipient = fn (): string => trim((string) shell_exec('age-keygen 2>&1 | sed -n "s/^# public key: //p"'));
+    [$one, $two] = [$recipient(), $recipient()];
+    $envelope = (string) shell_exec('echo secret | age -e -a -r '.escapeshellarg($one).' -r '.escapeshellarg($two));
+    file_put_contents($this->dir.'/staging.decrypt.key.age', $envelope);
+    file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap(['a' => $one, 'b' => $two])->render($envelope));
+
+    // an attacker appends a newline to the .age (hash mismatch) and adds a recipient to the manifest (count mismatch)
+    file_put_contents($this->dir.'/staging.decrypt.key.age', $envelope."\n");
+    file_put_contents($this->dir.'/staging.recipients.json', preg_replace('/"b":/', '"mallory": "age1mmm", "b":', (string) file_get_contents($this->dir.'/staging.recipients.json')));
+
+    $problem = ($this->access)()->problem('staging');
+
+    expect($problem)->toContain('hash mismatch')->toContain('wrapped for 2 recipient(s), but staging.recipients.json lists 3')
+        ->not->toContain('vault:access sync')->toContain('Review');
+
+    // the hash alone (the usual interrupted write) still points to sync
+    file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap(['a' => $one, 'b' => $two])->render($envelope));
+
+    expect(($this->access)()->problem('staging'))->toContain('hash mismatch')->toContain('vault:access sync')->not->toContain('lists 3');
 });
 
 it('does not count grease stanzas', function (): void {

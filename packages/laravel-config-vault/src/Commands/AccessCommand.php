@@ -75,7 +75,7 @@ class AccessCommand extends VaultCommand
     {
         $current = $this->access()->current($env);
 
-        return $this->rewrap($env, $current->with($name, $recipient), sprintf('Added "%s".', $name), $current->fileSha256(), fromManifest: true);
+        return $this->rewrap($env, $current->with($name, $recipient), sprintf('Added "%s".', $name), $current->fileSha256(), fromManifest: true, problem: $this->manifestProblem($env));
     }
 
     private function remove(string $env, string $name): int
@@ -87,7 +87,7 @@ class AccessCommand extends VaultCommand
             $this->components->warn('Only one recipient is left: if that identity (token) is lost, nobody can read the private key. Keep a backup recipient.');
         }
 
-        $result = $this->rewrap($env, $new, sprintf('Removed "%s".', $name), $current->fileSha256(), fromManifest: true);
+        $result = $this->rewrap($env, $new, sprintf('Removed "%s".', $name), $current->fileSha256(), fromManifest: true, problem: $this->manifestProblem($env));
 
         if ($result === self::SUCCESS) {
             $this->warnNoRevocation();
@@ -100,7 +100,7 @@ class AccessCommand extends VaultCommand
     {
         $current = $this->access()->current($env);
 
-        return $this->rewrap($env, $current, 'Synchronised the envelope with the manifest.', $current->fileSha256(), fromManifest: true);
+        return $this->rewrap($env, $current, 'Synchronised the envelope with the manifest.', $current->fileSha256(), fromManifest: true, problem: $this->manifestProblem($env), problemOverridable: true);
     }
 
     /** @param  list<string>  $pairs  name=recipient */
@@ -155,14 +155,14 @@ class AccessCommand extends VaultCommand
     }
 
     /** Confirms (unless done), re-wraps the current key for the set and writes the envelope, then the manifest. */
-    private function rewrap(string $env, Recipients $new, string $done, ?string $plannedFileSha256, bool $confirmed = false, bool $fromManifest = false): int
+    private function rewrap(string $env, Recipients $new, string $done, ?string $plannedFileSha256, bool $confirmed = false, bool $fromManifest = false, ?string $problem = null, bool $problemOverridable = false): int
     {
-        if (! $confirmed && ! $this->confirmRecipients($env, $new, (bool) $this->option('force'), $fromManifest)) {
+        if (! $confirmed && ! $this->confirmRecipients($env, $new, (bool) $this->option('force'), $fromManifest, true, $problem, $problemOverridable)) {
             return self::FAILURE;
         }
 
         $this->noteKeyResolution($env);
-        $this->access()->apply($env, $new, $plannedFileSha256);
+        $this->access()->apply($env, $new, $plannedFileSha256, $problem);
 
         $this->components->info(sprintf('%s The private key of "%s" is wrapped for %d recipient(s) in vault/%s.decrypt.key.age; vault/%s.recipients.json is updated (commit both). The key pair, the secrets and the servers\' VAULT_DECRYPTION_KEY are unchanged.', $done, $env, $new->count(), $env, $env));
 

@@ -62,13 +62,61 @@ final readonly class KeyManager
             }
         }
 
+        if ($age !== null && ! $exists) {
+            $this->assertNoShadowingKey($env);
+        }
+
+        if ($rotate) {
+            // Re-encrypting reads the current key, which may mean a PIN or touch prompt: ask before taking the lock
+            // (the resolver remembers the key for the rest of the run).
+            $this->keys->resolve($env);
+        }
+
         $vault->ensureGitignore(); // before any private key lands in the directory, and before the lock file is created
         $lock = VaultLock::acquire($vault->directory());
 
         try {
+            $this->assertManifestUnchanged($env, $managed, $exists);
+
             return $this->write($env, $rotate, $exists, $ageRecipients, $age, $managed);
         } finally {
             $lock->release();
+        }
+    }
+
+    /**
+     * A new key pair wrapped with age is stored only as {env}.decrypt.key.age, but the resolver prefers a plain
+     * {env}.decrypt.key: a leftover one (a pair whose public key is gone) would shadow the new key. Removing it could lose
+     * the only copy of the key of existing ciphertexts, so the user decides.
+     *
+     * @throws VaultException
+     */
+    public function assertNoShadowingKey(string $env): void
+    {
+        if (is_file($this->vault->directory().'/'.$env.'.decrypt.key')) {
+            throw new VaultException(sprintf('Vault: vault/%s.decrypt.key exists without %s.public.key; the new key pair would be shadowed by it, and deleting it could lose the key of existing values. Restore %s.public.key, or delete vault/%s.decrypt.key if it is no longer needed, then run the command again.', $env, $env, $env, $env));
+        }
+    }
+
+    /**
+     * Under the lock: the manifest is the file the plan was made against (it may have changed during a prompt or a
+     * confirmation), and when an existing key is replaced it is consistent with its envelope (nothing was edited behind our back).
+     */
+    private function assertManifestUnchanged(string $env, ?Recipients $managed, bool $exists): void
+    {
+        if ($managed === null) {
+            return;
+        }
+
+        $path = $this->vault->recipientsPath($env);
+        $now = is_file($path) ? hash('sha256', (string) file_get_contents($path)) : null;
+
+        if ($now !== $managed->fileSha256()) {
+            throw new VaultException(sprintf('Vault: vault/%s.recipients.json changed while the command was running; nothing was written, run it again.', $env));
+        }
+
+        if ($exists && $now !== null && ($problem = AccessManager::consistencyProblem($env, Recipients::read($path), $this->vault->directory().'/'.$env.'.decrypt.key.age')) !== null) {
+            throw new VaultException($problem.' Nothing was written.');
         }
     }
 
