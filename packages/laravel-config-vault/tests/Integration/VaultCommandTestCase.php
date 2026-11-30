@@ -32,7 +32,7 @@ function vaultTestStdin(?string $content): void
 
 function vaultTestSetup(): void
 {
-    $dir = sys_get_temp_dir().'/vault-cmd-'.bin2hex(random_bytes(4));
+    $dir = (realpath(sys_get_temp_dir()) ?: sys_get_temp_dir()).'/vault-cmd-'.bin2hex(random_bytes(4));
     mkdir($dir, 0777, true);
     app()->instance(Vault::class, new Vault($dir));
     app(Vault::class)->ensureGitignore();

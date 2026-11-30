@@ -50,6 +50,27 @@ final readonly class Age
         return ['LANG' => 'en_US.UTF-8'];
     }
 
+    /**
+     * What a child process of `age` gets on top of the inherited environment: childEnvironment() plus every
+     * VAULT_DECRYPTION_KEY* variable of this process set to false (Symfony Process unsets it), so neither age nor its
+     * plugins ever see a private key or a key command that came from the environment or the project's .env.
+     *
+     * @return array<string, string|false>
+     */
+    public static function processEnvironment(): array
+    {
+        $names = array_merge(array_keys(getenv()), array_keys($_SERVER), array_keys($_ENV));
+        $env = self::childEnvironment();
+
+        foreach ($names as $name) {
+            if (KeyResolver::isKeyVariable((string) $name)) {
+                $env[(string) $name] = false;
+            }
+        }
+
+        return $env;
+    }
+
     public static function isValidRecipient(string $recipient): bool
     {
         return preg_match(self::RECIPIENT_PATTERN, $recipient) === 1;

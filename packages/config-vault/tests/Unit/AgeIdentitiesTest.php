@@ -60,3 +60,75 @@ it('keeps the mode of the file and rejects malformed identities and an unknown d
         ->and(fn () => (new AgeIdentities(new UserConfig(fn (): ?string => null)))->add('AGE-SECRET-KEY-1X'))->toThrow(VaultException::class, 'user config directory')
         ->and((new AgeIdentities(new UserConfig(fn (): ?string => null)))->hasIdentities())->toBeFalse();
 });
+
+it('writes through a symlinked identities file instead of replacing the link', function (): void {
+    $real = $this->root.'/dotfiles/identities.txt';
+    mkdir($this->root.'/dotfiles', 0777, true);
+    mkdir(dirname($this->file), 0700, true);
+    file_put_contents($real, "AGE-SECRET-KEY-1ONE\n");
+    chmod($real, 0600);
+    symlink('../dotfiles/identities.txt', $this->file);
+
+    try {
+        expect($this->identities->add('AGE-SECRET-KEY-1TWO', 'two'))->toBeTrue()
+            ->and(is_link($this->file))->toBeTrue()
+            ->and(file_get_contents($real))->toBe("AGE-SECRET-KEY-1ONE\n\n# name: two\nAGE-SECRET-KEY-1TWO\n")
+            ->and(fileperms($real) & 0777)->toBe(0600);
+    } finally {
+        unlink($this->file);
+        unlink($real);
+        rmdir($this->root.'/dotfiles');
+    }
+});
+
+it('writes through a dangling symlink and creates its target', function (): void {
+    $real = $this->root.'/dotfiles/identities.txt';
+    mkdir($this->root.'/dotfiles', 0777, true);
+    mkdir(dirname($this->file), 0700, true);
+    symlink($real, $this->file);
+
+    try {
+        expect($this->identities->add('AGE-SECRET-KEY-1ONE'))->toBeTrue()
+            ->and(is_link($this->file))->toBeTrue()
+            ->and(file_get_contents($real))->toBe("AGE-SECRET-KEY-1ONE\n")
+            ->and(fileperms($real) & 0777)->toBe(0600);
+    } finally {
+        unlink($this->file);
+        is_file($real) && unlink($real);
+        rmdir($this->root.'/dotfiles');
+    }
+});
+
+it('reports an unreadable identities file as a VaultException, not a PHP error', function (): void {
+    // a stream wrapper stands in for chmod 0000: the file exists but opening it fails, whoever runs the tests
+    $wrapper = new class
+    {
+        public $context;
+
+        public function url_stat(string $path, int $flags): array
+        {
+            return ['mode' => 0100600, 'size' => 10];
+        }
+
+        public function stream_open(string $path, string $mode, int $options, ?string &$opened): bool
+        {
+            trigger_error('failed to open stream: Permission denied', E_USER_WARNING);
+
+            return false;
+        }
+    };
+    stream_wrapper_register('vaultdeny', $wrapper::class);
+    $identities = new AgeIdentities(new UserConfig(fn (string $k): ?string => $k === 'XDG_CONFIG_HOME' ? 'vaultdeny://x' : null));
+    // what Laravel's HandleExceptions does with every warning
+    set_error_handler(static function (int $no, string $message, string $file, int $line): never {
+        throw new ErrorException($message, 0, $no, $file, $line);
+    });
+
+    try {
+        expect(fn () => $identities->hasIdentities())->toThrow(VaultException::class, 'cannot read the age identities file')
+            ->and(fn () => $identities->add('AGE-SECRET-KEY-1TWO'))->toThrow(VaultException::class, 'cannot read');
+    } finally {
+        restore_error_handler();
+        stream_wrapper_unregister('vaultdeny');
+    }
+});

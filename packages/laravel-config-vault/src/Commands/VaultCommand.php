@@ -56,7 +56,7 @@ abstract class VaultCommand extends Command
 
         // The only place that turns the age envelope on: commands may wait for a PIN or touch, the application boot never does.
         if (! $resolver->hasEnvelope()) {
-            $resolver->useEnvelope(new AgeEnvelope($this->vault()->directory(), new AgeIdentities(new UserConfig), self::KEY_COMMAND_TIMEOUT));
+            $resolver->useEnvelope(new AgeEnvelope($this->vault()->directory(), new AgeIdentities(UserConfig::ignoringDotenv(app()->environmentFilePath())), self::KEY_COMMAND_TIMEOUT));
         }
 
         return $resolver;

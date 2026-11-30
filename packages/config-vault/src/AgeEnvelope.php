@@ -55,7 +55,7 @@ final readonly class AgeEnvelope
             throw VaultException::envelopeFailed($env, null, 'no envelope or identities file');
         }
 
-        $process = new Process([$age, '-d', '-i', $identities, $this->path($env)], dirname($this->vaultDirectory), Age::childEnvironment());
+        $process = new Process([$age, '-d', '-i', $identities, $this->path($env)], dirname($this->vaultDirectory), Age::processEnvironment());
         $process->setTimeout($this->timeout);
 
         try {

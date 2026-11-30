@@ -95,7 +95,7 @@ final readonly class AgeIdentities
             throw new VaultException('Vault: cannot create the user config directory '.$directory.'.');
         }
 
-        AtomicFile::write($path, $content.$separator.implode("\n", $block)."\n", 0600);
+        AtomicFile::write(self::symlinkTarget($path), $content.$separator.implode("\n", $block)."\n", 0600);
 
         return true;
     }
@@ -104,6 +104,34 @@ final readonly class AgeIdentities
     {
         $path = $this->path();
 
-        return $path !== null && is_file($path) ? (string) file_get_contents($path) : '';
+        if ($path === null || ! is_file($path)) {
+            return '';
+        }
+
+        set_error_handler(static fn (): bool => true); // the outcome is checked below, whatever the host's error handler does
+
+        try {
+            $content = file_get_contents($path);
+        } finally {
+            restore_error_handler();
+        }
+
+        return $content !== false ? $content : throw new VaultException('Vault: cannot read the age identities file '.$path.' (check its permissions).');
+    }
+
+    /** A symlinked identities.txt (e.g. into a dotfiles repository) is written through, not replaced by a regular file. */
+    private static function symlinkTarget(string $path): string
+    {
+        for ($depth = 0; $depth < 40 && is_link($path); $depth++) {
+            $link = readlink($path);
+
+            if ($link === false) {
+                break;
+            }
+
+            $path = str_starts_with($link, '/') || preg_match('/^[A-Za-z]:[\\\\\/]/', $link) === 1 ? $link : dirname($path).'/'.$link;
+        }
+
+        return $path;
     }
 }

@@ -8,6 +8,7 @@ use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\UserConfig;
 use KDuma\ConfigVault\VaultException;
+use Symfony\Component\Process\ExecutableFinder;
 
 beforeEach(function (): void {
     $this->root = sys_get_temp_dir().'/vault-keys-'.bin2hex(random_bytes(4));
@@ -361,12 +362,43 @@ describe('age envelope', function (): void {
         expect(fn () => $resolver->resolve('local'))->toThrow(VaultException::class, 'timed out after 1s');
     });
 
+    it('does not hand VAULT_DECRYPTION_KEY* variables to age, whichever way they entered the process', function (): void {
+        ($this->fakeAge)('env > '.$this->root.'/child-env; cat '.$this->root.'/secret.txt');
+        $names = ['VAULT_DECRYPTION_KEY', 'VAULT_DECRYPTION_KEY_LOCAL', 'VAULT_DECRYPTION_KEY_COMMAND_LOCAL'];
+
+        foreach ($names as $name) {
+            putenv($name.'=leak-'.$name);
+            $_SERVER[$name] = $_ENV[$name] = 'leak-'.$name;
+        }
+
+        try {
+            $resolver = new KeyResolver($this->dir, ($this->reader)([]));
+            $resolver->useEnvelope(($this->envelope)());
+
+            expect($resolver->resolve('local')?->publicKey())->toBe($this->pair->publicKey());
+        } finally {
+            foreach ($names as $name) {
+                putenv($name);
+                unset($_SERVER[$name], $_ENV[$name]);
+            }
+        }
+
+        $childEnv = (string) file_get_contents($this->root.'/child-env');
+
+        expect($childEnv)->toContain('PATH=')->not->toContain('VAULT_DECRYPTION_KEY')->not->toContain('leak-');
+    });
+
     it('hints at the missing age-plugin-yubikey when a YubiKey identity is stored', function (): void {
         ($this->fakeAge)('exit 1');
         $envelope = ($this->envelope)();
         file_put_contents($this->root.'/xdg/config-vault/identities.txt', "AGE-PLUGIN-YUBIKEY-1ABC\n");
         $resolver = new KeyResolver($this->dir, ($this->reader)([]));
         $resolver->useEnvelope($envelope);
+
+        // only the fake bin and the directory of sh (the ExecutableFinder fallback runs `command -v`): a real
+        // age-plugin-yubikey installed on the machine must not make the test pass or fail
+        $sh = (new ExecutableFinder)->find('sh') ?? '/bin/sh';
+        putenv('PATH='.$this->bin.':'.dirname($sh)); // afterEach restores PATH, also when this expectation fails
 
         expect(fn () => $resolver->resolve('local'))->toThrow(VaultException::class, 'age-plugin-yubikey is not installed');
     });

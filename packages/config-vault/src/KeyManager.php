@@ -192,7 +192,7 @@ final readonly class KeyManager
             array_push($command, '-r', $recipient);
         }
 
-        $process = new Process($command, null, Age::childEnvironment());
+        $process = new Process($command, null, Age::processEnvironment());
         $process->setInput($pair->secretKey()."\n");
         $process->setTimeout(120);
         $process->run();
