@@ -772,7 +772,7 @@
 
   // Secrets are masked with CSS text-security on a one-line <textarea>: Safari treats any <input> with
   // text-security as a password field ("Strong Password", "Save Password?"), while no browser or password
-  // manager treats a textarea as one. Where text-security is unsupported, fall back to type=password.
+  // manager we know of treats a textarea as one. Where text-security is unsupported, fall back to type=password.
   const textSecurity = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('-webkit-text-security', 'disc');
 
   function secretEditor(col, row, cell, label) {
