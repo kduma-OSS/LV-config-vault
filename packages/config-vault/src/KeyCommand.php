@@ -13,7 +13,13 @@ use Symfony\Component\Process\Process;
  */
 final class KeyCommand
 {
-    private const MAX_BUFFER = 4096;
+    /** Raw stderr kept (redaction happens on all of it, before the result is cut to MAX_SHOWN). */
+    private const MAX_BUFFER = 16384;
+
+    private const MAX_SHOWN = 4096;
+
+    /** The vault key: base64 of 32 bytes (43 characters, standard alphabet, padding optional). */
+    private const KEY_PATTERN = '/(?<![A-Za-z0-9+\/])[A-Za-z0-9+\/]{43}=?(?![A-Za-z0-9+\/=])/';
 
     private const MAX_LINES = 20;
 
@@ -21,6 +27,8 @@ final class KeyCommand
 
     /** @var list<string> */
     private array $secrets = [];
+
+    private bool $truncated = false;
 
     private bool $timedOut = false;
 
@@ -75,6 +83,7 @@ final class KeyCommand
 
         if (strlen($this->stderr) > self::MAX_BUFFER) {
             $this->stderr = substr($this->stderr, -self::MAX_BUFFER);
+            $this->truncated = true;
         }
     }
 
@@ -85,7 +94,7 @@ final class KeyCommand
             return false;
         }
 
-        if ($this->timeLeft() <= 0) {
+        if ($this->timeout > 0 && $this->timeLeft() <= 0) { // timeout 0 = no deadline (like Symfony's setTimeout(0))
             $this->timedOut = true;
             $this->stop();
 
@@ -118,7 +127,68 @@ final class KeyCommand
 
     public function stop(): void
     {
+        $pids = $this->descendants();
+        $this->signal($pids, 'TERM');
         $this->process->stop(2);
+        $this->signal($pids, 'KILL'); // a pipeline's children outlive the shell that was stopped
+    }
+
+    /**
+     * Pids of all descendants of the command (portable: ps, no pcntl), collected before the root is stopped because orphans are re-parented.
+     *
+     * @return list<int>
+     */
+    private function descendants(): array
+    {
+        $root = $this->process->getPid();
+
+        if ($root === null || ! $this->process->isRunning()) {
+            return [];
+        }
+
+        $ps = new Process(['ps', '-A', '-o', 'pid=,ppid=']);
+
+        try {
+            $ps->run();
+        } catch (\Throwable) {
+            return [];
+        }
+
+        $children = [];
+
+        foreach (explode("\n", $ps->getOutput()) as $line) {
+            if (preg_match('/^\s*(\d+)\s+(\d+)\s*$/', $line, $m) === 1) {
+                $children[(int) $m[2]][] = (int) $m[1];
+            }
+        }
+
+        $found = [];
+        $queue = [$root];
+
+        while ($queue !== []) {
+            foreach ($children[array_shift($queue)] ?? [] as $pid) {
+                if (! in_array($pid, $found, true)) {
+                    $found[] = $pid;
+                    $queue[] = $pid;
+                }
+            }
+        }
+
+        return $found;
+    }
+
+    /** @param  list<int>  $pids */
+    private function signal(array $pids, string $signal): void
+    {
+        if ($pids === []) {
+            return;
+        }
+
+        try {
+            (new Process(['kill', '-'.$signal, ...array_map('strval', $pids)]))->run();
+        } catch (\Throwable) {
+            // already gone
+        }
     }
 
     /** Seconds of running time that count against the deadline. */
@@ -157,9 +227,11 @@ final class KeyCommand
         $secrets = $this->secrets;
         $output = trim($this->process->getOutput());
 
-        if ($output !== '') {
+        if (strlen($output) >= 4) { // shorter output would be replaced everywhere ("0" in "code 0 of 10")
             $secrets[] = $output;
+        }
 
+        if ($output !== '') {
             foreach (preg_split('/\s+/', $output, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $token) {
                 if (strlen($token) >= 16) {
                     $secrets[] = $token;
@@ -173,7 +245,20 @@ final class KeyCommand
             $text = str_replace($secret, '[redacted]', $text);
         }
 
-        $text = (string) preg_replace(['/AGE-SECRET-KEY-1[0-9A-Z]+/', '/(?<![A-Za-z0-9+\/_=-])(?!\/)[A-Za-z0-9+\/_-]{43}=?(?![A-Za-z0-9+\/_=-])/'], '[redacted]', $text);
+        $text = (string) preg_replace(['/AGE-SECRET-KEY-1[0-9A-Z]+/', self::KEY_PATTERN], '[redacted]', $text);
+
+        // Cut only now that everything is redacted; a cut may leave a partial first line, which is dropped.
+        $cut = $this->truncated;
+
+        if (strlen($text) > self::MAX_SHOWN) {
+            $text = substr($text, -self::MAX_SHOWN);
+            $cut = true;
+        }
+
+        if ($cut) {
+            $newline = strpos($text, "\n");
+            $text = $newline === false ? '' : substr($text, $newline + 1);
+        }
 
         $lines = [];
 

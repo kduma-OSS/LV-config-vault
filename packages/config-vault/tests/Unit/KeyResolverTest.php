@@ -513,7 +513,7 @@ describe('age envelope', function (): void {
         file_put_contents($this->root.'/xdg/config-vault/identities.txt', "AGE-PLUGIN-YUBIKEY-1ABC\n");
         $resolver = new KeyResolver($this->dir, ($this->reader)([]));
         $resolver->useEnvelope($envelope);
-        putenv('PATH='.$this->bin.':/usr/bin:/bin'); // age-plugin-yubikey may be installed on the machine running the tests (e.g. Homebrew)
+        putenv('PATH='.$this->bin.':'.dirname((new ExecutableFinder)->find('sh') ?? '/bin/sh')); // age-plugin-yubikey may be installed on the machine running the tests (e.g. Homebrew)
         $command = $resolver->startAsync('local');
         $command->wait();
 
@@ -615,9 +615,9 @@ it('strips ANSI sequences and control characters from stderr lines and redacts r
 });
 
 it('does not count paused time against the key command deadline', function (): void {
-    $command = KeyCommand::start('local', 'sleep 2; printf done', 'X', sys_get_temp_dir(), 1, passStderr: false);
+    $command = KeyCommand::start('local', 'sleep 4; printf done', 'X', sys_get_temp_dir(), 2, passStderr: false);
     $command->pauseClock();
-    usleep(1_500_000);
+    usleep(3_000_000); // longer than the deadline, still before the command ends
 
     expect($command->running())->toBeTrue();
 
@@ -641,9 +641,28 @@ it('stops a running key command and reports an expired deadline', function (): v
     expect($other->running())->toBeFalse();
 });
 
+// A fixed key (43 base64 characters + padding) and variants of it: leading slash, '+' inside.
+const KEY_A = 'ERERERERERERERERERERERERERERERERERERERERER8=';
+const KEY_SLASH = '/RERERERERERERERERERERERERERERERERERERERER8=';
+
+/** @return list<string> the stderr lines of a failed command */
+function failedStderr(string $command, int $timeout = 10): array
+{
+    $c = KeyCommand::start('local', $command, 'X', sys_get_temp_dir(), $timeout, passStderr: false);
+    $c->wait();
+
+    try {
+        $c->output(true);
+    } catch (VaultException $e) {
+        return $e->detail();
+    }
+
+    throw new RuntimeException('expected a failure');
+}
+
 it('keeps long paths in stderr and redacts only a standalone key-shaped token', function (): void {
     $path = 'age: error: open /Users/someone/Projects/my-application-name/vault/production.decrypt.key.age';
-    $key = $this->pair->secretKey();
+    $key = KEY_A;
     $command = KeyCommand::start('local', 'echo '.escapeshellarg($path).' >&2; echo '.escapeshellarg('bad key '.$key.' given').' >&2; echo ab >&2; echo 1234 pin 1 >&2; exit 1', 'X', sys_get_temp_dir(), 10, passStderr: false);
     $command->redact('1');
     $command->redact('1234');
@@ -651,3 +670,84 @@ it('keeps long paths in stderr and redacts only a standalone key-shaped token', 
 
     expect($command->stderrLines())->toBe([$path, 'bad key [redacted] given', 'ab', '[redacted] pin 1']);
 });
+
+it('redacts a key that starts with a slash, and one preceded by = or :', function (string $line, string $expected): void {
+    expect(failedStderr('echo '.escapeshellarg($line).' >&2; exit 1'))->toBe([$expected]);
+})->with([
+    'slash key' => ['bad key '.KEY_SLASH.' given', 'bad key [redacted] given'],
+    'plain key' => ['bad key '.KEY_A.' given', 'bad key [redacted] given'],
+    'NAME=key' => ['VAULT_DECRYPTION_KEY='.KEY_A, 'VAULT_DECRYPTION_KEY=[redacted]'],
+    'NAME=slash key' => ['VAULT_DECRYPTION_KEY='.KEY_SLASH, 'VAULT_DECRYPTION_KEY=[redacted]'],
+    'colon' => ['key:'.KEY_A, 'key:[redacted]'],
+    'quoted' => ["key '".KEY_A."'", "key '[redacted]'"],
+    'unpadded' => ['key '.rtrim(KEY_A, '=').' x', 'key [redacted] x'],
+]);
+
+it('keeps the key out of an xtrace of the command', function (): void {
+    $lines = failedStderr("sh -xc 'KEY=".KEY_A."; exit 3'");
+
+    expect(implode("\n", $lines))->not->toContain('ERERERERERER')->toContain('KEY=[redacted]')->toContain('exit 3');
+});
+
+it('keeps a key that straddles the shown-size cut out of the lines', function (): void {
+    foreach (range(4000, 4100, 7) as $pad) { // the key lands on either side of the cut for some of these
+        $lines = failedStderr('{ head -c 20 /dev/zero | tr "\\0" a; echo; printf "%s " '.escapeshellarg(KEY_A).'; head -c '.$pad.' /dev/zero | tr "\\0" x; } >&2; exit 1');
+
+        expect(implode("\n", $lines))->not->toContain('ERERERER');
+    }
+    // the same with the key at the very start of an over-long stream (cut of the raw buffer)
+    $lines = failedStderr('{ printf "%s " '.escapeshellarg(KEY_A).'; head -c 16350 /dev/zero | tr "\\0" x; } >&2; exit 1');
+    $lines = array_merge($lines, failedStderr('{ printf "%s\n" '.escapeshellarg('k '.KEY_A).'; head -c 16370 /dev/zero | tr "\\0" x; } >&2; exit 1'));
+
+    expect(implode("\n", $lines))->not->toContain('ERERERER');
+});
+
+it('drops the partial first line after a cut', function (): void {
+    $lines = failedStderr('{ head -c 3000 /dev/zero | tr "\\0" a; echo; head -c 3000 /dev/zero | tr "\\0" b; echo; echo last; } >&2; exit 1');
+
+    expect($lines)->toBe([str_repeat('b', 3000), 'last']);
+});
+
+it('does not replace a short stdout in the stderr lines', function (): void {
+    expect(failedStderr("echo 0; echo 'code 0 of 10 recipients' >&2; exit 1"))->toBe(['code 0 of 10 recipients']);
+});
+
+it('redacts the stdout of a failed command when it is long enough', function (): void {
+    expect(failedStderr("echo secret-token; echo 'oops secret-token here' >&2; exit 1"))->toBe(['oops [redacted] here']);
+});
+
+it('treats a timeout of 0 as no timeout', function (): void {
+    $command = KeyCommand::start('local', 'sleep 1; printf done', 'X', sys_get_temp_dir(), 0, passStderr: false);
+    $command->wait();
+
+    expect($command->output())->toBe('done');
+});
+
+it('stops the whole process tree of a key command', function (string $shell): void {
+    $marker = '30.'.random_int(100000, 999999); // a unique sleep duration identifies the orphan
+    $command = KeyCommand::start('local', str_replace('30', $marker, $shell), 'X', sys_get_temp_dir(), 60, passStderr: false);
+    $alive = static function () use ($marker): bool {
+        exec('ps -A -o args=', $out);
+
+        return array_filter($out, static fn (string $l): bool => str_ends_with(trim($l), 'sleep '.$marker)) !== [];
+    };
+    $deadline = microtime(true) + 5;
+
+    while (! $alive() && microtime(true) < $deadline) {
+        usleep(50_000);
+    }
+
+    expect($alive())->toBeTrue();
+
+    $command->stop();
+    $deadline = microtime(true) + 5;
+
+    while ($alive() && microtime(true) < $deadline) {
+        usleep(50_000);
+    }
+
+    expect($alive())->toBeFalse();
+})->with([
+    'pipeline' => ['sleep 30 | cat'],
+    'nested shell' => ["sh -c 'sleep 30; true'"],
+]);
