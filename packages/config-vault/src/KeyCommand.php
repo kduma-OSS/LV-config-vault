@@ -161,7 +161,8 @@ final class KeyCommand
     {
         $root = $this->process->getPid();
 
-        if ($root === null || ! $this->process->isRunning()) {
+        // no ps and kill on Windows; stopping the process already ends the tree there (taskkill /T)
+        if (PHP_OS_FAMILY === 'Windows' || $root === null || ! $this->process->isRunning()) {
             return [];
         }
 

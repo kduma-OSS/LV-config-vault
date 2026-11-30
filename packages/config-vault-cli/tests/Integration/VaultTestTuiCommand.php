@@ -16,6 +16,8 @@ class VaultTestTuiCommand extends TuiCommand
 
     public static ?\Closure $beforeSave = null;
 
+    public static bool $windows = false;
+
     /** Keep Laravel from replacing the faked prompts (Prompt::fake) with its console fallbacks. */
     public static bool $realPrompts = false;
 
@@ -40,6 +42,12 @@ class VaultTestTuiCommand extends TuiCommand
     protected function interactive(): bool
     {
         return self::$tty;
+    }
+
+    #[\Override]
+    protected function windows(): bool
+    {
+        return self::$windows;
     }
 
     #[\Override]

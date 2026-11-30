@@ -23,6 +23,7 @@ beforeEach(function (): void {
     VaultTestTuiCommand::$tty = true;
     VaultTestTuiCommand::$beforeSave = null;
     VaultTestTuiCommand::$closed = null;
+    VaultTestTuiCommand::$windows = false;
     VaultTestTuiCommand::$realPrompts = false;
     app(Kernel::class)->registerCommand(new VaultTestTuiCommand);
 });
@@ -52,6 +53,13 @@ it('refuses without a terminal', function (): void {
     VaultTestTuiCommand::$tty = false;
 
     $this->artisan('tui')->expectsOutputToContain('The terminal UI needs an interactive terminal (TTY).')->assertExitCode(1);
+});
+
+it('refuses on Windows', function (): void {
+    tuiSeed();
+    VaultTestTuiCommand::$windows = true;
+
+    $this->artisan('tui')->expectsOutputToContain('The terminal UI is not supported on Windows; use `config-vault edit`.')->assertExitCode(1);
 });
 
 it('refuses without a vault', function (): void {

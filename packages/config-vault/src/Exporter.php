@@ -243,12 +243,13 @@ final readonly class Exporter
      *
      * @param  list<string>  $forbiddenDirectories
      * @param  string|null  $workingDirectory  base of a relative $output (default: getcwd())
+     * @param  string|null  $os  decides what an absolute path looks like (default: this machine)
      *
      * @throws VaultException
      */
-    public static function resolveOutputPath(string $output, array $forbiddenDirectories, ?string $workingDirectory = null): string
+    public static function resolveOutputPath(string $output, array $forbiddenDirectories, ?string $workingDirectory = null, ?string $os = null): string
     {
-        $path = str_starts_with($output, '/') ? $output : ($workingDirectory ?? (string) getcwd()).'/'.$output;
+        $path = AbsolutePath::is($output, $os) ? $output : ($workingDirectory ?? (string) getcwd()).'/'.$output;
         $dir = realpath(dirname($path));
 
         if ($dir === false || ! is_dir($dir) || in_array(basename($path), ['.', '..'], true)) {
