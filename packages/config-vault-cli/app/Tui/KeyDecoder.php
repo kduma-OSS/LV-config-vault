@@ -10,6 +10,10 @@ namespace App\Tui;
  * short read timeout (~40 ms) to make it the Esc key. Unknown sequences are swallowed whole and invalid UTF-8 bytes dropped, so neither
  * ever turns into typed characters.
  *
+ * Mouse reports: SGR (ESC [ < b ; x ; y M for a press, m for a release) become Key::MOUSE keys, whatever mode the terminal is in (the
+ * Screen ignores them while the mouse is off); a malformed one, motion reports and legacy X10 reports (ESC [ M plus three raw bytes)
+ * are swallowed whole.
+ *
  * @internal
  */
 final class KeyDecoder
@@ -38,6 +42,9 @@ final class KeyDecoder
 
     /** The pasted text so far while inside ESC[200~ ... ESC[201~, null outside a paste. */
     private ?string $paste = null;
+
+    /** An over-long CSI was cut off: its remaining parameter bytes and its final byte are dropped as they arrive. */
+    private bool $discarding = false;
 
     /** flush() calls since the last feed() while a paste is open. */
     private int $idleFlushes = 0;
@@ -153,6 +160,14 @@ final class KeyDecoder
         $b = $this->buffer;
         $c = ord($b[0]);
 
+        if ($this->discarding) {
+            $this->discarding = $c >= 0x20 && $c < 0x40;
+
+            if ($c >= 0x20 && $c <= 0x7E) {
+                return [1, null];
+            }
+        }
+
         return match (true) {
             $c === 0x1B => $this->escape($final),
             $c === 0x7F, $c === 0x08 => [1, new Key(Key::BACKSPACE)],
@@ -254,6 +269,15 @@ final class KeyDecoder
         $b = $this->buffer;
         $n = strlen($b);
 
+        // legacy X10 mouse report: ESC [ M and three raw bytes (any value, 0x80 and up included) that must not become typed characters
+        if ($n > 2 && $b[2] === 'M') {
+            if ($n < 6) {
+                return $final ? [$n, null] : [0, null];
+            }
+
+            return [6, null];
+        }
+
         // Linux console function keys: ESC [ [ A..E; the second "[" is not a final byte, the letter after it belongs to the sequence
         if ($n > 2 && $b[2] === '[') {
             if ($n === 3) {
@@ -270,7 +294,14 @@ final class KeyDecoder
                 return $this->csiKey(substr($b, 2, $i - 2), $b[$i], $i + 1);
             }
 
-            if ($o < 0x20 || $o > 0x7E || $i >= self::MAX_SEQUENCE) {
+            if ($i >= self::MAX_SEQUENCE) {
+                // too long to be a key or a mouse report: swallowed through its final byte, however it arrives
+                $this->discarding = true;
+
+                return [$i, null];
+            }
+
+            if ($o < 0x20 || $o > 0x7E) {
                 // broken sequence: swallow what came so far, the offending byte is decoded on its own
                 return [$i, null];
             }
@@ -282,6 +313,10 @@ final class KeyDecoder
     /** @return array{0: int, 1: ?Key} */
     private function csiKey(string $params, string $final, int $consumed): array
     {
+        if ($params !== '' && $params[0] === '<' && ($final === 'M' || $final === 'm')) {
+            return [$consumed, self::mouse(substr($params, 1), $final === 'M')];
+        }
+
         if ($params !== '' && strpbrk($params[0], '?<>=') !== false) {
             return [$consumed, null];
         }
@@ -301,6 +336,37 @@ final class KeyDecoder
         }
 
         return [$consumed, $name === null ? null : new Key($name)];
+    }
+
+    /** An SGR mouse report "b;x;y" (x and y 1-based); null for a malformed one, a motion report or a wheel "release". */
+    private static function mouse(string $params, bool $press): ?Key
+    {
+        if (preg_match('/\A(\d{1,3});(\d{1,5});(\d{1,5})\z/', $params, $m) !== 1) {
+            return null;
+        }
+
+        [$code, $x, $y] = [(int) $m[1], (int) $m[2] - 1, (int) $m[3] - 1];
+
+        if ($x < 0 || $y < 0 || $code > 255 || ($code & 32) !== 0) {
+            return null;
+        }
+
+        $modifiers = $code & (Mouse::SHIFT | Mouse::ALT | Mouse::CTRL);
+        $low = $code & 3;
+
+        if (($code & 192) === 64) {
+            if (! $press) {
+                return null;
+            }
+
+            $kind = [Mouse::WHEEL_UP, Mouse::WHEEL_DOWN, Mouse::WHEEL_LEFT, Mouse::WHEEL_RIGHT][$low];
+
+            return new Key(Key::MOUSE, '', new Mouse($kind, $x, $y, -1, $modifiers));
+        }
+
+        $button = ($code & 128) !== 0 ? 8 + $low : $low;
+
+        return new Key(Key::MOUSE, '', new Mouse($press ? Mouse::PRESS : Mouse::RELEASE, $x, $y, $button, $modifiers));
     }
 
     /** Pasted text: valid UTF-8 only, line breaks as "\n" (terminals send "\r"). */

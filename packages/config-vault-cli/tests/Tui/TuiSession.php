@@ -25,6 +25,8 @@ final class TuiSession
 
     public readonly TuiEditor $editor;
 
+    public readonly Clock $clock;
+
     /** @var list<array{0: string, 1: string, 2: ?string}> [column, name, environment] of every call of the reveal closure */
     public array $reveals = [];
 
@@ -43,10 +45,17 @@ final class TuiSession
         int $columns = 120,
         int $rows = 30,
         bool $interruptible = true,
+        bool $mouse = false,
     ) {
+        $this->clock = new Clock;
         $this->tty = new FakeTty([], $columns, $rows, interruptible: $interruptible);
         $this->tty->start();
-        $this->screen = new Screen($this->tty);
+        $this->screen = new Screen($this->tty, ($this->clock)(...));
+
+        if ($mouse) {
+            $this->screen->setMouse(true);
+        }
+
         $real = $reveal instanceof \Closure ? $reveal($this->screen) : null;
         $this->editor = new TuiEditor(
             $this->screen,

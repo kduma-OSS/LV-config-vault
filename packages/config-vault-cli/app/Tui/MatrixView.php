@@ -33,9 +33,14 @@ use App\Matrix\MatrixColumn;
  *
  * OPEN is only returned while there is a cursor ($model->nav->name and ->column are then set).
  *
+ * Mouse (while on, see Screen::setMouse(); M toggles it): a click on a data cell moves the cursor there, on a variable name selects
+ * that row in the current column, on a column header that column in the current row; a double click on a data cell also returns OPEN
+ * (what Enter does). The wheel moves the cursor three rows (like j/k), Shift + wheel or a tilt one column (like h/l). Section rows,
+ * the rule, the info line and empty space ignore clicks. Hit-testing uses the geometry of the last draw().
+ *
  * @internal
  */
-final class MatrixView implements View
+final class MatrixView implements MouseView
 {
     public const string OPEN = 'open';
 
@@ -73,6 +78,7 @@ final class MatrixView implements View
         ['keys' => ['char:s'], 'label' => 's', 'help' => 'Review the pending changes and save them', 'action' => self::SAVE],
         ['keys' => ['char:q'], 'label' => 'q', 'help' => 'Quit (asks first when changes are pending)', 'action' => self::QUIT],
         ['keys' => ['ctrl-c'], 'label' => 'Ctrl+C', 'help' => 'Quit; pressed again after a declined quit, discards and quits', 'action' => self::INTERRUPT],
+        ['keys' => ['char:M'], 'label' => 'M', 'help' => 'Mouse on or off (while on, hold Shift to select text)', 'action' => null],
         ['keys' => ['char:?'], 'label' => '?', 'help' => 'This help', 'action' => null],
         ['keys' => [], 'label' => 'Esc', 'help' => 'Step back in a panel or field (nothing on the matrix)', 'action' => null],
     ];
@@ -83,6 +89,23 @@ final class MatrixView implements View
 
     /** Variable rows per screen at the last draw (PgUp/PgDn). */
     private int $page = 1;
+
+    /** Rows the wheel moves the cursor per report. */
+    private const int WHEEL_ROWS = 3;
+
+    /** What the help adds while the mouse is on. */
+    private const array MOUSE_HELP = [
+        ['label' => 'Click', 'help' => 'Select a cell; on a name: that row, on a column header: that column'],
+        ['label' => 'Double click', 'help' => 'Open the cell (like Enter)'],
+        ['label' => 'Wheel', 'help' => 'Move 3 rows; Shift + wheel or tilt: one column'],
+    ];
+
+    /**
+     * Geometry of the last draw, for hit-testing clicks.
+     *
+     * @var ?array{layout: MatrixLayout, lines: list<array{header: bool, name: string}>, ids: list<string>, last: int, width: int}
+     */
+    private ?array $drawn = null;
 
     public function __construct(
         private readonly MatrixModel $model,
@@ -126,6 +149,7 @@ final class MatrixView implements View
         [$this->top, $this->left] = [$layout->top, $layout->left];
         $this->page = max(1, $layout->rows - 1);
         $last = min(count($columns), $layout->left + $layout->columns + 1);
+        $this->drawn = ['layout' => $layout, 'lines' => array_slice($lines, $layout->top, $layout->rows), 'ids' => $ids, 'last' => $last, 'width' => $frame->width];
 
         // header and rule
         $frame->put(0, 0, 'Name', Style::BOLD);
@@ -203,11 +227,40 @@ final class MatrixView implements View
             'char:/' => $this->modal(fn () => $this->search($screen)),
             'char:c' => $this->modal(fn () => $this->chooseColumns($screen)),
             'char:m' => $this->modal(fn () => $this->chooseFilter($screen)),
-            'char:?' => $screen->show('Keys', self::help()),
+            'char:M' => $this->toggleMouse($screen),
+            'char:?' => $screen->show('Keys', self::help($screen->mouseOn())),
             default => null,
         };
 
         return null;
+    }
+
+    public function mouse(Mouse $event, Screen $screen): ?Done
+    {
+        $model = $this->model;
+        $nav = $model->nav;
+
+        if ($event->wheel()) {
+            if ($event->vertical() !== 0) {
+                $nav->moveRow($model->matrix, $model->queue, $event->vertical() * self::WHEEL_ROWS);
+            } elseif ($event->sideways() !== 0) {
+                $nav->moveColumn($model->matrix, $model->queue, $event->sideways());
+            }
+
+            return null;
+        }
+
+        [$name, $column] = $this->hit($event->x, $event->y);
+
+        if ($name === null && $column === null) {
+            return null;
+        }
+
+        $nav->select($model->matrix, $model->queue, $name ?? $nav->name ?? '', $column);
+
+        $onCell = $name !== null && $column !== null && $nav->name === $name && $nav->column === $column;
+
+        return $event->double && $onCell ? new Done(self::OPEN) : null;
     }
 
     public function hints(): string
@@ -215,17 +268,67 @@ final class MatrixView implements View
         return '↑↓←→ move  Enter open  / find  ? help  q quit';
     }
 
+    public function mouseHints(): string
+    {
+        return 'click select  double-click open  / find  ? help  M mouse off  q quit';
+    }
+
     public function takesText(): bool
     {
         return false;
     }
 
-    /** @return list<string> the help screen, from BINDINGS */
-    public static function help(): array
+    /** @return list<string> the help screen, from BINDINGS (and what the mouse does, while it is on) */
+    public static function help(bool $mouse = false): array
     {
-        $width = max(array_map(static fn (array $b): int => Text::width($b['label']), self::BINDINGS));
+        $rows = $mouse ? [...self::BINDINGS, ...self::MOUSE_HELP] : self::BINDINGS;
+        $width = max(array_map(static fn (array $b): int => Text::width($b['label']), $rows));
 
-        return array_map(static fn (array $b): string => Text::cell($b['label'], $width).'  '.$b['help'], self::BINDINGS);
+        return array_map(static fn (array $b): string => Text::cell($b['label'], $width).'  '.$b['help'], $rows);
+    }
+
+    private function toggleMouse(Screen $screen): void
+    {
+        $on = ! $screen->mouseOn();
+        $screen->setMouse($on);
+        $screen->status($on ? 'Mouse on: hold Shift (Option on macOS) to select text.' : 'Mouse off.');
+    }
+
+    /**
+     * What a click at frame cell ($x, $y) hits in the last drawn grid: [variable, column id]; a header cell gives only the column, a
+     * name only the variable, anything else (section row, rule, info line, empty space) neither.
+     *
+     * @return array{0: ?string, 1: ?string}
+     */
+    private function hit(int $x, int $y): array
+    {
+        if ($this->drawn === null || $x < 0 || $x >= $this->drawn['width']) {
+            return [null, null];
+        }
+
+        ['layout' => $layout, 'lines' => $lines, 'ids' => $ids, 'last' => $last] = $this->drawn;
+        $column = null;
+
+        if ($x >= $layout->x($layout->left)) {
+            $index = $layout->left + intdiv($x - $layout->x($layout->left), $layout->cellWidth + 3);
+            $column = $index < $last ? $ids[$index] : null;
+
+            if ($column === null) {
+                return [null, null];
+            }
+        }
+
+        if ($y === 0) {
+            return [null, $column];
+        }
+
+        $line = $lines[$y - 2] ?? null;
+
+        if ($y < 2 || $line === null || $line['header']) {
+            return [null, null];
+        }
+
+        return [$line['name'], $column];
     }
 
     private static function header(MatrixColumn $column): string

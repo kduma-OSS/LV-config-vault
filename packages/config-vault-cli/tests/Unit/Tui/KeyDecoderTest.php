@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Tui\Key;
 use App\Tui\KeyDecoder;
+use App\Tui\Mouse;
 
 /**
  * @param  list<Key>  $keys
@@ -88,7 +89,8 @@ it('swallows unknown escape sequences whole', function (string $bytes): void {
     'F5' => ["\e[15~"],
     'insert' => ["\e[2~"],
     'device attributes reply' => ["\e[?1;2c"],
-    'SGR mouse' => ["\e[<0;10;5M"],
+    'SGR mouse motion' => ["\e[<35;10;5M"],
+    'X10 mouse' => ["\e[M !!"],
     'focus in' => ["\e[I"],
     'alt+x' => ["\ex"],
 ]);
@@ -182,4 +184,80 @@ it('tells keys apart with is() and isChar()', function (): void {
         ->and($key->isChar('x'))->toBeFalse()
         ->and($key->is(Key::ENTER, Key::CHAR))->toBeTrue()
         ->and((new Key(Key::PASTE, 'q'))->isChar('q'))->toBeFalse();
+});
+
+// ---------- mouse ----------
+
+/** @return list<?Mouse> the mouse report of every key decoded from the chunks (null for a key that is not one) */
+function decodeMouse(string ...$chunks): array
+{
+    $decoder = new KeyDecoder;
+    $keys = [];
+
+    foreach ($chunks as $chunk) {
+        array_push($keys, ...$decoder->feed($chunk));
+    }
+
+    return array_map(static fn (Key $k): ?Mouse => $k->mouse, [...$keys, ...$decoder->flush()]);
+}
+
+it('decodes SGR mouse presses, releases and the wheel with 0-based cells', function (string $bytes, string $kind, int $button, int $x, int $y, int $modifiers): void {
+    $keys = (new KeyDecoder)->feed($bytes);
+
+    expect($keys)->toHaveCount(1)
+        ->and($keys[0]->name)->toBe(Key::MOUSE)->and($keys[0]->text)->toBe('')
+        ->and($keys[0]->mouse)->toEqual(new Mouse($kind, $x, $y, $button, $modifiers));
+})->with([
+    'left press' => ["\e[<0;10;5M", Mouse::PRESS, 0, 9, 4, 0],
+    'left release' => ["\e[<0;10;5m", Mouse::RELEASE, 0, 9, 4, 0],
+    'right press' => ["\e[<2;1;1M", Mouse::PRESS, 2, 0, 0, 0],
+    'ctrl + middle' => ["\e[<17;3;4M", Mouse::PRESS, 1, 2, 3, 16],
+    'wheel up' => ["\e[<64;7;8M", Mouse::WHEEL_UP, -1, 6, 7, 0],
+    'wheel down' => ["\e[<65;7;8M", Mouse::WHEEL_DOWN, -1, 6, 7, 0],
+    'wheel left' => ["\e[<66;7;8M", Mouse::WHEEL_LEFT, -1, 6, 7, 0],
+    'shift + wheel right' => ["\e[<71;7;8M", Mouse::WHEEL_RIGHT, -1, 6, 7, 4],
+    'extra button 8' => ["\e[<128;2;2M", Mouse::PRESS, 8, 1, 1, 0],
+    'beyond column 223' => ["\e[<0;300;250M", Mouse::PRESS, 0, 299, 249, 0],
+]);
+
+it('decodes a mouse report split across reads, between other keys', function (): void {
+    $mice = decodeMouse('a', "\e", '[<', '0;1', '2;3', '4', 'M', "\e[<0;12;34mb");
+
+    expect($mice)->toHaveCount(4)
+        ->and($mice[0])->toBeNull()->and($mice[3])->toBeNull()
+        ->and($mice[1]?->kind)->toBe(Mouse::PRESS)->and([$mice[1]?->x, $mice[1]?->y])->toBe([11, 33])
+        ->and($mice[2]?->kind)->toBe(Mouse::RELEASE)
+        ->and(decodeKeys('a', "\e[<0;1", '2;34M', 'b'))->toBe(['char:a', Key::MOUSE, 'char:b']);
+});
+
+it('swallows broken SGR reports, motion and a wheel release, never typing them', function (string $bytes): void {
+    expect(decodeKeys($bytes, 'z'))->toBe(['char:z']);
+})->with([
+    'missing field' => ["\e[<0;5M"],
+    'empty field' => ["\e[<0;;5M"],
+    'zero column' => ["\e[<0;0;5M"],
+    'colon' => ["\e[<0:1;5;5M"],
+    'trailing separator' => ["\e[<0;5;5;M"],
+    'doubled marker' => ["\e[<<0;5;5M"],
+    'too many digits' => ["\e[<0;1234567;1M"],
+    'four fields' => ["\e[<0;1;2;3M"],
+    'motion with a button' => ["\e[<32;5;5M"],
+    'wheel release' => ["\e[<64;5;5m"],
+    'other final' => ["\e[<0;5;5X"],
+    'urxvt 1015' => ["\e[32;5;5M"],
+    'longer than any sequence' => ["\e[<".str_repeat('1', 40).';5;5M'],
+]);
+
+it('drops an incomplete SGR report on flush and decodes a control byte inside it on its own', function (): void {
+    expect(decodeKeys("\e[<0;10"))->toBe([])
+        ->and(decodeKeys("\e[<0;1\x03"))->toBe(['ctrl-c'])
+        // an over-long one is swallowed through its final byte even when it arrives in pieces
+        ->and(decodeKeys("\e[<".str_repeat('1', 40), str_repeat('2', 40), ';5;5M', 'z'))->toBe(['char:z']);
+});
+
+it('swallows legacy X10 mouse reports whole, high bytes and split reads included', function (): void {
+    expect(decodeKeys("\e[M !!q"))->toBe(['char:q'])
+        ->and(decodeKeys("\e[M\x20\xff\xfeq"))->toBe(['char:q'])
+        ->and(decodeKeys("\e[M", 'a', 'bc', 'q'))->toBe(['char:q'])
+        ->and(decodeKeys("\e[M#"))->toBe([]);
 });

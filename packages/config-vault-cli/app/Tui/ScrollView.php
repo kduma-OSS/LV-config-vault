@@ -7,11 +7,11 @@ namespace App\Tui;
 /**
  * Read-only lines in a box (Screen::show()): a diff, the help, a message, later a revealed value. Scrolls both ways; Enter, Esc,
  * q and Ctrl+C close it, which is not a cancel (the caller just continues); the result is true only for Enter, so a review can
- * tell "go on" from "back".
+ * tell "go on" from "back". The wheel scrolls (three lines, sideways eight columns); clicks do nothing.
  *
  * @internal
  */
-final class ScrollView implements View
+final class ScrollView implements MouseView
 {
     private int $top = 0;
 
@@ -79,9 +79,23 @@ final class ScrollView implements View
         return null;
     }
 
+    public function mouse(Mouse $event, Screen $screen): ?Done
+    {
+        // clamped to the content at the next draw
+        $this->top = max(0, $this->top + 3 * $event->vertical());
+        $this->left = max(0, $this->left + 8 * $event->sideways());
+
+        return null;
+    }
+
     public function hints(): string
     {
         return '↑↓ PgUp PgDn scroll  Enter close';
+    }
+
+    public function mouseHints(): string
+    {
+        return '↑↓ PgUp PgDn wheel scroll  Enter close';
     }
 
     public function takesText(): bool

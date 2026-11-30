@@ -16,6 +16,11 @@ use App\Commands\TuiCancelled;
  * Layout from Tty::size() at every draw: rows 0 .. h-3 for the views, h-2 the status line, h-1 the footer (left: hints of the top
  * view, right: what the footer closure of the base view returns). Below 40x10 only "Terminal too small" is drawn.
  *
+ * Mouse (setMouse(), Tty::mouse()): reports are decoded always and dropped while the mouse is off, so they are never typed. While it
+ * is on, left presses and the wheel go to the top view if it is a MouseView (see there), in the frame cells it drew with; releases,
+ * other buttons, reports over the status line or the footer, and reports read before a pending repaint after a resize are dropped.
+ * Two left presses on the same cell within DOUBLE_CLICK seconds (by the injectable clock) make the second one a double click.
+ *
  * @internal
  */
 final class Screen
@@ -35,6 +40,9 @@ final class Screen
 
     /** After input arrived: how long to wait for the rest of an escape sequence before KeyDecoder::flush() makes a lone ESC the Esc key. */
     private const float FOLLOW_UP = 0.04;
+
+    /** Seconds within which a second left press on the same cell is a double click. */
+    public const float DOUBLE_CLICK = 0.4;
 
     private const array STATUS_STYLES = [self::INFO => Style::CYAN, self::WARNING => Style::YELLOW | Style::BOLD, self::ERROR => Style::RED | Style::BOLD];
 
@@ -68,10 +76,38 @@ final class Screen
 
     private int $presses = 0;
 
+    private bool $mouse = false;
+
+    /** Rows that belong to the views at the last draw (the status line may cover some of the bottom ones). */
+    private int $viewRows = 0;
+
+    /** @var ?array{0: int, 1: int, 2: float} [x, y, time] of the last left press that was not a double click */
+    private ?array $lastPress = null;
+
+    /** @var \Closure(): float seconds, for double clicks */
+    private readonly \Closure $clock;
+
+    /** @param  ?\Closure(): float  $clock  seconds on a monotonic clock (tests pass a controlled one) */
     public function __construct(
         private readonly Tty $tty,
+        ?\Closure $clock = null,
     ) {
         $this->decoder = new KeyDecoder;
+        $this->clock = $clock ?? static fn (): float => hrtime(true) / 1e9;
+    }
+
+    /** Turns mouse reporting on or off (the terminal and what this screen accepts) and repaints the footer hints. */
+    public function setMouse(bool $on): void
+    {
+        $this->mouse = $on;
+        $this->lastPress = null;
+        $this->tty->mouse($on);
+        $this->dirty = true;
+    }
+
+    public function mouseOn(): bool
+    {
+        return $this->mouse;
     }
 
     public function tty(): Tty
@@ -299,22 +335,33 @@ final class Screen
      * does one character repeated ("jjj": key repeat over a laggy link arrives in one read); bracketed pastes are dropped in
      * dispatch().
      *
+     * Mouse reports are not keys here: while the mouse is off they are dropped first; otherwise the test above looks only at the
+     * other keys of the read, so a click or a stream of wheel reports never makes a read look like a paste, and keys with a click in
+     * the same read pass as they would alone. When the other keys are dropped as a paste, the mouse reports of that read go with
+     * them (a read that looks pasted is not trusted to click either).
+     *
      * @param  list<Key>  $keys
      * @return list<Key>
      */
     private function guard(array $keys): array
     {
-        if (count($keys) < 2 || $this->top()?->takesText()) {
+        if (! $this->mouse) {
+            $keys = array_values(array_filter($keys, static fn (Key $key): bool => $key->name !== Key::MOUSE));
+        }
+
+        $typed = array_values(array_filter($keys, static fn (Key $key): bool => $key->name !== Key::MOUSE));
+
+        if (count($typed) < 2 || $this->top()?->takesText()) {
             return $keys;
         }
 
-        $chars = array_filter($keys, static fn (Key $key): bool => $key->name === Key::CHAR);
+        $chars = array_filter($typed, static fn (Key $key): bool => $key->name === Key::CHAR);
 
         if ($chars === []) {
             return $keys;
         }
 
-        $repeated = count($chars) === count($keys) && count(array_unique(array_map(static fn (Key $key): string => $key->text, $chars))) === 1;
+        $repeated = count($chars) === count($typed) && count(array_unique(array_map(static fn (Key $key): string => $key->text, $chars))) === 1;
 
         return $repeated ? $keys : [];
     }
@@ -327,6 +374,12 @@ final class Screen
             return null;
         }
 
+        if ($key->name === Key::MOUSE) {
+            return $key->mouse === null ? null : $this->dispatchMouse($key->mouse, $top);
+        }
+
+        $this->lastPress = null;
+
         $this->status = null;
         $this->dirty = true;
 
@@ -338,6 +391,35 @@ final class Screen
         $this->presses++;
 
         return $top->handle($key, $this);
+    }
+
+    private function dispatchMouse(Mouse $event, View $top): ?Done
+    {
+        if (! $this->mouse || ! ($event->click() || $event->wheel()) || $this->tooSmall() || $this->tty->size() !== $this->drawnSize || $event->y >= $this->viewRows) {
+            return null;
+        }
+
+        if ($event->click()) {
+            $now = ($this->clock)();
+            $last = $this->lastPress;
+
+            if ($last !== null && $last[0] === $event->x && $last[1] === $event->y && $now - $last[2] <= self::DOUBLE_CLICK) {
+                $event = $event->doubled();
+                $this->lastPress = null;
+            } else {
+                $this->lastPress = [$event->x, $event->y, $now];
+            }
+        }
+
+        if (! $top instanceof MouseView) {
+            return null;
+        }
+
+        $this->status = null;
+        $this->dirty = true;
+        $this->presses++;
+
+        return $top->mouse($event, $this);
     }
 
     private function draw(): void
@@ -358,9 +440,12 @@ final class Screen
             $view->draw($frame, $height - 2);
         }
 
+        $this->viewRows = $height - 2;
+
         if ($this->status !== null) {
             // a long message (a save conflict) takes up to three rows, growing upwards over the views
             $lines = self::wrap($this->status[0], $width - 2, 3);
+            $this->viewRows = $height - 1 - count($lines);
 
             foreach ($lines as $i => $line) {
                 $y = $height - 1 - count($lines) + $i;
@@ -372,7 +457,9 @@ final class Screen
         $right = $this->footer !== null ? Text::clip(($this->footer)(), intdiv($width, 2)) : '';
         $rightWidth = Text::width($right);
         $frame->put($height - 1, 0, str_repeat(' ', $width), Style::REVERSE);
-        $frame->put($height - 1, 1, Text::clip($this->top()?->hints() ?? '', $width - $rightWidth - 3), Style::REVERSE);
+        $top = $this->top();
+        $hints = $top instanceof MouseView && $this->mouse ? $top->mouseHints() : ($top?->hints() ?? '');
+        $frame->put($height - 1, 1, Text::clip($hints, $width - $rightWidth - 3), Style::REVERSE);
 
         if ($right !== '') {
             $frame->put($height - 1, $width - $rightWidth - 1, $right, Style::REVERSE);

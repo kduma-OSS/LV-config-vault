@@ -44,6 +44,7 @@ it('edits and saves a value in a real terminal and quits with the terminal resto
         expect($pty->wait(20))->toBe(0)
             ->and($pty->output())->toContain('Bye.')->and($pty->output())->not->toContain(TuiVault::SEED_SECRET)
             ->and((string) file_get_contents($dir.'/staging.env'))->toContain('MAIL_HOST=smtp.pty.test')
+            ->and($pty->mouseLeftOff())->toBeTrue()
             ->and(trim((string) file_get_contents($out.'.code')))->toBe('0')
             ->and(trim((string) file_get_contents($out.'.after')))->toBe(trim((string) file_get_contents($out.'.before')));
     } finally {

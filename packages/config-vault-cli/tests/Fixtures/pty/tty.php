@@ -5,7 +5,7 @@ declare(strict_types=1);
 /*
  * Drives App\Tui\PosixTty inside a real pty (see tests/Tui/Pty.php and tests/Feature/Tui/PosixTtyPtyTest.php).
  * Usage: php tty.php SCENARIO; results go to the JSON-lines file in PTY_REPORT, markers "<<NAME>>" to the terminal.
- * PTY_NO_PCNTL=1 forces the path without pcntl.
+ * PTY_NO_PCNTL=1 forces the path without pcntl; PTY_MOUSE=1 switches mouse reporting on before start().
  */
 
 use App\Tui\Frame;
@@ -17,6 +17,10 @@ require dirname(__DIR__, 3).'/vendor/autoload.php';
 
 $scenario = $argv[1] ?? '';
 $tty = new PosixTty(getenv('PTY_NO_PCNTL') !== '1');
+
+if (getenv('PTY_MOUSE') === '1') {
+    $tty->mouse(true);
+}
 
 $note = static function (string $key, mixed $value): void {
     file_put_contents((string) getenv('PTY_REPORT'), json_encode([$key => $value])."\n", FILE_APPEND);
@@ -88,6 +92,20 @@ switch ($scenario) {
         $tty->draw($frame);
         $marker('BACK');
         $note('keyAfter', bin2hex($readFor(5)));
+        $tty->stop();
+        break;
+
+    case 'suspend-quiet':
+        $tty->start();
+        $marker('READY');
+        $tty->suspend(static function () use ($marker): void {
+            $marker('INSIDE');
+        });
+        $marker('BACK');
+        $tty->mouse(false);
+        $marker('OFF');
+        $tty->mouse(true);
+        $marker('ON');
         $tty->stop();
         break;
 

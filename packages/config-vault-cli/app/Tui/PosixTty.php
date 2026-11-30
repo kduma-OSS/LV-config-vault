@@ -18,8 +18,16 @@ final class PosixTty implements Tty
     /** Alternate screen, cursor hidden, bracketed paste on, autowrap off (a full last row must not scroll the screen). */
     private const string ENTER = "\e[?1049h\e[?25l\e[?2004h\e[?7l";
 
-    /** The one way out, shared by stop(), suspend(), the shutdown function: paste off, cursor shown, attributes reset, autowrap on, normal screen. */
-    private const string LEAVE = "\e[?2004l\e[?25h\e[0m\e[?7h\e[?1049l";
+    /** Mouse reporting: button presses and releases, wheel included (1000), in the SGR encoding (1006). No motion tracking. */
+    private const string MOUSE_ON = "\e[?1000h\e[?1006h";
+
+    private const string MOUSE_OFF = "\e[?1006l\e[?1000l";
+
+    /**
+     * The one way out, shared by stop(), suspend(), the shutdown function: mouse reporting off (always, a terminal left reporting
+     * clicks is unusable), paste off, cursor shown, attributes reset, autowrap on, normal screen.
+     */
+    private const string LEAVE = self::MOUSE_OFF."\e[?2004l\e[?25h\e[0m\e[?7h\e[?1049l";
 
     private const float DRAIN_SECONDS = 0.05;
 
@@ -31,6 +39,9 @@ final class PosixTty implements Tty
     private bool $started = false;
 
     private bool $suspended = false;
+
+    /** Whether mouse reporting is wanted while in the TUI mode. */
+    private bool $mouse = false;
 
     /** The input is gone or SIGTERM / SIGHUP arrived: what closed() reports. Writing still works, the leave sequence must get out. */
     private bool $closed = false;
@@ -100,6 +111,15 @@ final class PosixTty implements Tty
         $this->enter();
     }
 
+    public function mouse(bool $on): void
+    {
+        $this->mouse = $on;
+
+        if ($this->started && ! $this->suspended) {
+            $this->write($on ? self::MOUSE_ON : self::MOUSE_OFF);
+        }
+    }
+
     public function stop(): void
     {
         if (! $this->started) {
@@ -131,7 +151,7 @@ final class PosixTty implements Tty
             self::stty(self::MODE);
             $this->drain();
             $this->interrupted = false;
-            $this->write(self::ENTER);
+            $this->write(self::ENTER.($this->mouse ? self::MOUSE_ON : ''));
             $this->previous = null;
         }
     }
@@ -278,7 +298,7 @@ final class PosixTty implements Tty
     private function enter(): void
     {
         self::stty(self::MODE);
-        $this->write(self::ENTER);
+        $this->write(self::ENTER.($this->mouse ? self::MOUSE_ON : ''));
         $this->previous = null;
     }
 

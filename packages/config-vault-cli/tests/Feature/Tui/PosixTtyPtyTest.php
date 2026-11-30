@@ -159,3 +159,61 @@ it('still writes the leave sequence after SIGTERM or SIGHUP, and restores the se
         ->and($leave)->toContain("\e[?1049l")->toContain("\e[?25h")->toContain("\e[?2004l")->toContain("\e[?7h")
         ->and($result['after'])->toBe($result['before']);
 })->with(['SIGTERM' => ['sigterm'], 'SIGHUP' => ['sighup']]);
+
+const MOUSE_ON = "\e[?1000h\e[?1006h";
+
+const MOUSE_OFF = "\e[?1006l\e[?1000l";
+
+it('turns mouse reporting off in the one leave sequence on every way out', function (string $scenario, int $code): void {
+    if (in_array($scenario, ['sigterm', 'sighup'], true) && (! function_exists('pcntl_signal') || ! function_exists('posix_kill'))) {
+        $this->markTestSkipped('needs pcntl and posix');
+    }
+
+    ['pty' => $pty, 'out' => $out] = ttyScenario($scenario, ['PTY_MOUSE' => '1']);
+    $before = $pty->waitFor('<<READY>>');
+    $result = ttyResult($pty, $out);
+    $leave = substr($pty->output(), strlen($before));
+
+    expect($result['code'])->toBe($code)
+        ->and($before)->toContain(MOUSE_ON)
+        ->and($leave)->toContain(MOUSE_OFF)->and($leave)->not->toContain(MOUSE_ON)
+        // reporting goes off before the normal screen is back
+        ->and(strpos($leave, MOUSE_OFF))->toBeLessThan(strpos($leave, "\e[?1049l"))
+        ->and($result['after'])->toBe($result['before']);
+})->with([
+    'stop' => ['start-stop', 0],
+    'exit(1)' => ['exit', 1],
+    'uncaught exception' => ['throw', 255],
+    'SIGTERM' => ['sigterm', 0],
+    'SIGHUP' => ['sighup', 0],
+]);
+
+it('turns mouse reporting off while suspended and on again after, and switches it at run time', function (array $env): void {
+    ['pty' => $pty, 'out' => $out] = ttyScenario('suspend-quiet', ['PTY_MOUSE' => '1'] + $env);
+    $ready = $pty->waitFor('<<READY>>');
+    $inside = substr($pty->waitFor('<<INSIDE>>'), strlen($ready));
+    $back = substr($pty->waitFor('<<BACK>>'), strlen($ready) + strlen($inside));
+    $result = ttyResult($pty, $out);
+    $rest = substr($pty->output(), (int) strpos($pty->output(), '<<BACK>>'));
+
+    expect($ready)->toContain(MOUSE_ON)
+        ->and($inside)->toContain(MOUSE_OFF)->and($inside)->not->toContain(MOUSE_ON)
+        ->and($back)->toContain(MOUSE_ON)
+        ->and(substr($rest, 0, (int) strpos($rest, '<<OFF>>')))->toContain(MOUSE_OFF)
+        ->and(substr($rest, (int) strpos($rest, '<<OFF>>'), (int) strpos($rest, '<<ON>>') - (int) strpos($rest, '<<OFF>>')))->toContain(MOUSE_ON)
+        ->and(substr($rest, (int) strpos($rest, '<<ON>>')))->toContain(MOUSE_OFF)
+        ->and($result['after'])->toBe($result['before']);
+})->with([
+    'pcntl' => [[]],
+    'no pcntl' => [['PTY_NO_PCNTL' => '1']],
+]);
+
+it('never writes the mouse enable sequence while mouse reporting is off, and still disables it on the way out', function (string $scenario): void {
+    ['pty' => $pty, 'out' => $out] = ttyScenario($scenario);
+    $pty->waitFor('<<READY>>');
+    $result = ttyResult($pty, $out);
+
+    expect($pty->output())->not->toContain("\e[?1000h")->and($pty->output())->not->toContain("\e[?1006h")
+        ->and($pty->output())->toContain(MOUSE_OFF)
+        ->and($result['after'])->toBe($result['before']);
+})->with(['start-stop', 'exit']);

@@ -28,8 +28,11 @@ class TuiCommand extends VaultCommand
     /** The line on the normal screen before a key command (or the age envelope, when it cannot ask in the editor) may prompt; the same sentence as VaultCommand::noteKeyResolution() prints (that one prints instead of returning it). */
     private const string KEY_HINT = 'Resolving the private key for %s… the terminal or YubiKey may ask for a PIN or touch.';
 
+    /** Shown once at start while the mouse is on: mouse reporting takes over the terminal's own selection. */
+    private const string MOUSE_HINT = 'Mouse on: hold Shift (Option on macOS) to select text, M turns it off.';
+
     #[\Override]
-    protected $signature = 'tui {--reveal : Allow revealing single secrets (needs the private key)} {--key-ttl=5 : Minutes a private key stays in memory after its last use (with --reveal)}';
+    protected $signature = 'tui {--reveal : Allow revealing single secrets (needs the private key)} {--key-ttl=5 : Minutes a private key stays in memory after its last use (with --reveal)} {--no-mouse : Start without mouse support (the terminal\'s own text selection then works without Shift)}';
 
     #[\Override]
     protected $description = 'Edit the config vault in a terminal UI';
@@ -106,6 +109,12 @@ class TuiCommand extends VaultCommand
         }
 
         $editor = new TuiEditor($screen, $vault, $this->persist(...), $reveal === null ? null : $reveal->reveal(...));
+
+        if (! $this->option('no-mouse')) {
+            $screen->setMouse(true);
+            $screen->status(self::MOUSE_HINT);
+        }
+
         $tty->start();
 
         try {

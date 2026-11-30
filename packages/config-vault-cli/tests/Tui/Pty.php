@@ -123,6 +123,22 @@ final class Pty
         return $this->output;
     }
 
+    /** Whether mouse reporting was switched on at some point (the SGR enable sequence was written). */
+    public function mouseEnabled(): bool
+    {
+        return str_contains($this->output(), "\e[?1000h");
+    }
+
+    /** Whether the output leaves mouse reporting off: the disable sequence came after the last enable sequence, if there was one. */
+    public function mouseLeftOff(): bool
+    {
+        $output = $this->output();
+        $off = strrpos($output, "\e[?1006l\e[?1000l");
+        $on = strrpos($output, "\e[?1000h");
+
+        return $off !== false && ($on === false || $off > $on);
+    }
+
     public function __destruct()
     {
         if ($this->running()) {

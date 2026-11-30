@@ -10,11 +10,12 @@ use KDuma\LaravelConfigVault\Commands\OutputSafe;
 /**
  * A minimal multi-line field for comments (Screen::textarea()): Enter starts a new line, Ctrl+S or Ctrl+D submits, the arrows,
  * Home/End, Backspace/Delete edit, the view scrolls with the cursor. No wrapping: a long line scrolls sideways. Pastes keep their
- * line breaks and are refused with any other control character. An optional note is drawn above the text.
+ * line breaks and are refused with any other control character. An optional note is drawn above the text. A click on the text
+ * moves the cursor there (past the end of a line: to its end; below the last line: nowhere), the wheel moves it three lines.
  *
  * @internal
  */
-final class TextArea implements View
+final class TextArea implements MouseView
 {
     /** @var list<list<string>> one list of characters per line */
     private array $lines;
@@ -31,6 +32,9 @@ final class TextArea implements View
     private int $page = 1;
 
     private ?string $error = null;
+
+    /** @var array{0: int, 1: int, 2: int, 3: int} [top row, left column, width, text rows] at the last draw */
+    private array $area = [0, 0, 0, 0];
 
     /** @param  ?\Closure(string): ?string  $validate */
     public function __construct(
@@ -79,6 +83,8 @@ final class TextArea implements View
         while ($this->offset < $this->col && $before > $width - 1) {
             $before -= $widths[$this->offset++];
         }
+
+        $this->area = [$top, $left, $width, $this->page];
 
         foreach (array_slice($this->lines, $this->top, $this->page) as $i => $chars) {
             $frame->put($top + $i, $left, implode('', array_slice($chars, $this->offset)));
@@ -131,9 +137,47 @@ final class TextArea implements View
         return null;
     }
 
+    public function mouse(Mouse $event, Screen $screen): ?Done
+    {
+        if ($event->vertical() !== 0) {
+            $this->moveTo($this->row + 3 * $event->vertical());
+
+            return null;
+        }
+
+        [$top, $left, $width, $rows] = $this->area;
+        $row = $this->top + $event->y - $top;
+
+        if (! $event->click() || ! $event->in($top, $left, $width, $rows) || ! isset($this->lines[$row])) {
+            return null;
+        }
+
+        // top and offset are the ones of the last draw: they change only there
+        $chars = $this->lines[$row];
+        $at = min($this->offset, count($chars));
+
+        for ($n = count($chars), $sum = 0; $at < $n; $at++) {
+            $sum += Text::width($chars[$at]);
+
+            if ($sum > $event->x - $left) {
+                break;
+            }
+        }
+
+        $this->row = $row;
+        $this->col = $at;
+
+        return null;
+    }
+
     public function hints(): string
     {
         return 'Enter new line  Ctrl+S save  Esc back';
+    }
+
+    public function mouseHints(): string
+    {
+        return 'Enter new line  Ctrl+S save  Esc back  click move';
     }
 
     public function takesText(): bool

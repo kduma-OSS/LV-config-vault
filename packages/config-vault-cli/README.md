@@ -457,6 +457,7 @@ than 40×10 shows only "Terminal too small" until it is enlarged; resizing the w
 | `s` | Review the pending changes and save them |
 | `q` | Quit (asks first when changes are pending) |
 | `Ctrl+C` | Quit; pressed again after a declined quit, discards and quits |
+| `M` | Mouse on or off (while on, hold Shift to select text) |
 | `?` | This help |
 | `Esc` | Step back in a panel or field (nothing on the matrix) |
 
@@ -475,6 +476,12 @@ the editor ends with exit code 1 and nothing is written. The terminal is restore
 
 Pasting works in fields: a value is one line (a trailing line break is dropped, a line break inside is refused), a comment may have several lines; on the matrix and in lists
 a paste does nothing, so a stray paste cannot trigger an action.
+
+**Mouse.** The mouse is on by default: a click selects a cell (on a name: that row, on a column header: that column), a double click opens the cell panel like `Enter`,
+and the wheel moves the cursor three rows (Shift + wheel or a tilt: one column) and scrolls the diff, the help and a revealed value. In a list a click selects an entry
+and a second click on it chooses it; one click never chooses anything, and a click outside a panel does nothing. A click in a field moves the cursor. While the mouse is
+on, the terminal's own text selection needs Shift held (Option on macOS) to select and copy text; `M` on the matrix turns the mouse off and on again, and
+`config-vault tui --no-mouse` starts with it off. The mouse is always switched off again when the editor leaves the screen.
 
 **Requirements.** An interactive terminal on a POSIX system with `stty` (Linux, macOS, WSL; the native binaries for Linux and macOS included). Without a terminal, or
 without a working `stty`, the command refuses to start; on native Windows (also the Windows binary) it refuses too ([see above](#windows)): use WSL, or

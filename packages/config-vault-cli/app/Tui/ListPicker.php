@@ -11,9 +11,14 @@ use App\Commands\TuiCancelled;
  * hotkeys, and the picker does not take bursts (Screen drops a pasted "y\n" before it gets here). confirm() turns the narrowing off,
  * so only the arrows and Enter can answer it.
  *
+ * Mouse: the wheel moves the selection; a click on an option selects it, and a second click on the option a click selected chooses it
+ * (like Enter), however much later it comes, so a double click chooses too, but one click never does: not even on the option that is
+ * selected by default or by the keyboard (a stray click must not answer "Discard?" or undo a change). Any key in between, or the wheel,
+ * forgets the clicked option. Clicks elsewhere, on the box border or outside the box, do nothing.
+ *
  * @internal
  */
-final class ListPicker implements View
+final class ListPicker implements MouseView
 {
     /** @var list<string> */
     private array $keys = [];
@@ -29,6 +34,12 @@ final class ListPicker implements View
     private int $top = 0;
 
     private int $page = 1;
+
+    /** Index into $labels of the option the last click selected; a click on it again chooses it. */
+    private ?int $clicked = null;
+
+    /** @var array{0: int, 1: int, 2: int} [row of the first option shown, left column, width] at the last draw */
+    private array $list = [0, 0, 0];
 
     /** @param  array<int|string, string>  $options */
     public function __construct(
@@ -76,6 +87,7 @@ final class ListPicker implements View
 
         $this->page = max(1, $top + $height - $y);
         $this->scroll(count($matches));
+        $this->list = [$y, $left, $width];
 
         if ($matches === []) {
             $frame->put($y, $left, 'No match', Style::DIM);
@@ -97,8 +109,43 @@ final class ListPicker implements View
         }
     }
 
+    public function mouse(Mouse $event, Screen $screen): ?Done
+    {
+        $matches = $this->matches();
+
+        if ($event->wheel()) {
+            $this->clicked = null;
+            $this->selected = max(0, min(count($matches) - 1, $this->selected + $event->vertical()));
+
+            return null;
+        }
+
+        [$y, $left, $width] = $this->list;
+        $at = $this->top + $event->y - $y;
+        $shown = min($this->page, count($matches) - $this->top);
+
+        if (! $event->in($y, $left, $width, $shown) || ! isset($matches[$at])) {
+            return null;
+        }
+
+        if ($this->clicked === $matches[$at] && $this->selected === $at) {
+            return new Done($this->keys[$matches[$at]]);
+        }
+
+        $this->selected = $at;
+        $this->clicked = $matches[$at];
+
+        return null;
+    }
+
+    public function mouseHints(): string
+    {
+        return '↑↓ move  Enter or click twice choose  Esc back'.($this->filterable ? '  type to filter' : '');
+    }
+
     public function handle(Key $key, Screen $screen): ?Done
     {
+        $this->clicked = null;
         $matches = $this->matches();
         $last = max(0, count($matches) - 1);
 

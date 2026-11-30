@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 /*
  * The read-only matrix browser (App\Tui\Screen + MatrixView) on a real terminal, for tests/Feature/Tui/BrowsePtyTest.php and for
- * looking at the UI by hand: php tests/Fixtures/pty/browse.php VAULT_DIR (or --sample: a throw-away sample vault). q or Ctrl+C quits;
+ * looking at the UI by hand: php tests/Fixtures/pty/browse.php VAULT_DIR (or --sample: a throw-away sample vault) [--mouse]. q or Ctrl+C quits;
  * the editing keys only report the action they would start. Exit 0 on quit, 1 when the input closed.
  */
 
@@ -36,6 +36,7 @@ $screen = new Screen($tty);
 $model = new MatrixModel(VaultMatrix::build(new Vault($dir)));
 $matrix = new MatrixView($model);
 $screen->setBase($matrix, $model->footer(...));
+$screen->setMouse(in_array('--mouse', $argv, true));
 $code = 0;
 $tty->start();
 

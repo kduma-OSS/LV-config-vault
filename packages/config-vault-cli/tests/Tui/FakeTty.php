@@ -28,6 +28,11 @@ final class FakeTty implements Tty
 
     private bool $closed = false;
 
+    private bool $mouse = false;
+
+    /** @var list<bool> every mouse() call, in order */
+    private array $mouseSwitches = [];
+
     /** @var list<Frame> */
     private array $frames = [];
 
@@ -77,6 +82,12 @@ final class FakeTty implements Tty
         return $this;
     }
 
+    /** Puts $bytes at the front of the script: the next read() returns them (from a script closure: input made from the screen then). */
+    public function next(string $bytes): void
+    {
+        array_unshift($this->script, $bytes);
+    }
+
     public function resize(int $columns, int $rows): void
     {
         $this->columns = $columns;
@@ -116,6 +127,24 @@ final class FakeTty implements Tty
     public function start(): void
     {
         $this->started = true;
+    }
+
+    public function mouse(bool $on): void
+    {
+        $this->mouse = $on;
+        $this->mouseSwitches[] = $on;
+    }
+
+    /** Whether mouse reporting is switched on (as the last mouse() call left it). */
+    public function mouseOn(): bool
+    {
+        return $this->mouse;
+    }
+
+    /** @return list<bool> every mouse() call, in order */
+    public function mouseSwitches(): array
+    {
+        return $this->mouseSwitches;
     }
 
     public function stop(): void

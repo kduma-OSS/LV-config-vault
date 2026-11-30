@@ -62,6 +62,16 @@ function tuiTerminal(string|Closure|array|null ...$script): FakeTty
     return VaultTestTuiCommand::$fake = new FakeTty(array_map(static fn ($i) => $i instanceof Closure ? $i($keys) : $i, $items), 120, 30);
 }
 
+/** A script item (for tuiTerminal()) that stores the screen at that moment in $into. */
+function tuiSnap(?string &$into): Closure
+{
+    return static function () use (&$into): Closure {
+        return static function (FakeTty $tty) use (&$into): void {
+            $into = implode("\n", array_map(rtrim(...), $tty->screen()));
+        };
+    };
+}
+
 /** @return list<string|null> */
 function tuiOpen(string $name, string $column): array
 {
@@ -109,7 +119,47 @@ it('is registered as tui with --reveal and --key-ttl', function (): void {
     expect(array_keys(Artisan::all()))->toContain('tui')
         ->and($definition->hasOption('reveal'))->toBeTrue()
         ->and($definition->getOption('reveal')->acceptValue())->toBeFalse()
-        ->and($definition->getOption('key-ttl')->getDefault())->toBe('5');
+        ->and($definition->getOption('key-ttl')->getDefault())->toBe('5')
+        ->and($definition->hasOption('no-mouse'))->toBeTrue()
+        ->and($definition->getOption('no-mouse')->acceptValue())->toBeFalse()
+        ->and($definition->hasOption('mouse'))->toBeFalse();
+});
+
+it('starts with mouse reporting on and says once how to select text', function (): void {
+    tuiSeed();
+    $first = null;
+    $tty = tuiTerminal(tuiSnap($first), S::QUIT);
+
+    [$code] = tuiRun();
+
+    expect($code)->toBe(0)
+        ->and($tty->mouseSwitches())->toBe([true])
+        ->and($first)->toContain('Mouse on: hold Shift (Option on macOS) to select text, M turns it off.')
+        ->and($first)->toContain('M mouse off');
+});
+
+it('starts without mouse reporting with --no-mouse until M turns it on', function (): void {
+    tuiSeed();
+    $first = $toggled = null;
+    $tty = tuiTerminal(tuiSnap($first), 'M', tuiSnap($toggled), S::QUIT);
+
+    [$code] = tuiRun(['--no-mouse' => true]);
+
+    expect($code)->toBe(0)
+        ->and($tty->mouseSwitches())->toBe([true])
+        ->and($first)->not->toContain('Mouse on')->toContain('Enter open')
+        ->and($toggled)->toContain('Mouse on: hold Shift (Option on macOS) to select text.');
+});
+
+it('ignores clicks with --no-mouse: they are never typed and never select', function (): void {
+    tuiSeed();
+    $last = null;
+    $tty = tuiTerminal("\e[<0;5;6M\e[<0;5;6m", "\e[<0;5;6M\e[<0;5;6m", "\e[<65;5;5M", tuiSnap($last), S::QUIT);
+
+    [$code] = tuiRun(['--no-mouse' => true]);
+
+    expect($code)->toBe(0)->and($tty->mouseSwitches())->toBe([])
+        ->and($last)->toContain('APP_NAME in default: Vault')->not->toContain('<0;')->not->toContain('5;6');
 });
 
 it('refuses without a terminal and never touches it', function (): void {

@@ -56,6 +56,7 @@ function revealPtyQuit(Pty $pty, string $out): string
 
         expect($code)->toBe(0)
             ->and($output)->toContain('Bye.')
+            ->and($pty->mouseLeftOff())->toBeTrue()
             ->and(trim((string) file_get_contents($out.'.code')))->toBe('0')
             ->and(trim((string) file_get_contents($out.'.after')))->toBe(trim((string) file_get_contents($out.'.before')));
 

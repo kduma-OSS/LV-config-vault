@@ -11,11 +11,12 @@ use KDuma\LaravelConfigVault\Commands\OutputSafe;
  * A one-line field in a box (Screen::text() and Screen::secret()). The buffer is a list of characters so the cursor moves over
  * UTF-8 characters, not bytes. Masked, the frame only ever gets one "•" per character, and the buffer is blanked when the field
  * closes. A paste may end with one line break (dropped); one with a line break inside is refused, a value is one line; so is one with control characters (tab included). An optional
- * note is drawn above the field.
+ * note is drawn above the field. A click on the field moves the cursor before the character under it (after the last one past
+ * the end); the wheel does nothing. Mouse events never insert anything.
  *
  * @internal
  */
-final class TextInput implements View
+final class TextInput implements MouseView
 {
     private const string MASK = '•';
 
@@ -28,6 +29,9 @@ final class TextInput implements View
     private int $offset = 0;
 
     private ?string $error = null;
+
+    /** @var array{0: int, 1: int, 2: int} [row, first column of the text, its width] of the field at the last draw */
+    private array $field = [0, 0, 0];
 
     /** @param  ?\Closure(string): ?string  $validate */
     public function __construct(
@@ -78,6 +82,7 @@ final class TextInput implements View
         }
 
         $shown = array_slice($this->chars, $this->offset);
+        $this->field = [$top, $left + 2, $field];
         $frame->put($top, $left, '>', Style::CYAN);
         $frame->put($top, $left + 2, $this->masked ? str_repeat(self::MASK, count($shown)) : implode('', $shown));
 
@@ -134,9 +139,39 @@ final class TextInput implements View
         return null;
     }
 
+    public function mouse(Mouse $event, Screen $screen): ?Done
+    {
+        [$row, $x, $width] = $this->field;
+
+        if (! $event->click() || ! $event->in($row, $x, $width, 1)) {
+            return null;
+        }
+
+        // the offset is the one of the last draw (it changes only there), so the characters are where the click saw them
+        $column = $event->x - $x;
+        $at = $this->offset;
+
+        for ($n = count($this->chars), $sum = 0; $at < $n; $at++) {
+            $sum += $this->masked ? 1 : Text::width($this->chars[$at]);
+
+            if ($sum > $column) {
+                break;
+            }
+        }
+
+        $this->cursor = min($at, count($this->chars));
+
+        return null;
+    }
+
     public function hints(): string
     {
         return 'Enter accept  Esc back';
+    }
+
+    public function mouseHints(): string
+    {
+        return 'Enter accept  Esc back  click move';
     }
 
     public function takesText(): bool

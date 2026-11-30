@@ -46,18 +46,25 @@ final readonly class Browser
         public Screen $screen,
         public MatrixModel $model,
         public MatrixView $view,
+        public Clock $clock = new Clock,
     ) {}
 
-    public static function open(string $dir, int $columns = 100, int $rows = 24): self
+    /** @param  bool  $mouse  mouse reporting on (as `tui` starts by default) */
+    public static function open(string $dir, int $columns = 100, int $rows = 24, bool $mouse = false): self
     {
+        $clock = new Clock;
         $tty = new FakeTty([], $columns, $rows);
         $tty->start();
         $model = new MatrixModel(TuiVault::matrix($dir));
         $view = new MatrixView($model);
-        $screen = new Screen($tty);
+        $screen = new Screen($tty, $clock(...));
         $screen->setBase($view, $model->footer(...));
 
-        return new self($tty, $screen, $model, $view);
+        if ($mouse) {
+            $screen->setMouse(true);
+        }
+
+        return new self($tty, $screen, $model, $view, $clock);
     }
 
     /** One run of the matrix: the action returned, or "closed" when the script ran out. */

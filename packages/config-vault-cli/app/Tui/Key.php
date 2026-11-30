@@ -6,7 +6,8 @@ namespace App\Tui;
 
 /**
  * One decoded key press. $name is one of the constants or "ctrl-<letter>" (Key::ctrl('c')); $text holds the character for CHAR
- * (one UTF-8 character) and the whole pasted string for PASTE (line breaks normalised to "\n"), and is empty otherwise.
+ * (one UTF-8 character) and the whole pasted string for PASTE (line breaks normalised to "\n"), and is empty otherwise. A MOUSE key
+ * carries the report in $mouse (null for every other key); it is never text, whatever the view.
  *
  * @internal
  */
@@ -44,9 +45,12 @@ final readonly class Key
 
     public const string PASTE = 'paste';
 
+    public const string MOUSE = 'mouse';
+
     public function __construct(
         public string $name,
         public string $text = '',
+        public ?Mouse $mouse = null,
     ) {}
 
     /** The name of Ctrl plus a letter: Key::ctrl('c') === 'ctrl-c'. */

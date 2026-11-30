@@ -14,6 +14,12 @@ interface Tty
     /** Saves the terminal settings, enters the TUI mode (no echo, no line editing, no signals from keys) and the alternate screen. */
     public function start(): void;
 
+    /**
+     * Mouse reporting (SGR: clicks and the wheel, no motion) on or off. Kept across suspend() (off while suspended, back on after)
+     * and may be called before start(); leaving the TUI mode always turns it off in the terminal.
+     */
+    public function mouse(bool $on): void;
+
     /** Leaves the alternate screen and restores the settings saved by start(); safe to call twice. */
     public function stop(): void;
 

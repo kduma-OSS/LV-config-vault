@@ -191,6 +191,9 @@ function tuiPtyScenario(?string $binary, array $arguments, Closure $session): in
 
         expect(trim((string) file_get_contents($out.'.after')))->toBe(trim((string) file_get_contents($out.'.before')))
             ->and($pty->output())->toContain("\e[?1049l")
+            // the mouse is on unless --no-mouse, and always off again at the end
+            ->and($pty->mouseEnabled())->toBe(! in_array('--no-mouse', $arguments, true))
+            ->and($pty->mouseLeftOff())->toBeTrue()
             ->and(substr((string) strrchr($pty->output(), "\e[?1049l"), 0))->not->toContain('s3cret-value'); // after the alternate screen is left, nothing shows the value
 
         return (int) trim((string) file_get_contents($out.'.code'));
