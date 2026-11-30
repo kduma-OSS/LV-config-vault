@@ -51,7 +51,7 @@ it('manages named recipients: init, add, list, remove', function () {
         ->and($project->run(['check'], $env)->exitCode)->toBe(0);
 });
 
-it('reports a hash mismatch in list and check, and sync repairs it', function () {
+it('reports a hash mismatch in list and check, and refuses to sync it with --force or --no-interaction', function () {
     [$project, $env] = accessProject();
     $project->run(['access', 'init', 'test', 'alice=age1aaa', '--force'], $env);
     $project->write('vault/test.decrypt.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\nhand edited\n");
@@ -61,6 +61,12 @@ it('reports a hash mismatch in list and check, and sync repairs it', function ()
     $check = $project->run(['check'], $env);
     expect($check->exitCode)->not->toBe(0)->and($check->text())->toContain('hash mismatch');
 
-    expect($project->run(['access', 'sync', 'test', '--force'], $env)->exitCode)->toBe(0)
-        ->and($project->run(['check'], $env)->exitCode)->toBe(0);
+    // repairing needs an interactive, explicit confirmation naming the problem: neither --force nor --no-interaction applies
+    $before = $project->read('vault/test.decrypt.key.age');
+    $sync = $project->run(['access', 'sync', 'test', '--force'], $env);
+
+    expect($sync->exitCode)->not->toBe(0)->and($sync->text())->toContain('do not apply')
+        ->and($project->run(['access', 'sync', 'test'], $env)->exitCode)->not->toBe(0)
+        ->and($project->read('vault/test.decrypt.key.age'))->toBe($before)
+        ->and($project->run(['check'], $env)->exitCode)->not->toBe(0);
 });
