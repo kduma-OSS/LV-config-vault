@@ -99,7 +99,9 @@ MAIL_PASSWORD=vault:v1:3fa9c1d2:5e884898:Z2VuZXJhdGVkLWNpcGhlcnRleHQ...
 
 `KeyEnvelope` is an interface (`usable()`, `decrypt()`, `start()`), so the core contains no age or YubiKey code: a tool implements it and calls
 `$keys->useEnvelope($envelope)`. `useEnvelope()` forgets memoized "no key" results, so a key not found at boot can still be found by the command that enables it.
-`mayPrompt($env)` tells whether resolving would run a key command or the envelope (front ends print a note first).
+`mayPrompt($env)` tells whether resolving would run a key command or the envelope (front ends print a note first);
+`promptsThrough($env)` tells which of the two (`'command'`, `'envelope'` or `null`), for a front end that can answer the envelope's prompts itself.
+Both describe the configuration and ignore a memoized key (`isResolved()`, `needsUnlock()`).
 Front ends that must not block use `startAsync()` and `complete()`, which hand a `KeyCommand` back to the caller; `resolve()` stays synchronous.
 `forget()` drops memoized keys.
 

@@ -394,6 +394,54 @@ describe('envelope', function (): void {
             ->and($wrongGeneric->mayPrompt('local'))->toBeTrue();
     });
 
+    it('tells which prompting source the key would come from', function (string $case, ?string $expected): void {
+        $secret = $this->pair->secretKey();
+        $command = 'printf %s '.escapeshellarg($secret);
+        $env = match ($case) {
+            'explicit key' => ['VAULT_DECRYPTION_KEY_LOCAL' => $secret, 'VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => $command],
+            'key command', 'key command and envelope' => ['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => $command],
+            'matching generic key' => ['VAULT_DECRYPTION_KEY' => $secret],
+            'generic key of another pair' => ['VAULT_DECRYPTION_KEY' => KeyPair::generate()->secretKey()],
+            default => [],
+        };
+        $case === 'key file' && file_put_contents($this->dir.'/local.decrypt.key', $secret);
+        $resolver = new KeyResolver($this->dir, ($this->reader)($env));
+
+        if ($case !== 'key command' && $case !== 'no envelope') {
+            $resolver->useEnvelope(($this->envelope)(usable: $case !== 'unusable envelope'));
+        }
+
+        expect($resolver->promptsThrough('local'))->toBe($expected)
+            ->and($resolver->mayPrompt('local'))->toBe($expected !== null)
+            ->and($resolver->promptsThrough('Not valid!'))->toBeNull();
+    })->with([
+        ['explicit key', null],
+        ['key command', 'command'],
+        ['matching generic key', null],
+        ['generic key of another pair', 'envelope'],
+        ['key file', null],
+        ['envelope', 'envelope'],
+        ['unusable envelope', null],
+        ['no envelope', null],
+        ['key command and envelope', 'command'],
+    ]);
+
+    it('describes the configuration even when the key is memoized', function (string $source): void {
+        $env = $source === 'command' ? ['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => 'printf %s '.escapeshellarg($this->pair->secretKey())] : [];
+        $resolver = new KeyResolver($this->dir, ($this->reader)($env));
+        $resolver->useEnvelope(($this->envelope)());
+        $resolver->resolve('local');
+
+        // as mayPrompt(): whether the key is memoized is isResolved() / needsUnlock()
+        expect($resolver->isResolved('local'))->toBeTrue()
+            ->and($resolver->needsUnlock('local'))->toBeFalse()
+            ->and($resolver->mayPrompt('local'))->toBeTrue()
+            ->and($resolver->promptsThrough('local'))->toBe($source);
+
+        $resolver->forget('local');
+        expect($resolver->needsUnlock('local'))->toBeTrue()->and($resolver->promptsThrough('local'))->toBe($source);
+    })->with(['command', 'envelope']);
+
     it('starts the envelope in the background and memoizes the key on completion', function (): void {
         $resolver = new KeyResolver($this->dir, ($this->reader)([]));
         $resolver->useEnvelope($envelope = ($this->envelope)());

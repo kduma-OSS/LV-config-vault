@@ -99,6 +99,25 @@ final class KeyResolver
     }
 
     /**
+     * Which prompting source resolve($env) would use, for a front end that handles them differently: 'command' for
+     * VAULT_DECRYPTION_KEY_COMMAND_{ENV} (an arbitrary program that may ask on the terminal itself), 'envelope' for the envelope,
+     * null when the key comes from a source that never prompts (or from none). Like mayPrompt() it describes the configuration
+     * only and ignores a memoized key (combine it with isResolved() or needsUnlock()); nothing is run.
+     *
+     * @return 'command'|'envelope'|null
+     */
+    public function promptsThrough(string $env): ?string
+    {
+        $source = $this->promptingSource($env);
+
+        if ($source === null) {
+            return null;
+        }
+
+        return $source[0] === 'envelope' ? 'envelope' : 'command';
+    }
+
+    /**
      * The source of $env's key when it is one that may prompt, walking the sources in find()'s order without running anything.
      *
      * @return array{0: string, 1: string}|null [variable name, command] for a key command, ['envelope', ''] for the envelope
