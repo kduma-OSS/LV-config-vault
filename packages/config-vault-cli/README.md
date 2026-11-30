@@ -480,8 +480,8 @@ and timestamps, so it is reproducible too). The zip is what the release publishe
 ### Native binaries
 
 A native binary is `micro.sfx` (static-php-cli's self-extracting PHP runtime, with the PHP version and extensions of `bin/micro.env`) with the PHAR appended.
-Versions, checksums and extensions are set only in `bin/micro.env`. The PHAR is the same one the Composer package ships; its stub (`stub.php`, otherwise Box's generated one)
-opens it by micro's own file name inside a binary, because micro skips its runtime only for exactly that path (a Windows 8.3 short path such as `C:\Users\RUNNER~1\...` would break `Phar::mapPhar()`).
+Versions, checksums and extensions are set only in `bin/micro.env`. The PHAR is the same one the Composer package ships. Its stub (`stub.php`) is Box's generated one plus one case: micro hides its runtime only for files
+opened by exactly its own path, so a binary started through a Windows 8.3 short path (`C:\Users\RUNNER~1\...`) starts itself again by the long path.
 
 ```bash
 bin/build-micro linux-x86_64                    # on a Linux x86_64 host: build/micro/linux-x86_64/micro.sfx
