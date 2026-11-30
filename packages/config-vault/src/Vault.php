@@ -411,7 +411,7 @@ final readonly class Vault
                 continue;
             }
 
-            $problem = AccessManager::consistencyProblem($env, $recipients, $this->directory.'/'.$env.'.decrypt.key.age');
+            $problem = Recipients::consistencyProblem($env, $recipients, $this->directory.'/'.$env.'.decrypt.key.age');
 
             if ($problem !== null) {
                 $problems[] = $problem;

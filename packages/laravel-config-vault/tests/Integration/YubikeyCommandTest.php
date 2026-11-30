@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Contracts\Console\Kernel;
 use KDuma\ConfigVault\Recipients;
+use KDuma\ConfigVault\RecipientsEditor;
 use KDuma\ConfigVault\Vault;
 use KDuma\LaravelConfigVault\Commands\TuiCancelled;
 use KDuma\LaravelConfigVault\Tests\Integration\VaultTestYubikeyCommand;
@@ -367,7 +368,7 @@ function ykStatusFixture(string $env, ?Closure $manifest): void
 }
 
 it('shows in status whether an environment is managed and lists you', function (): void {
-    ykStatusFixture('production', fn (): string => Recipients::fromMap(['krystian' => YK_REC_1, 'backup' => YK_REC_2])->render("envelope content\n"));
+    ykStatusFixture('production', fn (): string => RecipientsEditor::render(Recipients::fromMap(['krystian' => YK_REC_1, 'backup' => YK_REC_2]), "envelope content\n"));
 
     $this->artisan('vault:yubikey', ['action' => 'status'])
         ->expectsOutputToContain('production: managed, you are listed as "krystian"')
@@ -375,7 +376,7 @@ it('shows in status whether an environment is managed and lists you', function (
 });
 
 it('shows in status that a managed environment does not list your identities', function (): void {
-    ykStatusFixture('production', fn (): string => Recipients::fromMap(['alice' => YK_REC_2])->render("envelope content\n"));
+    ykStatusFixture('production', fn (): string => RecipientsEditor::render(Recipients::fromMap(['alice' => YK_REC_2]), "envelope content\n"));
 
     $this->artisan('vault:yubikey', ['action' => 'status'])
         ->expectsOutputToContain('production: managed, none of your identities is listed (only those with a known recipient are compared)')

@@ -10,7 +10,7 @@ use Symfony\Component\Process\ExecutableFinder;
  * Reads the age-wrapped private key vault/{env}.decrypt.key.age with the user's identities (`age -d -i identities.txt`).
  * It may ask for a PIN or a touch (a YubiKey), so only vault commands enable it in the KeyResolver, never the app boot.
  */
-final readonly class AgeEnvelope
+final readonly class AgeEnvelope implements KeyEnvelope
 {
     public function __construct(
         private string $vaultDirectory,
@@ -56,7 +56,7 @@ final readonly class AgeEnvelope
      * Starts `age -d` without waiting for it (finish with wait()/running() and output()). stderr (PIN, touch requests) goes to the terminal
      * and is kept for diagnostics; failures read like decrypt()'s.
      *
-     * @param  array<string, string>  $extraEnv  added to the environment of age (and the plugins it spawns)
+     * @param  array<string, string|false>  $extraEnv  added to the environment of age (and the plugins it spawns)
      *
      * @throws VaultException when age is missing or there is no envelope or identities file
      */

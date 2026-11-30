@@ -63,7 +63,10 @@ final class VaultException extends \RuntimeException
     private static function envelopeSetupHint(string $env): string
     {
         return sprintf(
-            ' vault/%s.decrypt.key.age exists: to read it with your age or YubiKey identity, run `vault:yubikey setup` (CLI: `config-vault yubikey setup`) and retry from a vault command (the application itself never uses it).',
+            ' vault/%s.decrypt.key.age exists, but only the standalone CLI (`config-vault`) reads it (with your age or YubiKey identity; set it up with `config-vault yubikey setup`). The application and `php artisan vault:*` need VAULT_DECRYPTION_KEY_%s, a key command (VAULT_DECRYPTION_KEY_COMMAND_%s), VAULT_DECRYPTION_KEY or vault/%s.decrypt.key.',
+            $env,
+            KeyResolver::variableSuffix($env),
+            KeyResolver::variableSuffix($env),
             $env,
         );
     }

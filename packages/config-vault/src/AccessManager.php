@@ -10,8 +10,8 @@ use Symfony\Component\Process\Process;
  * Who can read the private key of an environment: the named recipients of vault/{env}.recipients.json and the
  * envelope vault/{env}.decrypt.key.age that is wrapped for them.
  *
- * Every change is "plan, then apply": the caller gets the complete resulting list from {@see Recipients::with()} /
- * {@see Recipients::without()}, shows it and asks (the manifest is an unauthenticated repository file), and only then
+ * Every change is "plan, then apply": the caller gets the complete resulting list from {@see RecipientsEditor::with()} /
+ * {@see RecipientsEditor::without()}, shows it and asks (the manifest is an unauthenticated repository file), and only then
  * calls {@see self::apply()}. Under the {@see VaultLock} the envelope is written first, then the manifest; an
  * interruption leaves a hash mismatch that {@see self::problem()} reports and {@see self::sync()} repairs.
  */
@@ -94,7 +94,7 @@ final readonly class AccessManager
             $wrapped = $this->keys->wrapCurrent($env, $recipients->values(), $this->resolver, $pair);
             $old = is_file($envelopePath) ? (string) file_get_contents($envelopePath) : null;
             $staged[$envelopePath] = AtomicFile::stage($envelopePath, $wrapped, 0644);
-            $staged[$manifestPath] = AtomicFile::stage($manifestPath, $recipients->render($wrapped), 0644);
+            $staged[$manifestPath] = AtomicFile::stage($manifestPath, RecipientsEditor::render($recipients, $wrapped), 0644);
 
             AtomicFile::commit($staged[$envelopePath], $envelopePath);
             unset($staged[$envelopePath]);
@@ -197,78 +197,7 @@ final readonly class AccessManager
             return $e->getMessage();
         }
 
-        return self::consistencyProblem($env, $recipients, $this->envelopePath($env));
-    }
-
-    /** @internal shared with {@see Vault::check()} */
-    public static function consistencyProblem(string $env, Recipients $recipients, string $envelopePath): ?string
-    {
-        if (! is_file($envelopePath)) {
-            return sprintf('Vault: %s.recipients.json exists but %s.decrypt.key.age does not (run vault:access sync, or init again after deleting the manifest).', $env, $env);
-        }
-
-        $envelope = (string) file_get_contents($envelopePath);
-        $problems = [];
-        $stanzaMismatch = false;
-
-        if (Recipients::hashOf($envelope) !== $recipients->envelopeSha256()) {
-            $problems[] = sprintf('%s.decrypt.key.age changed outside vault:access (hash mismatch with %s.recipients.json)', $env, $env);
-        }
-
-        // Always checked, never masked by the hash: the hash does not cover the manifest, someone may have edited only the list.
-        // Without any key the envelope still tells for how many recipients it is wrapped.
-        $stanzas = self::stanzaCount($envelope);
-
-        if ($stanzas !== null && $stanzas !== $recipients->count()) {
-            $stanzaMismatch = true;
-            $problems[] = sprintf('%s.decrypt.key.age is wrapped for %d recipient(s), but %s.recipients.json lists %d', $env, $stanzas, $env, $recipients->count());
-        }
-
-        if ($problems === []) {
-            return null;
-        }
-
-        // A different number of recipients means the list was edited (or the envelope replaced): re-wrapping would
-        // grant access to whatever the list says, so the advice is to review first, not to sync.
-        return 'Vault: '.implode('; ', $problems).($stanzaMismatch
-            ? sprintf('. Review vault/%s.recipients.json and its git history (git log -p) before any re-wrap; it may have been edited to add someone.', $env)
-            : sprintf('; review the change, then run vault:access sync.'));
-    }
-
-    /**
-     * Number of recipient stanzas ("-> type ...") in the header of an armored age file, null when it cannot be read
-     * (then nothing is claimed). age writes one stanza per recipient (X25519, ssh-ed25519, ssh-rsa, plugin types such as
-     * piv-p256); stanzas whose type contains "grease" (random filler other implementations may add) are not counted.
-     *
-     * @internal
-     */
-    public static function stanzaCount(string $armored): ?int
-    {
-        if (preg_match('/-----BEGIN AGE ENCRYPTED FILE-----\s*(.*?)\s*-----END AGE ENCRYPTED FILE-----/s', str_replace("\r\n", "\n", $armored), $m) !== 1) {
-            return null;
-        }
-
-        $binary = base64_decode(preg_replace('/\s+/', '', $m[1]) ?? '', true);
-
-        if ($binary === false || ! str_starts_with($binary, "age-encryption.org/v1\n")) {
-            return null;
-        }
-
-        $end = strpos($binary, "\n--- ");
-
-        if ($end === false) {
-            return null;
-        }
-
-        $count = 0;
-
-        foreach (explode("\n", substr($binary, 0, $end)) as $line) {
-            if (str_starts_with($line, '-> ') && ! str_contains(strtolower((string) strtok(substr($line, 3), ' ')), 'grease')) {
-                $count++;
-            }
-        }
-
-        return $count;
+        return Recipients::consistencyProblem($env, $recipients, $this->envelopePath($env));
     }
 
     private function envelopePath(string $env): string

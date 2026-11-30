@@ -115,7 +115,7 @@ final readonly class KeyManager
             throw new VaultException(sprintf('Vault: vault/%s.recipients.json changed while the command was running; nothing was written, run it again.', $env));
         }
 
-        if ($exists && $now !== null && ($problem = AccessManager::consistencyProblem($env, Recipients::read($path), $this->vault->directory().'/'.$env.'.decrypt.key.age')) !== null) {
+        if ($exists && $now !== null && ($problem = Recipients::consistencyProblem($env, Recipients::read($path), $this->vault->directory().'/'.$env.'.decrypt.key.age')) !== null) {
             throw new VaultException($problem.' Nothing was written.');
         }
     }
@@ -139,7 +139,7 @@ final readonly class KeyManager
             ...array_map(static fn (string $path, string $content): array => [$path, $content, null], array_keys($layers), $layers),
             [$publicPath, $pair->publicKey()."\n", 0644],
             // last: an interruption leaves a hash mismatch that Vault::check() reports (and `vault:access sync` repairs)
-            ...($wrapped !== null && $managed !== null ? [[$vault->recipientsPath($env), $managed->render($wrapped), 0644]] : []),
+            ...($wrapped !== null && $managed !== null ? [[$vault->recipientsPath($env), RecipientsEditor::render($managed, $wrapped), 0644]] : []),
         ];
 
         $backup = $decryptPath.'.bak';
@@ -264,7 +264,7 @@ final readonly class KeyManager
      */
     private function requireAge(array $ageRecipients): string
     {
-        Age::assertRecipients($ageRecipients);
+        Recipients::assertRecipients($ageRecipients);
 
         return Age::find()
             ?? throw new VaultException('The "age" binary is not installed (https://github.com/FiloSottile/age); it is required for --wrap-age.');

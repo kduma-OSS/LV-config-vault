@@ -6,6 +6,7 @@ use KDuma\ConfigVault\KeyManager;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Recipients;
+use KDuma\ConfigVault\RecipientsEditor;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 
@@ -64,14 +65,14 @@ it('resolves the current key (a possible PIN prompt) before it takes the vault l
 it('refuses to rotate a managed environment when the manifest changed while the key was being resolved', function (): void {
     $envelope = "-----BEGIN AGE ENCRYPTED FILE-----\nseed\n";
     file_put_contents($this->dir.'/staging.decrypt.key.age', $envelope);
-    file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap(['alice' => 'age1aaa'])->render($envelope));
+    file_put_contents($this->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['alice' => 'age1aaa']), $envelope));
     $managed = Recipients::read($this->dir.'/staging.recipients.json');
     $before = [file_get_contents($this->dir.'/staging.env'), file_get_contents($this->dir.'/staging.public.key'), $envelope];
 
     // the manifest is edited while the user types the PIN
     $keys = new KeyResolver($this->dir, function (string $name) use ($envelope): ?string {
         if ($name === 'VAULT_DECRYPTION_KEY_STAGING') {
-            file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap(['alice' => 'age1aaa', 'mallory' => 'age1mmm'])->render($envelope));
+            file_put_contents($this->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['alice' => 'age1aaa', 'mallory' => 'age1mmm']), $envelope));
 
             return $this->pair->secretKey();
         }
@@ -87,7 +88,7 @@ it('refuses to rotate a managed environment when the manifest changed while the 
 it('refuses to rotate a managed environment whose list was edited without a re-wrap', function (): void {
     $envelope = "-----BEGIN AGE ENCRYPTED FILE-----\nseed\n";
     file_put_contents($this->dir.'/staging.decrypt.key.age', $envelope);
-    file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap(['alice' => 'age1aaa'])->render($envelope));
+    file_put_contents($this->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['alice' => 'age1aaa']), $envelope));
     $managed = Recipients::read($this->dir.'/staging.recipients.json');
     file_put_contents($this->dir.'/staging.decrypt.key.age', $envelope."tampered\n"); // hash no longer matches
 

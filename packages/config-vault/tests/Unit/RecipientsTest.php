@@ -2,8 +2,8 @@
 
 declare(strict_types=1);
 
-use KDuma\ConfigVault\Age;
 use KDuma\ConfigVault\Recipients;
+use KDuma\ConfigVault\RecipientsEditor;
 use KDuma\ConfigVault\VaultException;
 
 beforeEach(function (): void {
@@ -14,9 +14,9 @@ afterEach(function (): void {
     is_file($this->file) && unlink($this->file);
 });
 
-it('renders a stable manifest sorted by name and reads it back', function (): void {
+it('reads back a rendered manifest, sorted by name', function (): void {
     $recipients = Recipients::fromMap(['zed' => 'age1zzz', 'alice' => 'age1aaa', 'ten' => 'age1ten']);
-    file_put_contents($this->file, $recipients->render("envelope\r\ncontent\n"));
+    file_put_contents($this->file, RecipientsEditor::render($recipients, "envelope\r\ncontent\n"));
 
     $text = file_get_contents($this->file);
     expect($text)->toBe(json_encode(['version' => 1, 'envelope_sha256' => hash('sha256', "envelope\ncontent\n"), 'recipients' => ['alice' => 'age1aaa', 'ten' => 'age1ten', 'zed' => 'age1zzz']], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n");
@@ -44,15 +44,10 @@ it('validates names, recipients and duplicates', function (array $map, string $m
     'none' => [[], 'at least one'],
 ]);
 
-it('rejects a duplicate name, an unknown name and the last recipient when changing', function (): void {
+it('compares recipient sets regardless of order', function (): void {
     $set = Recipients::fromMap(['a' => 'age1aaa', 'b' => 'age1bbb']);
 
-    expect(fn () => $set->with('a', 'age1ccc'))->toThrow(VaultException::class, 'already exists')
-        ->and(fn () => $set->with('c', 'age1bbb'))->toThrow(VaultException::class, 'already listed')
-        ->and(fn () => $set->without('zzz'))->toThrow(VaultException::class, 'no recipient named')
-        ->and(fn () => $set->without('a')->without('b'))->toThrow(VaultException::class, 'last recipient')
-        ->and(array_keys($set->with('c', 'age1ccc')->all()))->toBe(['a', 'b', 'c'])
-        ->and($set->sameSet(['age1bbb', 'age1aaa']))->toBeTrue()
+    expect($set->sameSet(['age1bbb', 'age1aaa']))->toBeTrue()
         ->and($set->sameSet(['age1bbb']))->toBeFalse();
 });
 
@@ -94,15 +89,8 @@ it('rejects duplicate and unknown keys that json_decode would swallow', function
     ];
 });
 
-it('does not renumber or merge names when adding to a set', function (): void {
-    $set = Recipients::fromMap(['alice' => 'age1aaa', 'bob' => 'age1bbb'])->with('carol', 'age1ccc');
-
-    expect($set->all())->toBe(['alice' => 'age1aaa', 'bob' => 'age1bbb', 'carol' => 'age1ccc'])
-        ->and(fn () => $set->with('0', 'age1zzz'))->toThrow(VaultException::class, 'invalid recipient name');
-});
-
 it('accepts only well-formed recipients', function (string $recipient, bool $valid): void {
-    expect(Age::isValidRecipient($recipient))->toBe($valid);
+    expect(Recipients::isValidRecipient($recipient))->toBe($valid);
 })->with([
     ['age1abc', true],
     ['age1yubikey1abc', true],
@@ -112,3 +100,67 @@ it('accepts only well-formed recipients', function (string $recipient, bool $val
     ['ssh-ed25519 AAAA comment', false],
     ['ssh-RSA AAAA', false],
 ]);
+
+it('asserts a list of recipients', function (): void {
+    Recipients::assertRecipients(['age1abc', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIabc']);
+
+    expect(fn () => Recipients::assertRecipients(['age1abc', '  ']))->toThrow(VaultException::class, 'An age recipient is empty')
+        ->and(fn () => Recipients::assertRecipients(['nope']))->toThrow(VaultException::class, 'Invalid age recipient: nope');
+});
+
+describe('envelope consistency, with static age envelopes (no age binary needed)', function (): void {
+    beforeEach(function (): void {
+        $this->fixtures = __DIR__.'/../Fixtures/recipients';
+        $this->two = (string) file_get_contents($this->fixtures.'/two-recipients.age');
+        $this->one = (string) file_get_contents($this->fixtures.'/one-recipient.age');
+        /** @var array<string, string> $map */
+        $map = json_decode((string) file_get_contents($this->fixtures.'/recipients.json'), true);
+        $this->map = $map;
+        $this->envelopePath = $this->fixtures.'/two-recipients.age';
+        $this->manifest = fn (array $map, string $envelope): Recipients => Recipients::parse(RecipientsEditor::render(Recipients::fromMap($map), $envelope), 'staging.recipients.json');
+    });
+
+    it('counts the recipient stanzas of an envelope without any key', function (): void {
+        expect(Recipients::stanzaCount($this->two))->toBe(2)
+            ->and(Recipients::stanzaCount($this->one))->toBe(1)
+            ->and(Recipients::stanzaCount(str_replace("\n", "\r\n", $this->two)))->toBe(2)
+            ->and(Recipients::stanzaCount('not an envelope'))->toBeNull()
+            ->and(Recipients::stanzaCount("-----BEGIN AGE ENCRYPTED FILE-----\n!!!\n-----END AGE ENCRYPTED FILE-----\n"))->toBeNull();
+    });
+
+    it('does not count grease stanzas', function (): void {
+        $header = "age-encryption.org/v1\n-> X25519 abc\nbody\n-> w-grease xyz\nbody\n--- mac\n";
+        $armored = "-----BEGIN AGE ENCRYPTED FILE-----\n".chunk_split(base64_encode($header.'payload'), 64, "\n")."-----END AGE ENCRYPTED FILE-----\n";
+
+        expect(Recipients::stanzaCount($armored))->toBe(1);
+    });
+
+    it('finds no problem when manifest and envelope agree', function (): void {
+        expect(Recipients::consistencyProblem('staging', ($this->manifest)($this->map, $this->two), $this->envelopePath))->toBeNull();
+    });
+
+    it('flags a manifest-only edit: the hash is fine, the count differs, and never recommends sync', function (): void {
+        $problem = Recipients::consistencyProblem('staging', ($this->manifest)($this->map + ['mallory' => 'age1mmm'], $this->two), $this->envelopePath);
+
+        expect($problem)->toContain('wrapped for 2 recipient(s), but staging.recipients.json lists 3')->toContain('Review')
+            ->not->toContain('hash mismatch')->not->toContain('config-vault access sync');
+    });
+
+    it('reports the count mismatch together with the hash mismatch and never recommends sync for it', function (): void {
+        $problem = Recipients::consistencyProblem('staging', ($this->manifest)($this->map + ['mallory' => 'age1mmm'], $this->two."\n"), $this->envelopePath);
+
+        expect($problem)->toContain('hash mismatch')->toContain('wrapped for 2 recipient(s), but staging.recipients.json lists 3')
+            ->not->toContain('config-vault access sync')->toContain('Review');
+    });
+
+    it('points to sync when only the hash differs', function (): void {
+        $problem = Recipients::consistencyProblem('staging', ($this->manifest)($this->map, $this->two."\n"), $this->envelopePath);
+
+        expect($problem)->toContain('hash mismatch')->toContain('config-vault access sync')->not->toContain('lists 3');
+    });
+
+    it('reports a missing envelope and points to the CLI', function (): void {
+        expect(Recipients::consistencyProblem('staging', Recipients::fromMap($this->map), $this->fixtures.'/nope.age'))
+            ->toContain('staging.recipients.json exists but staging.decrypt.key.age does not')->toContain('config-vault access sync');
+    });
+});

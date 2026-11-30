@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\Recipients;
+use KDuma\ConfigVault\RecipientsEditor;
 use KDuma\ConfigVault\Vault;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
@@ -28,7 +29,7 @@ beforeEach(function (): void {
     $this->managed = function (array $map = ['alice' => 'age1aaa', 'bob' => 'age1bbb']): void {
         $envelope = "-----BEGIN AGE ENCRYPTED FILE-----\nseed\n";
         file_put_contents($this->dir.'/staging.decrypt.key.age', $envelope);
-        file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap($map)->render($envelope));
+        file_put_contents($this->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap($map), $envelope));
     };
     $this->state = fn (): array => [accessRead('staging.decrypt.key.age'), accessRead('staging.recipients.json')];
 });
@@ -180,7 +181,7 @@ it('lists the recipients and warns about a hash mismatch without any key', funct
     file_put_contents($this->dir.'/staging.decrypt.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\nreplaced\n");
 
     $this->artisan('vault:access', ['action' => 'list', 'env' => 'staging'])
-        ->expectsOutputToContain('changed outside vault:access (hash mismatch')
+        ->expectsOutputToContain('changed outside config-vault access (hash mismatch')
         ->assertSuccessful();
 
     $this->artisan('vault:check')->expectsOutputToContain('hash mismatch')->assertFailed();
@@ -337,9 +338,9 @@ function accessTamperedManifest(object $test): array
     [$one, $two, $mallory] = [$recipient(), $recipient(), $recipient()];
     $envelope = (string) shell_exec('echo secret | age -e -a -r '.escapeshellarg($one).' -r '.escapeshellarg($two));
     file_put_contents($test->dir.'/staging.decrypt.key.age', $envelope);
-    file_put_contents($test->dir.'/staging.recipients.json', Recipients::fromMap(['one' => $one, 'two' => $two])->render($envelope));
+    file_put_contents($test->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['one' => $one, 'two' => $two]), $envelope));
     $honest = accessRead('staging.recipients.json');
-    file_put_contents($test->dir.'/staging.recipients.json', Recipients::fromMap(['one' => $one, 'two' => $two, 'mallory' => $mallory])->render($envelope));
+    file_put_contents($test->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['one' => $one, 'two' => $two, 'mallory' => $mallory]), $envelope));
 
     return [$one, $two, $mallory, $honest];
 }
@@ -400,7 +401,7 @@ it('marks entries that differ from the committed manifest, including a recipient
     $git('commit -q -m manifest');
 
     // an attacker's change in the working tree: bob's key replaced, a new entry added
-    file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap(['alice' => 'age1aaa', 'bob' => 'age1evil', 'dave' => 'age1ddd'])->render("-----BEGIN AGE ENCRYPTED FILE-----\nseed\n"));
+    file_put_contents($this->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['alice' => 'age1aaa', 'bob' => 'age1evil', 'dave' => 'age1ddd']), "-----BEGIN AGE ENCRYPTED FILE-----\nseed\n"));
 
     $this->artisan('vault:access', ['action' => 'add', 'env' => 'staging', 'args' => ['carol', 'age1ccc'], '--force' => true])
         ->expectsOutputToContain('bob    age1evil  <- CHANGED since the committed manifest (was age1bbb)')

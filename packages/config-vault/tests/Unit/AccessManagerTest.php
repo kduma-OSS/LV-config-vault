@@ -8,6 +8,7 @@ use KDuma\ConfigVault\KeyManager;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Recipients;
+use KDuma\ConfigVault\RecipientsEditor;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use KDuma\ConfigVault\VaultLock;
@@ -90,10 +91,10 @@ it('adds and removes a recipient through apply and sync repairs the envelope', f
     $access = ($this->access)();
     ($this->apply)($access, Recipients::fromMap(['alice' => 'age1aaa']));
 
-    ($this->apply)($access, $access->current('staging')->with('bob', 'age1bbb'));
+    ($this->apply)($access, RecipientsEditor::with($access->current('staging'), 'bob', 'age1bbb'));
     expect(array_keys($access->current('staging')->all()))->toBe(['alice', 'bob']);
 
-    ($this->apply)($access, $access->current('staging')->without('alice'));
+    ($this->apply)($access, RecipientsEditor::without($access->current('staging'), 'alice'));
     expect(array_keys($access->current('staging')->all()))->toBe(['bob'])
         ->and(file_get_contents($this->dir.'/staging.decrypt.key.age'))->toContain('-r age1bbb')->not->toContain('age1aaa');
 });
@@ -107,7 +108,7 @@ it('changes nothing when age fails midway', function (): void {
 
     ($this->fakeAge)("echo boom >&2\nexit 1\n");
 
-    expect(fn () => ($this->apply)($access, $access->current('staging')->with('bob', 'age1bbb')))->toThrow(VaultException::class, 'age failed to encrypt')
+    expect(fn () => ($this->apply)($access, RecipientsEditor::with($access->current('staging'), 'bob', 'age1bbb')))->toThrow(VaultException::class, 'age failed to encrypt')
         ->and($files())->toBe($before);
 });
 
@@ -117,7 +118,7 @@ it('reports an interrupted write (envelope only) in check and sync repairs it', 
     ($this->apply)($access, Recipients::fromMap(['alice' => 'age1aaa']));
     file_put_contents($this->dir.'/staging.decrypt.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\nsomething else\n");
 
-    expect($access->problem('staging'))->toContain('changed outside vault:access')
+    expect($access->problem('staging'))->toContain('changed outside config-vault access')
         ->and($this->vault->check())->toHaveCount(1)->and($this->vault->check()[0])->toContain('hash mismatch')
         ->and($this->vault->check('staging'))->toHaveCount(1);
 
@@ -130,7 +131,7 @@ it('reports an interrupted write (envelope only) in check and sync repairs it', 
 });
 
 it('reports a manifest without envelope and an invalid manifest', function (): void {
-    file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap(['a' => 'age1aaa'])->render('x'));
+    file_put_contents($this->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['a' => 'age1aaa']), 'x'));
 
     expect($this->vault->check()[0])->toContain('staging.recipients.json exists but staging.decrypt.key.age does not');
 
@@ -208,10 +209,10 @@ it('aborts when the manifest changed after it was planned', function (): void {
     $access = ($this->access)();
     ($this->apply)($access, Recipients::fromMap(['alice' => 'age1aaa']));
     $planned = $access->current('staging');
-    $plan = $planned->with('bob', 'age1bbb');
+    $plan = RecipientsEditor::with($planned, 'bob', 'age1bbb');
 
     // someone edits the manifest while the user is confirming
-    file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap(['mallory' => 'age1mmm'])->render('x'));
+    file_put_contents($this->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['mallory' => 'age1mmm']), 'x'));
     $files = [file_get_contents($this->dir.'/staging.decrypt.key.age'), file_get_contents($this->dir.'/staging.recipients.json')];
 
     expect(fn () => $access->apply('staging', $plan, $planned->fileSha256()))->toThrow(VaultException::class, 'changed while you were confirming')
@@ -294,20 +295,20 @@ it('counts the recipient stanzas of a real envelope without any key and flags a 
     $wrap = fn (array $r): string => (string) shell_exec('echo secret | age -e -a '.implode(' ', array_map(fn (string $x): string => '-r '.escapeshellarg($x), $r)));
     $envelope = $wrap([$one, $two]);
 
-    expect(AccessManager::stanzaCount($envelope))->toBe(2)
-        ->and(AccessManager::stanzaCount($wrap([$one])))->toBe(1)
-        ->and(AccessManager::stanzaCount(str_replace("\n", "\r\n", $envelope)))->toBe(2)
-        ->and(AccessManager::stanzaCount('not an envelope'))->toBeNull()
-        ->and(AccessManager::stanzaCount("-----BEGIN AGE ENCRYPTED FILE-----\n!!!\n-----END AGE ENCRYPTED FILE-----\n"))->toBeNull();
+    expect(Recipients::stanzaCount($envelope))->toBe(2)
+        ->and(Recipients::stanzaCount($wrap([$one])))->toBe(1)
+        ->and(Recipients::stanzaCount(str_replace("\n", "\r\n", $envelope)))->toBe(2)
+        ->and(Recipients::stanzaCount('not an envelope'))->toBeNull()
+        ->and(Recipients::stanzaCount("-----BEGIN AGE ENCRYPTED FILE-----\n!!!\n-----END AGE ENCRYPTED FILE-----\n"))->toBeNull();
 
     // the manifest lists a third recipient although the envelope was not re-wrapped: hash fine, count differs
     file_put_contents($this->dir.'/staging.decrypt.key.age', $envelope);
-    file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap(['a' => $one, 'b' => $two, 'mallory' => 'age1mmm'])->render($envelope));
+    file_put_contents($this->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['a' => $one, 'b' => $two, 'mallory' => 'age1mmm']), $envelope));
 
-    expect(($this->access)()->problem('staging'))->toContain('wrapped for 2 recipient(s), but staging.recipients.json lists 3')->not->toContain('vault:access sync')
+    expect(($this->access)()->problem('staging'))->toContain('wrapped for 2 recipient(s), but staging.recipients.json lists 3')->not->toContain('config-vault access sync')
         ->and($this->vault->check()[0])->toContain('wrapped for 2 recipient(s)');
 
-    file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap(['a' => $one, 'b' => $two])->render($envelope));
+    file_put_contents($this->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['a' => $one, 'b' => $two]), $envelope));
     expect(($this->access)()->problem('staging'))->toBeNull();
 });
 
@@ -322,7 +323,7 @@ it('reports the count mismatch together with the hash mismatch and never recomme
     [$one, $two] = [$recipient(), $recipient()];
     $envelope = (string) shell_exec('echo secret | age -e -a -r '.escapeshellarg($one).' -r '.escapeshellarg($two));
     file_put_contents($this->dir.'/staging.decrypt.key.age', $envelope);
-    file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap(['a' => $one, 'b' => $two])->render($envelope));
+    file_put_contents($this->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['a' => $one, 'b' => $two]), $envelope));
 
     // an attacker appends a newline to the .age (hash mismatch) and adds a recipient to the manifest (count mismatch)
     file_put_contents($this->dir.'/staging.decrypt.key.age', $envelope."\n");
@@ -331,17 +332,10 @@ it('reports the count mismatch together with the hash mismatch and never recomme
     $problem = ($this->access)()->problem('staging');
 
     expect($problem)->toContain('hash mismatch')->toContain('wrapped for 2 recipient(s), but staging.recipients.json lists 3')
-        ->not->toContain('vault:access sync')->toContain('Review');
+        ->not->toContain('config-vault access sync')->toContain('Review');
 
     // the hash alone (the usual interrupted write) still points to sync
-    file_put_contents($this->dir.'/staging.recipients.json', Recipients::fromMap(['a' => $one, 'b' => $two])->render($envelope));
+    file_put_contents($this->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['a' => $one, 'b' => $two]), $envelope));
 
-    expect(($this->access)()->problem('staging'))->toContain('hash mismatch')->toContain('vault:access sync')->not->toContain('lists 3');
-});
-
-it('does not count grease stanzas', function (): void {
-    $header = "age-encryption.org/v1\n-> X25519 abc\nbody\n-> w-grease xyz\nbody\n--- mac\n";
-    $armored = "-----BEGIN AGE ENCRYPTED FILE-----\n".chunk_split(base64_encode($header.'payload'), 64, "\n")."-----END AGE ENCRYPTED FILE-----\n";
-
-    expect(AccessManager::stanzaCount($armored))->toBe(1);
+    expect(($this->access)()->problem('staging'))->toContain('hash mismatch')->toContain('config-vault access sync')->not->toContain('lists 3');
 });

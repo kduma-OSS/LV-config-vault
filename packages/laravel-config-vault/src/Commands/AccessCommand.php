@@ -6,6 +6,7 @@ namespace KDuma\LaravelConfigVault\Commands;
 
 use KDuma\ConfigVault\InitMode;
 use KDuma\ConfigVault\Recipients;
+use KDuma\ConfigVault\RecipientsEditor;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 
@@ -75,13 +76,13 @@ class AccessCommand extends VaultCommand
     {
         $current = $this->access()->current($env);
 
-        return $this->rewrap($env, $current->with($name, $recipient), sprintf('Added "%s".', $name), $current->fileSha256(), fromManifest: true, problem: $this->manifestProblem($env));
+        return $this->rewrap($env, RecipientsEditor::with($current, $name, $recipient), sprintf('Added "%s".', $name), $current->fileSha256(), fromManifest: true, problem: $this->manifestProblem($env));
     }
 
     private function remove(string $env, string $name): int
     {
         $current = $this->access()->current($env);
-        $new = $current->without($name);
+        $new = RecipientsEditor::without($current, $name);
 
         if ($new->count() === 1) {
             $this->components->warn('Only one recipient is left: if that identity (token) is lost, nobody can read the private key. Keep a backup recipient.');

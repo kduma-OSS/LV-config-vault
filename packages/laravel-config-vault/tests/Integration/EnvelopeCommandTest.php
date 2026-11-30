@@ -64,7 +64,7 @@ it('does not announce anything for a public export or without identities', funct
 
     $this->artisan('vault:list', ['env' => 'staging', '--reveal' => true])
         ->doesntExpectOutputToContain('Resolving the private key')
-        ->expectsOutputToContain('vault:yubikey setup')
+        ->expectsOutputToContain('config-vault yubikey setup')
         ->assertFailed();
 
     expect(vaultTestAgeCalls())->toBe(0);
@@ -111,7 +111,7 @@ it('recommends vault:yubikey setup in the key instructions', function (): void {
     $recipient = trim((string) shell_exec('age-keygen 2>&1 | sed -n "s/^# public key: //p"'));
 
     $this->artisan('vault:keys', ['env' => 'prod', '--wrap-age' => [$recipient]])
-        ->expectsOutputToContain('vault:yubikey setup')
+        ->expectsOutputToContain('config-vault yubikey setup')
         ->expectsOutputToContain('VAULT_DECRYPTION_KEY_COMMAND_PROD')
         ->assertSuccessful();
 })->skip(fn () => trim((string) shell_exec('command -v age && command -v age-keygen')) === '', 'age is not installed');
