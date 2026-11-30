@@ -13,6 +13,7 @@ use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
 use Tests\Tui\Browser as B;
 use Tests\Tui\FakeTty;
+use Tests\Tui\RevealRig;
 use Tests\Tui\TuiSession as S;
 use Tests\Tui\TuiVault;
 
@@ -28,25 +29,6 @@ afterEach(function (): void {
 });
 
 const REVEAL_HINT = 'Resolving the private key for %s… the terminal or YubiKey may ask for a PIN or touch.';
-
-final class RevealRig
-{
-    public SecretReveal $reveal;
-
-    public function __construct(
-        public readonly S $s,
-        public readonly KeyResolver $keys,
-        public readonly string $dir,
-    ) {}
-
-    /** How often the counting key command ran. */
-    public function runs(): int
-    {
-        $file = $this->dir.'/count.txt';
-
-        return is_file($file) ? count(file($file)) : 0;
-    }
-}
 
 /**
  * A session on $dir (default: TuiVault::sample()) whose editor reveals through SecretReveal.

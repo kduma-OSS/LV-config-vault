@@ -71,15 +71,15 @@ it('hands the terminal to a key command that asks for a PIN, then shows the secr
     [$pty, $out] = revealPty($env);
     $before = $pty->output();
     $pty->send("1234\r");
-    $typed = $pty->waitFor('1234'); // echoed by the terminal: the child got the cooked mode
-    $pty->waitFor(TuiVault::SECRET);
+    $pty->waitFor(TuiVault::SECRET); // pin.php exits 3 unless it found the terminal in its normal mode
     $pty->send("\r");
     $pty->waitFor('hidden');
     $output = revealPtyQuit($pty, $out);
 
     expect($before)->toContain('Resolving the private key for staging… the terminal or YubiKey may ask for a PIN or touch.')
         ->and($before)->toContain('This can take up to 2 minutes'.$abort)
-        ->and(substr($typed, strrpos($typed, 'PIN:')))->toBe('PIN: 1234')
+        ->and(preg_match('/PIN: ([^\r\n]*)[\r\n]/', $output, $typed))->toBe(1)
+        ->and($typed[1])->toBe('') // the key command reads the PIN without echo, as age does: nothing typed shows up after the prompt
         ->and(substr_count($output, TuiVault::SECRET))->toBe(1);
 })->with([
     'with pcntl' => [[], '; press Ctrl+C to cancel.'],
