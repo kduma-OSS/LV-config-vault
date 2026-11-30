@@ -17,6 +17,8 @@ final class EditorSession
 
     public string $cookie = '';
 
+    public string $pageKey = '';
+
     /** Everything the server answered, to assert that no secret was ever sent. */
     public string $transcript = '';
 
@@ -98,7 +100,7 @@ final class EditorSession
         return ['status' => (int) ($status[1] ?? 0), 'headers' => $parsed, 'body' => $content];
     }
 
-    /** Exchanges the one-time token for the session cookie. */
+    /** Exchanges the one-time token for the session cookie and page key. */
     public function login(): void
     {
         $response = $this->request('GET', '/?token='.$this->token);
@@ -108,12 +110,16 @@ final class EditorSession
         }
 
         $this->cookie = $m[1];
+        if (! preg_match('/<meta name="vault-page" content="([A-Za-z0-9_-]+)">/', $response['body'], $page)) {
+            throw new \RuntimeException('Editor page did not provide its page key');
+        }
+        $this->pageKey = $page[1];
     }
 
     /** @return array{status: int, headers: array<string, string>, body: string} */
     public function get(string $path): array
     {
-        return $this->request('GET', $path, ['Cookie' => $this->cookie]);
+        return $this->request('GET', $path, ['Cookie' => $this->cookie, 'X-Vault-Page' => $this->pageKey]);
     }
 
     /**
@@ -124,6 +130,7 @@ final class EditorSession
     {
         return $this->request('POST', $path, [
             'Cookie' => $this->cookie,
+            'X-Vault-Page' => $this->pageKey,
             'Content-Type' => 'application/json',
             'X-Vault-CSRF' => $csrf,
         ], json_encode($payload, JSON_THROW_ON_ERROR));

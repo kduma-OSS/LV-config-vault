@@ -57,23 +57,27 @@ function revealRequest(int $port, string $method, string $target, array $headers
     return ['status' => (int) substr($lines[0], 9, 3), 'headers' => $parsed, 'body' => $content];
 }
 
-/** @return array{port: int, cookie: string, csrf: string, matrix: array<string, mixed>} logs in and reads the first matrix */
+/** @return array{port: int, cookie: string, csrf: string, pageKey: string, matrix: array<string, mixed>} logs in and reads the first matrix */
 function revealLogin(Process $process): array
 {
     preg_match('#http://127\.0\.0\.1:(\d+)/\?token=([A-Za-z0-9_-]+)#', $process->getOutput(), $m);
     $port = (int) $m[1];
     $login = revealRequest($port, 'GET', '/?token='.$m[2]);
     $cookie = explode(';', $login['headers']['set-cookie'])[0];
-    $matrix = revealRequest($port, 'GET', '/api/matrix', ['Cookie' => $cookie]);
+    expect(preg_match('/<meta name="vault-page" content="([A-Za-z0-9_-]{43})">/', $login['body'], $page))->toBe(1);
+    $cookieOnly = revealRequest($port, 'GET', '/api/matrix', ['Cookie' => $cookie]);
+    expect($cookieOnly['status'])->toBe(401)->and($cookieOnly['body'])->toBe('');
+
+    $matrix = revealRequest($port, 'GET', '/api/matrix', ['Cookie' => $cookie, 'X-Vault-Page' => $page[1]]);
     $data = json_decode($matrix['body'], true);
 
-    return ['port' => $port, 'cookie' => $cookie, 'csrf' => $data['csrf'], 'matrix' => $data];
+    return ['port' => $port, 'cookie' => $cookie, 'csrf' => $data['csrf'], 'pageKey' => $page[1], 'matrix' => $data];
 }
 
 /** @param  array<string, string>  $extra */
 function revealPost(array $s, string $path, array $payload, array $extra = []): array
 {
-    return revealRequest($s['port'], 'POST', $path, ['Cookie' => $s['cookie'], 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $s['csrf']] + $extra, json_encode($payload));
+    return revealRequest($s['port'], 'POST', $path, ['Cookie' => $s['cookie'], 'X-Vault-Page' => $s['pageKey'], 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $s['csrf']] + $extra, json_encode($payload));
 }
 
 beforeEach(function (): void {
@@ -133,12 +137,12 @@ it('reveals one own encrypted cell with the one-shot reveal key and leaks it now
     expect($s['matrix']['reveal'])->toBeTrue()
         ->and($key)->toMatch('/\A[A-Za-z0-9_-]{43}\z/');
 
-    $again = json_decode(revealRequest($s['port'], 'GET', '/api/matrix', ['Cookie' => $s['cookie']])['body'], true);
+    $again = json_decode(revealRequest($s['port'], 'GET', '/api/matrix', ['Cookie' => $s['cookie'], 'X-Vault-Page' => $s['pageKey']])['body'], true);
     expect($again['reveal'])->toBeTrue()->and($again)->not->toHaveKey('revealKey');
 
     $missing = revealPost($s, '/api/reveal', $payload);
     $wrong = revealPost($s, '/api/reveal', $payload, ['X-Vault-Reveal' => str_repeat('a', 43)]);
-    $noCsrf = revealRequest($s['port'], 'POST', '/api/reveal', ['Cookie' => $s['cookie'], 'Content-Type' => 'application/json', 'X-Vault-Reveal' => $key], json_encode($payload));
+    $noCsrf = revealRequest($s['port'], 'POST', '/api/reveal', ['Cookie' => $s['cookie'], 'X-Vault-Page' => $s['pageKey'], 'Content-Type' => 'application/json', 'X-Vault-Reveal' => $key], json_encode($payload));
 
     expect($missing['status'])->toBe(403)->and($missing['body'])->toBe('')
         ->and($wrong['status'])->toBe(403)->and($wrong['body'])->toBe('')
@@ -161,10 +165,10 @@ it('reveals one own encrypted cell with the one-shot reveal key and leaks it now
         expect($response['status'])->toBe(422, $label)->and($response['body'])->not->toContain($this->secret);
     }
 
-    $etags = ['production.env' => json_decode(revealRequest($s['port'], 'GET', '/api/matrix', ['Cookie' => $s['cookie']])['body'], true)['matrix']['columns'][1]['etag']];
+    $etags = ['production.env' => json_decode(revealRequest($s['port'], 'GET', '/api/matrix', ['Cookie' => $s['cookie'], 'X-Vault-Page' => $s['pageKey']])['body'], true)['matrix']['columns'][1]['etag']];
     $others = [
-        revealRequest($s['port'], 'GET', '/api/matrix', ['Cookie' => $s['cookie']]),
-        revealRequest($s['port'], 'GET', '/api/export.csv', ['Cookie' => $s['cookie']]),
+        revealRequest($s['port'], 'GET', '/api/matrix', ['Cookie' => $s['cookie'], 'X-Vault-Page' => $s['pageKey']]),
+        revealRequest($s['port'], 'GET', '/api/export.csv', ['Cookie' => $s['cookie'], 'X-Vault-Page' => $s['pageKey']]),
         revealPost($s, '/api/preview', ['etags' => $etags, 'changes' => [['op' => 'set', 'column' => 'production', 'name' => 'NEW', 'value' => 'x']]]),
     ];
 
@@ -208,7 +212,7 @@ it('runs a key command inside the request, shows its prompt on stderr and keeps 
     expect($response['status'])->toBe(200)
         ->and(json_decode($response['body'], true)['value'])->toBe($this->secret)
         ->and($this->process->getErrorOutput())->toContain('Enter PIN:')
-        ->and(revealRequest($s['port'], 'GET', '/api/matrix', ['Cookie' => $s['cookie']])['status'])->toBe(200);
+        ->and(revealRequest($s['port'], 'GET', '/api/matrix', ['Cookie' => $s['cookie'], 'X-Vault-Page' => $s['pageKey']])['status'])->toBe(200);
 
     ($this->stop)($s);
 
@@ -223,7 +227,7 @@ it('reports a timed out key command as 422 and keeps serving', function (): void
 
     expect($response['status'])->toBe(422)
         ->and($response['body'])->toContain('timed out')->not->toContain($this->secret)
-        ->and(revealRequest($s['port'], 'GET', '/api/matrix', ['Cookie' => $s['cookie']])['status'])->toBe(200);
+        ->and(revealRequest($s['port'], 'GET', '/api/matrix', ['Cookie' => $s['cookie'], 'X-Vault-Page' => $s['pageKey']])['status'])->toBe(200);
 });
 
 it('forgets the key after the TTL, so the key command runs again', function (): void {

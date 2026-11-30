@@ -4,6 +4,14 @@
   class AuthError extends Error {}
 
   const $ = (id) => document.getElementById(id);
+  function takePageKey() {
+    const meta = document.querySelector('meta[name="vault-page"]');
+    const key = meta?.content;
+    meta?.remove();
+    return key;
+  }
+
+  const pageKey = takePageKey();
   const NAME_RE = /^[A-Z_][A-Z0-9_]*$/;
   const NO_SECTION = '';
 
@@ -78,8 +86,8 @@
     for (const control of document.querySelectorAll('button, input, select, textarea')) control.disabled = true;
   }
 
-  async function api(path, body, extra = {}) {
-    const init = { credentials: 'same-origin', headers: {} };
+  async function apiRequest(path, body, extra = {}) {
+    const init = { credentials: 'same-origin', headers: { 'X-Vault-Page': pageKey } };
     if (body !== undefined) {
       init.method = 'POST';
       init.headers['Content-Type'] = 'application/json';
@@ -92,6 +100,20 @@
       lock('Session expired or invalid. Start the editor again and open the new URL.');
       throw new AuthError('auth');
     }
+    return res;
+  }
+
+  async function exportCsv() {
+    const res = await apiRequest('/api/export.csv');
+    if (!res.ok) { toast('Could not export CSV.', true); return; }
+    const url = URL.createObjectURL(await res.blob());
+    const link = el('a', { href: url, download: 'vault.csv' });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+
+  async function api(path, body, extra) {
+    const res = await apiRequest(path, body, extra);
     let json = null;
     try { json = await res.json(); } catch { json = null; }
     return { status: res.status, ok: res.ok, json };
@@ -1031,6 +1053,11 @@
   }
 
   function init() {
+    if (!pageKey) {
+      lock('Start the editor again and open the new URL.');
+      return;
+    }
+    $('export-btn').addEventListener('click', () => guarded(exportCsv));
     $('missing-filter').addEventListener('change', (e) => { state.missingIn = e.target.value; renderGrid(); });
     $('sections-btn').addEventListener('click', openSections);
     document.addEventListener('visibilitychange', () => { if (document.hidden) hideReveal(); });

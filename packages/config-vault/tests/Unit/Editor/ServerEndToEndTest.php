@@ -95,18 +95,25 @@ function httpRequest(int $port, string $method, string $target, array $headers =
     return rawRequest($port, $raw."\r\n".($body ?? ''));
 }
 
-/** @return array{string, string} the cookie header and the CSRF token */
+/** @return array{string, string, string} the cookie header, CSRF token and page key */
 function editorSession(int $port, string $token): array
 {
     [$status, $headers, $page] = httpRequest($port, 'GET', '/?token='.$token);
-    expect($status)->toBe(200)->and($headers['content-type'])->toStartWith('text/html')->and($page)->toBe('<!doctype html>stub')
+    expect($status)->toBe(200)->and($headers['content-type'])->toStartWith('text/html')
         ->and($headers)->not->toHaveKey('location')
         ->and($headers['set-cookie'])->toMatch('/\Acv_'.$port.'=[A-Za-z0-9_-]{43}; HttpOnly; SameSite=Strict; Path=\/\z/');
+    foreach (Response::SECURITY_HEADERS as $name => $value) {
+        expect($headers[strtolower($name)])->toBe($value);
+    }
+
     $cookie = explode(';', $headers['set-cookie'])[0];
     expect($cookie)->toStartWith('cv_'.$port.'=');
-    [, , $body] = httpRequest($port, 'GET', '/api/matrix', ['Cookie' => $cookie]);
+    expect(preg_match('/<meta name="vault-page" content="([A-Za-z0-9_-]{43})">/', $page, $match))->toBe(1);
+    $pageKey = $match[1];
+    [$status, , $body] = httpRequest($port, 'GET', '/api/matrix', ['Cookie' => $cookie, 'X-Vault-Page' => $pageKey]);
+    expect($status)->toBe(200)->and($body)->not->toContain($pageKey);
 
-    return [$cookie, json_decode($body, true)['csrf']];
+    return [$cookie, json_decode($body, true)['csrf'], $pageKey];
 }
 
 function waitForExit(Process $process, float $seconds): bool
@@ -139,12 +146,12 @@ it('runs the whole flow: token, cookie, page, CSRF-protected POST', function ():
     [$status, , $body] = httpRequest($port, 'GET', '/');
     expect($status)->toBe(401)->and($body)->toBe('');
 
-    [$cookie, $csrf] = editorSession($port, $token);
+    [$cookie, $csrf, $pageKey] = editorSession($port, $token);
 
     [$status, $headers, $body] = httpRequest($port, 'GET', '/', ['Cookie' => $cookie]);
-    expect($status)->toBe(200)->and($body)->toBe('<!doctype html>stub')->and($headers['content-type'])->toBe('text/html; charset=utf-8');
+    expect($status)->toBe(200)->and($body)->toBe('<!doctype html><head></head><body>stub</body>')->and($headers['content-type'])->toBe('text/html; charset=utf-8');
 
-    $json = ['Cookie' => $cookie, 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $csrf, 'Origin' => 'http://127.0.0.1:'.$port];
+    $json = ['Cookie' => $cookie, 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $csrf, 'X-Vault-Page' => $pageKey, 'Origin' => 'http://127.0.0.1:'.$port];
     [$status, , $body] = httpRequest($port, 'POST', '/api/echo', $json, '{"hello":"world"}');
     expect($status)->toBe(200)->and(json_decode($body, true))->toBe(['length' => 17]);
 
@@ -196,7 +203,7 @@ it('listens on 127.0.0.1 only', function (): void {
 
 it('rejects oversized headers and bodies with 413 and bad requests with 400/411/501/405', function (): void {
     [$this->process, $port, $token] = startEditorServer($this->dir, 60, ['max-header=2048', 'max-body=100']);
-    [$cookie, $csrf] = editorSession($port, $token);
+    [$cookie, $csrf, $pageKey] = editorSession($port, $token);
 
     expect(rawRequest($port, "GET / HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nX-Big: ".str_repeat('a', 5000)."\r\n\r\n")[0])->toBe(413)
         ->and(rawRequest($port, 'GET /'.str_repeat('a', 5000))[0])->toBe(413) // never terminated, the server still answers
@@ -209,7 +216,7 @@ it('rejects oversized headers and bodies with 413 and bad requests with 400/411/
         ->and(rawRequest($port, "garbage\r\n\r\n")[0])->toBe(400);
 
     // a body of exactly the limit still works
-    $json = ['Cookie' => $cookie, 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $csrf];
+    $json = ['Cookie' => $cookie, 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $csrf, 'X-Vault-Page' => $pageKey];
     expect(httpRequest($port, 'POST', '/api/echo', $json, str_repeat('a', 100))[0])->toBe(200);
 });
 
@@ -232,7 +239,7 @@ it('survives a client that resets the connection while the loop is busy past its
     }
 
     [$this->process, $port, $token] = startEditorServer($this->dir, 60, ['read-timeout=1']);
-    [$cookie] = editorSession($port, $token);
+    [$cookie, , $pageKey] = editorSession($port, $token);
 
     $stream = stream_socket_client('tcp://127.0.0.1:'.$port, $errno, $error, 2);
     fwrite($stream, 'GET /?token='); // never finished, its deadline is 1 s away
@@ -240,7 +247,7 @@ it('survives a client that resets the connection while the loop is busy past its
 
     usleep(700_000);
     $busy = stream_socket_client('tcp://127.0.0.1:'.$port, $errno, $error, 2);
-    fwrite($busy, "GET /api/slow HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nCookie: $cookie\r\n\r\n"); // the loop is busy until 1.3 s
+    fwrite($busy, "GET /api/slow HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nCookie: $cookie\r\nX-Vault-Page: $pageKey\r\n\r\n"); // the loop is busy until 1.3 s
     usleep(150_000);
     fclose($stream); // RST while the server cannot look at it; its deadline passes meanwhile
 
@@ -301,38 +308,29 @@ it('stops by itself when idle and exits with 0', function (): void {
         ->and($this->process->getOutput())->toContain('Vault editor stopped (idle timeout).');
 });
 
-it('counts only authenticated requests as activity', function (): void {
+it('does not count page loads and API requests without a valid page key as activity', function (): void {
     [$this->process, $port, $token] = startEditorServer($this->dir, 3);
     [$cookie] = editorSession($port, $token);
 
-    // unauthenticated noise does not keep it alive ...
-    $until = microtime(true) + 1.6;
-
-    while (microtime(true) < $until) {
-        httpRequest($port, 'GET', '/');
-        usleep(200_000);
-    }
-
-    // ... but an authenticated request postpones the stop
-    expect($this->process->isRunning())->toBeTrue()
-        ->and(httpRequest($port, 'GET', '/', ['Cookie' => $cookie])[0])->toBe(200);
-    sleep(2);
-    expect($this->process->isRunning())->toBeTrue()
-        ->and(waitForExit($this->process, 6))->toBeTrue()
+    usleep(1_600_000);
+    expect(httpRequest($port, 'GET', '/')[0])->toBe(401)
+        ->and(httpRequest($port, 'GET', '/', ['Cookie' => $cookie])[0])->toBe(200)
+        ->and(httpRequest($port, 'GET', '/api/matrix', ['Cookie' => $cookie])[0])->toBe(401)
+        ->and(httpRequest($port, 'GET', '/api/matrix', ['Cookie' => $cookie, 'X-Vault-Page' => 'wrong'])[0])->toBe(401)
+        ->and(waitForExit($this->process, 2.2))->toBeTrue()
         ->and($this->process->getExitCode())->toBe(0);
 });
 
 it('treats the authenticated keep-alive ping as activity', function (): void {
     file_put_contents($this->dir.'/default.env', "A=1\n");
     [$this->process, $port, $token] = startEditorServer($this->dir, 3, ['app=real']);
-    [$status, $headers] = httpRequest($port, 'GET', '/?token='.$token);
-    $cookie = explode(';', $headers['set-cookie'])[0];
+    [$cookie, , $pageKey] = editorSession($port, $token);
 
     expect(httpRequest($port, 'GET', '/api/ping')[0])->toBe(401);
 
     for ($i = 0; $i < 6; $i++) {
         usleep(700_000);
-        [$status, , $body] = httpRequest($port, 'GET', '/api/ping', ['Cookie' => $cookie]);
+        [$status, , $body] = httpRequest($port, 'GET', '/api/ping', ['Cookie' => $cookie, 'X-Vault-Page' => $pageKey]);
         expect($status)->toBe(204)->and($body)->toBe('');
     }
 
@@ -345,9 +343,9 @@ it('treats the authenticated keep-alive ping as activity', function (): void {
 
 it('stops after answering POST /api/quit', function (): void {
     [$this->process, $port, $token] = startEditorServer($this->dir);
-    [$cookie, $csrf] = editorSession($port, $token);
+    [$cookie, $csrf, $pageKey] = editorSession($port, $token);
 
-    [$status, , $body] = httpRequest($port, 'POST', '/api/quit', ['Cookie' => $cookie, 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $csrf], '{}');
+    [$status, , $body] = httpRequest($port, 'POST', '/api/quit', ['Cookie' => $cookie, 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $csrf, 'X-Vault-Page' => $pageKey], '{}');
 
     expect($status)->toBe(200)->and($body)->toBe('{}')
         ->and(waitForExit($this->process, 5))->toBeTrue()
@@ -370,9 +368,9 @@ it('stops on SIGINT and SIGTERM', function (int $signal): void {
 
 it('prints nothing but the start lines and the final line', function (): void {
     [$this->process, $port, $token] = startEditorServer($this->dir);
-    [$cookie, $csrf] = editorSession($port, $token);
+    [$cookie, $csrf, $pageKey] = editorSession($port, $token);
     rawRequest($port, "garbage\r\n\r\n");
-    httpRequest($port, 'POST', '/api/quit', ['Cookie' => $cookie, 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $csrf], '{}');
+    httpRequest($port, 'POST', '/api/quit', ['Cookie' => $cookie, 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $csrf, 'X-Vault-Page' => $pageKey], '{}');
     waitForExit($this->process, 5);
 
     expect(explode("\n", trim($this->process->getOutput())))->toHaveCount(3)
@@ -382,11 +380,10 @@ it('prints nothing but the start lines and the final line', function (): void {
 it('serves comments and saves a comment change through the real application', function (): void {
     file_put_contents($this->dir.'/default.env', "# above\nA=1 # inline\n");
     [$this->process, $port, $token] = startEditorServer($this->dir, 30, ['app=real']);
-    [, $headers] = httpRequest($port, 'GET', '/?token='.$token);
-    $cookie = explode(';', $headers['set-cookie'])[0];
-    [, , $body] = httpRequest($port, 'GET', '/api/matrix', ['Cookie' => $cookie]);
+    [$cookie, , $pageKey] = editorSession($port, $token);
+    [, , $body] = httpRequest($port, 'GET', '/api/matrix', ['Cookie' => $cookie, 'X-Vault-Page' => $pageKey]);
     $matrix = json_decode($body, true);
-    $json = ['Cookie' => $cookie, 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $matrix['csrf'], 'Origin' => 'http://127.0.0.1:'.$port];
+    $json = ['Cookie' => $cookie, 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $matrix['csrf'], 'X-Vault-Page' => $pageKey, 'Origin' => 'http://127.0.0.1:'.$port];
     expect($matrix['matrix']['rows'][0]['cells']['default']['comment'])->toBe("above\ninline");
 
     $etag = $matrix['matrix']['columns'][0]['etag'];

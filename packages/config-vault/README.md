@@ -298,10 +298,11 @@ cell edits its comment; a new variable or a cell without its own value can take 
 - The `Host` header must be exactly `127.0.0.1:<port>` or `localhost:<port>` (421 otherwise: DNS rebinding). A present `Origin` must equal `http://<Host>` (403 otherwise; `null` too).
 - The start URL carries a one-time token (32 random bytes). `GET /?token=...` exchanges it for an `HttpOnly; SameSite=Strict` session cookie and invalidates it; the answer is the editor page itself (200) rather than a redirect, because browsers withhold `SameSite=Strict` cookies from a redirect that follows a cross-site navigation (e.g. the `--open` launcher file), and the page removes the token from the address bar. A wrong or used token gets 403 (a redirect to `/` if the browser already has the session).
   Everything else needs the cookie (401).
+- Only the exchange HTML contains an independent 32-byte page key in `<meta name="vault-page" content="...">`. JavaScript removes the element and keeps the key in memory. Every API request, including GET, must send the key as `X-Vault-Page` alongside the session cookie (401 if either credential is missing or invalid). Reloading loses the key, so restart the editor to get a fresh one.
 - `POST` needs `Content-Type: application/json` (415) and the `X-Vault-CSRF` header with the session's CSRF token (403).
 - Every response carries `Cache-Control: no-store`, a strict `Content-Security-Policy` (`default-src 'self'; frame-ancestors 'none'; ...`), `X-Content-Type-Options`, `Referrer-Policy: no-referrer`,
   `X-Frame-Options: DENY` and the `Cross-Origin-*` policies. Only `GET` and `POST`; no `Transfer-Encoding`.
-- Limits: header block 16 KiB, body 1 MiB (decided from `Content-Length` before reading), 10 s to send a request. The server stops after 15 minutes (configurable) without an authenticated request,
+- Limits: header block 16 KiB, body 1 MiB (decided from `Content-Length` before reading), 10 s to send a request. The server stops after 15 minutes (configurable) without a successful authenticated API request,
   on `POST /api/quit` and on SIGINT/SIGTERM. It never logs requests.
 - Secrets are write-only by default: no plaintext of an encrypted value and no private key is ever sent to the browser. A new secret travels once from the browser to the process, is encrypted there
   with the public key of the environment and never echoed; the UI only shows `kid` and a fingerprint. Revealing is opt-in, see below.
@@ -322,9 +323,7 @@ the commands pass `--reveal` / `--key-ttl=MIN` through). Without `reveal` the ro
   that defines them; plain, missing and `default` cells and a missing key are 422 (messages never contain values). The plaintext is only in that one `200 {column, name, value}` response
   (`Cache-Control: no-store`); it is never in the matrix, a preview, the CSV export, a log line or an error. Private keys are never sent.
 - The one-shot reveal key: `/api/matrix` returns `reveal: true|false` and, only in the first matrix response of the editor session, a random `revealKey` (32 bytes, base64url). Every
-  reveal needs it in the `X-Vault-Reveal` header (`hash_equals`; missing or wrong is 403 with an empty body). The UI keeps it in memory only. Why: the session cookie is not isolated
-  by port, so another local process (or page on another port of `127.0.0.1`) that obtains the cookie later still cannot get the reveal key; reloading the page therefore means
-  restarting the editor to reveal again.
+  reveal needs it in the `X-Vault-Reveal` header (`hash_equals`; missing or wrong is 403 with an empty body). The UI keeps it in memory only. Subsequent matrix responses omit the reveal key.
 - Key TTL: the resolved private keys are memoized by `KeyResolver`; when `keyTtlSeconds` pass after the last reveal (checked on the server's 1 s tick) and when the editor exits (any reason),
   `KeyResolver::forget()` drops them, and the next reveal looks the key up again (so a key command runs again). PHP strings cannot be wiped reliably, the references are only dropped.
 - Key commands (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`) run inside the reveal request. The editor is a single process, so it **blocks while the command runs** (a PIN prompt, a touch request);

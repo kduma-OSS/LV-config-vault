@@ -180,6 +180,7 @@ it('reveals one secret of a Testbench application only with --reveal and warns a
         $data = json_decode($editor->get('/api/matrix')['body'], true);
         $response = $editor->request('POST', '/api/reveal', [
             'Cookie' => $editor->cookie,
+            'X-Vault-Page' => $editor->pageKey,
             'Content-Type' => 'application/json',
             'X-Vault-CSRF' => $data['csrf'],
             'X-Vault-Reveal' => $data['revealKey'],

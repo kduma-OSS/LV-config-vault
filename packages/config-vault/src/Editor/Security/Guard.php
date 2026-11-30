@@ -9,7 +9,7 @@ use KDuma\ConfigVault\Editor\Http\Response;
 
 /**
  * The security boundary in front of the editor application: DNS rebinding (Host), cross-site requests (Origin, SameSite
- * cookie, CSRF header, JSON content type) and other local processes (one-time start token, then a session cookie).
+ * cookie, CSRF header, JSON content type) and other local processes (one-time start token, then a session cookie and a page key).
  */
 final class Guard
 {
@@ -18,6 +18,8 @@ final class Guard
     private ?string $token;
 
     private ?string $session = null;
+
+    private ?string $pageKey = null;
 
     private ?string $csrf = null;
 
@@ -48,10 +50,13 @@ final class Guard
         return $this->check($request)->secure();
     }
 
-    /** Whether the request carries the session cookie (and passes the Host check); used for the idle timer only. */
+    /** Only authenticated API requests count as activity. */
     public function isAuthenticated(Request $request): bool
     {
-        return $this->hostAllowed($request) && $this->hasSession($request);
+        return str_starts_with($request->path, '/api/')
+            && $this->hostAllowed($request)
+            && $this->hasSession($request)
+            && $this->hasPageKey($request);
     }
 
     private function check(Request $request): Response
@@ -71,7 +76,7 @@ final class Guard
             return $this->hasSession($request) ? Response::redirect('/') : $this->exchange($request, $request->query['token']);
         }
 
-        if (! $this->hasSession($request)) {
+        if (! $this->hasSession($request) || (str_starts_with($request->path, '/api/') && ! $this->hasPageKey($request))) {
             return Response::empty(401);
         }
 
@@ -105,8 +110,12 @@ final class Guard
         $this->token = null; // single use
         $this->session = self::randomToken();
         $this->csrf = self::randomToken();
+        $this->pageKey = self::randomToken();
 
         $page = ($this->app)(new Request('GET', '/', '/', [], $request->headers), $this->csrf);
+
+        $meta = '<meta name="vault-page" content="'.$this->pageKey.'">';
+        $page = new Response($page->status, $page->headers, str_replace('</head>', $meta."\n</head>", $page->body));
 
         return $page->withHeader('Set-Cookie', $this->cookieName().'='.$this->session.'; HttpOnly; SameSite=Strict; Path=/');
     }
@@ -116,6 +125,11 @@ final class Guard
         $host = $request->header('host');
 
         return $host === '127.0.0.1:'.$this->port || $host === 'localhost:'.$this->port;
+    }
+
+    private function hasPageKey(Request $request): bool
+    {
+        return $this->pageKey !== null && hash_equals($this->pageKey, $request->header('x-vault-page') ?? '');
     }
 
     private function hasSession(Request $request): bool

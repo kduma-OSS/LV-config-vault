@@ -103,7 +103,7 @@ function revealScenario(?string $binary): void
         ->and($data['revealKey'])->toBeString()
         ->and($editor->process->getOutput())->toContain('Reveal is enabled: secrets can be shown one at a time in the browser.');
 
-    $headers = ['Cookie' => $editor->cookie, 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $data['csrf']];
+    $headers = ['Cookie' => $editor->cookie, 'X-Vault-Page' => $editor->pageKey, 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $data['csrf']];
     $body = json_encode(['column' => 'dev', 'name' => 'SECRET']);
 
     expect($editor->request('POST', '/api/reveal', $headers, $body)['status'])->toBe(403);
