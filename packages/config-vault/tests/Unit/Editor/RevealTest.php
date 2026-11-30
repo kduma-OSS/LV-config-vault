@@ -203,10 +203,53 @@ function keyCommandScript(string $root, string $sleep = '1'): string
     return $script;
 }
 
-it('runs a key command inside the request, shows its prompt on stderr and keeps serving', function (): void {
+/** Polls /api/key/status until the job leaves "running"; returns the last status document. */
+function revealAwaitJob(array $s, string $job): array
+{
+    $deadline = microtime(true) + 15;
+
+    do {
+        $response = revealPost($s, '/api/key/status', ['job' => $job], ['X-Vault-Reveal' => $s['matrix']['revealKey']]);
+        $data = json_decode($response['body'], true);
+        usleep(100_000);
+    } while (($data['state'] ?? 'running') === 'running' && microtime(true) < $deadline);
+
+    return $data;
+}
+
+/** Reveals the TOKEN of production through the async flow when needed: [final status, response]. */
+function revealThroughJob(array $s): array
+{
+    $headers = ['X-Vault-Reveal' => $s['matrix']['revealKey']];
+    $response = revealPost($s, '/api/reveal', ['column' => 'production', 'name' => 'TOKEN'], $headers);
+    $status = null;
+
+    if ($response['status'] === 202) {
+        $status = revealAwaitJob($s, json_decode($response['body'], true)['job']);
+
+        if ($status['state'] === 'done') {
+            $response = revealPost($s, '/api/reveal', ['column' => 'production', 'name' => 'TOKEN'], $headers);
+        }
+    }
+
+    return [$status, $response];
+}
+
+it('runs a key command in the background, shows its prompt on stderr and keeps serving', function (): void {
     $env = ['VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION' => 'sh '.keyCommandScript($this->root), 'TEST_PRIVATE_KEY' => $this->pair->secretKey()];
     $this->process = revealServer($this->dir, ['reveal=1'], $env);
     $s = revealLogin($this->process);
+    $first = revealPost($s, '/api/reveal', ['column' => 'production', 'name' => 'TOKEN'], ['X-Vault-Reveal' => $s['matrix']['revealKey']]);
+    $pending = json_decode($first['body'], true);
+
+    expect($first['status'])->toBe(202)->and($pending['pending'])->toBeTrue()->and($pending['env'])->toBe('production')
+        ->and($first['body'])->not->toContain($this->secret)->not->toContain($this->pair->secretKey())
+        ->and(revealRequest($s['port'], 'GET', '/api/ping', ['Cookie' => $s['cookie'], 'X-Vault-Page' => $s['pageKey']])['status'])->toBe(204);
+
+    $final = revealAwaitJob($s, $pending['job']);
+
+    expect($final['state'])->toBe('done')->and($final['log'])->toContain('Enter PIN:');
+
     $response = revealPost($s, '/api/reveal', ['column' => 'production', 'name' => 'TOKEN'], ['X-Vault-Reveal' => $s['matrix']['revealKey']]);
 
     expect($response['status'])->toBe(200)
@@ -219,14 +262,16 @@ it('runs a key command inside the request, shows its prompt on stderr and keeps 
     expect($this->process->getOutput().$this->process->getErrorOutput())->not->toContain($this->secret)->not->toContain($this->pair->secretKey());
 });
 
-it('reports a timed out key command as 422 and keeps serving', function (): void {
+it('reports a timed out key command as a failed job and keeps serving', function (): void {
     $env = ['VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION' => 'sh '.keyCommandScript($this->root, '5'), 'TEST_PRIVATE_KEY' => $this->pair->secretKey()];
     $this->process = revealServer($this->dir, ['reveal=1', 'command-timeout=2'], $env);
     $s = revealLogin($this->process);
-    $response = revealPost($s, '/api/reveal', ['column' => 'production', 'name' => 'TOKEN'], ['X-Vault-Reveal' => $s['matrix']['revealKey']]);
+    [$status, $response] = revealThroughJob($s);
 
-    expect($response['status'])->toBe(422)
-        ->and($response['body'])->toContain('timed out')->not->toContain($this->secret)
+    expect($response['status'])->toBe(202)
+        ->and($status['state'])->toBe('failed')
+        ->and($status['error']['message'])->toContain('timed out')
+        ->and(json_encode($status))->not->toContain($this->secret)->not->toContain($this->pair->secretKey())
         ->and(revealRequest($s['port'], 'GET', '/api/matrix', ['Cookie' => $s['cookie'], 'X-Vault-Page' => $s['pageKey']])['status'])->toBe(200);
 });
 
@@ -234,7 +279,7 @@ it('forgets the key after the TTL, so the key command runs again', function (): 
     $env = ['VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION' => 'sh '.keyCommandScript($this->root, '0'), 'TEST_PRIVATE_KEY' => $this->pair->secretKey()];
     $this->process = revealServer($this->dir, ['reveal=1', 'key-ttl=2'], $env);
     $s = revealLogin($this->process);
-    $reveal = fn (): array => revealPost($s, '/api/reveal', ['column' => 'production', 'name' => 'TOKEN'], ['X-Vault-Reveal' => $s['matrix']['revealKey']]);
+    $reveal = fn (): array => revealThroughJob($s)[1];
 
     expect($reveal()['status'])->toBe(200)
         ->and($reveal()['status'])->toBe(200)
@@ -244,4 +289,23 @@ it('forgets the key after the TTL, so the key command runs again', function (): 
 
     expect($reveal()['status'])->toBe(200)
         ->and(file($this->root.'/count'))->toHaveCount(2);
+});
+
+it('keeps answering while a key command runs (the server is not blocked)', function (): void {
+    $env = ['VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION' => 'sleep 3; printf %s '.escapeshellarg($this->pair->secretKey())];
+    $this->process = revealServer($this->dir, ['reveal=1'], $env);
+    $s = revealLogin($this->process);
+    $pending = revealPost($s, '/api/reveal', ['column' => 'production', 'name' => 'TOKEN'], ['X-Vault-Reveal' => $s['matrix']['revealKey']]);
+    $started = microtime(true);
+    $ping = revealRequest($s['port'], 'GET', '/api/ping', ['Cookie' => $s['cookie'], 'X-Vault-Page' => $s['pageKey']]);
+
+    expect($pending['status'])->toBe(202)
+        ->and($ping['status'])->toBe(204)
+        ->and(microtime(true) - $started)->toBeLessThan(1.5);
+
+    $job = json_decode($pending['body'], true)['job'];
+    $running = json_decode(revealPost($s, '/api/key/status', ['job' => $job], ['X-Vault-Reveal' => $s['matrix']['revealKey']])['body'], true);
+
+    expect($running['state'])->toBe('running')
+        ->and(revealAwaitJob($s, $job)['state'])->toBe('done');
 });

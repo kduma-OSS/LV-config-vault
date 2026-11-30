@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use KDuma\ConfigVault\AgeEnvelope;
 use KDuma\ConfigVault\AgeIdentities;
+use KDuma\ConfigVault\KeyCommand;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\UserConfig;
@@ -450,4 +451,113 @@ describe('age envelope', function (): void {
             ->and($generic->mayPrompt('local'))->toBeFalse()
             ->and($wrongGeneric->mayPrompt('local'))->toBeTrue();
     });
+});
+
+it('startCommand returns null when the key is memoized or does not come from a command', function (): void {
+    $cmd = 'printf %s '.escapeshellarg($this->pair->secretKey());
+    $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => $cmd, 'VAULT_DECRYPTION_KEY_COMMAND_EXPL' => $cmd, 'VAULT_DECRYPTION_KEY_EXPL' => $this->pair->secretKey(), 'VAULT_DECRYPTION_KEY' => $this->pair->secretKey()]));
+
+    expect($resolver->startCommand('other'))->toBeNull()
+        ->and($resolver->startCommand('expl'))->toBeNull()
+        ->and($resolver->startCommand('Bad Name'))->toBeNull();
+
+    $command = $resolver->startCommand('local');
+    expect($command)->toBeInstanceOf(KeyCommand::class);
+    $command->wait();
+    $resolver->complete('local', $command);
+
+    expect($resolver->startCommand('local'))->toBeNull();
+});
+
+it('complete() memoizes the key and a failure memoizes nothing', function (): void {
+    $counter = $this->root.'/runs.txt';
+    $cmd = 'echo x >> '.escapeshellarg($counter).'; echo "Invalid PIN (1 try remaining)" >&2; exit 2';
+    $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => $cmd]));
+    $command = $resolver->startCommand('local');
+    $command->wait();
+
+    try {
+        $resolver->complete('local', $command);
+        $this->fail('expected a failure');
+    } catch (VaultException $e) {
+        expect($e->getMessage())->toContain('exit code 2')->not->toContain('Invalid PIN')
+            ->and($e->detail())->toBe(['Invalid PIN (1 try remaining)']);
+    }
+
+    expect($resolver->isResolved('local'))->toBeFalse();
+
+    $command = $resolver->startCommand('local');
+    expect($command)->not->toBeNull();
+    $command->wait();
+    expect(file($counter))->toHaveCount(2);
+
+    $good = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => 'printf %s '.escapeshellarg($this->pair->secretKey())]));
+    $command = $good->startCommand('local');
+    $command->wait();
+    $pair = $good->complete('local', $command);
+
+    expect($good->isResolved('local'))->toBeTrue()->and($good->resolve('local'))->toBe($pair);
+    unlink($counter);
+});
+
+it('keeps the key out of the message and the detail of a failing command', function (): void {
+    $key = $this->pair->secretKey();
+    $cmd = 'printf %s '.escapeshellarg($key).'; echo '.escapeshellarg('leak '.$key).' >&2; echo AGE-SECRET-KEY-1QQQQQQQQQQQQQ >&2; exit 1';
+    $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => $cmd]));
+    $command = $resolver->startCommand('local');
+    $command->wait();
+
+    try {
+        $resolver->complete('local', $command);
+        $this->fail('expected a failure');
+    } catch (VaultException $e) {
+        expect($e->getMessage())->not->toContain($key)
+            ->and(implode("\n", $e->detail()))->not->toContain($key)->not->toContain('AGE-SECRET-KEY-1Q')->toContain('leak [redacted]');
+    }
+});
+
+it('strips ANSI sequences and control characters from stderr lines and redacts registered secrets', function (): void {
+    $command = KeyCommand::start('local', "printf '\\033[31mred\\033[0m pin 123456\\r\\n\\n\\a\\377bad\\n' >&2; exit 1", 'X', sys_get_temp_dir(), 10, passStderr: false);
+    $command->redact('123456');
+    $command->wait();
+
+    expect($command->stderrLines())->toBe(['red pin [redacted]', '?bad']);
+});
+
+it('does not count paused time against the key command deadline', function (): void {
+    $command = KeyCommand::start('local', 'sleep 2; printf done', 'X', sys_get_temp_dir(), 1, passStderr: false);
+    $command->pauseClock();
+    usleep(1_500_000);
+
+    expect($command->running())->toBeTrue();
+
+    $command->resumeClock();
+    $command->wait();
+
+    expect($command->output())->toBe('done');
+});
+
+it('stops a running key command and reports an expired deadline', function (): void {
+    $command = KeyCommand::start('local', 'sleep 5', 'X', sys_get_temp_dir(), 1, passStderr: false);
+    $started = microtime(true);
+    $command->wait();
+
+    expect(fn () => $command->output())->toThrow(VaultException::class, 'timed out after 1s')
+        ->and(microtime(true) - $started)->toBeLessThan(4.0);
+
+    $other = KeyCommand::start('local', 'sleep 5', 'X', sys_get_temp_dir(), 60, passStderr: false);
+    $other->stop();
+
+    expect($other->running())->toBeFalse();
+});
+
+it('keeps long paths in stderr and redacts only a standalone key-shaped token', function (): void {
+    $path = 'age: error: open /Users/someone/Projects/my-application-name/vault/production.decrypt.key.age';
+    $key = $this->pair->secretKey();
+    $command = KeyCommand::start('local', 'echo '.escapeshellarg($path).' >&2; echo '.escapeshellarg('bad key '.$key.' given').' >&2; echo ab >&2; echo 1234 pin 1 >&2; exit 1', 'X', sys_get_temp_dir(), 10, passStderr: false);
+    $command->redact('1');
+    $command->redact('1234');
+    $command->wait();
+
+    expect($command->stderrLines())->toBe([$path, 'bad key [redacted] given', 'ab', '[redacted] pin 1']);
 });

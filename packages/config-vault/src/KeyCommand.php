@@ -1,0 +1,216 @@
+<?php
+
+declare(strict_types=1);
+
+namespace KDuma\ConfigVault;
+
+use Symfony\Component\Process\Process;
+
+/**
+ * One started key command (VAULT_DECRYPTION_KEY_COMMAND_{ENV}). The deadline is enforced here, not by Symfony, so the clock can be paused
+ * (while a person is asked for something in the browser). stderr is forwarded live to the terminal and also kept (bounded) for diagnostics;
+ * what is exposed is sanitized and redacted: stdout (the key) and anything that looks like key material never leaves this class.
+ */
+final class KeyCommand
+{
+    private const MAX_BUFFER = 4096;
+
+    private const MAX_LINES = 20;
+
+    private string $stderr = '';
+
+    /** @var list<string> */
+    private array $secrets = [];
+
+    private bool $timedOut = false;
+
+    private readonly float $started;
+
+    private float $pausedTotal = 0.0;
+
+    private ?float $pausedAt = null;
+
+    private function __construct(
+        private readonly Process $process,
+        private readonly string $env,
+        private readonly string $source,
+        private readonly int $timeout,
+    ) {
+        $this->started = microtime(true);
+    }
+
+    /** @param  array<string, string>  $extraEnv  added to the environment of the command */
+    public static function start(string $env, string $command, string $source, string $cwd, int $timeout, array $extraEnv = [], bool $passStderr = true): self
+    {
+        $process = Process::fromShellCommandline($command, $cwd, $extraEnv !== [] ? $extraEnv : null);
+        $process->setTimeout(null);
+        $self = new self($process, $env, $source, $timeout);
+
+        $process->start(static function (string $type, string $buffer) use ($self, $passStderr): void {
+            if ($type !== Process::ERR) {
+                return;
+            }
+
+            if ($passStderr && defined('STDERR')) {
+                fwrite(STDERR, $buffer);
+            }
+
+            $self->collect($buffer);
+        });
+
+        return $self;
+    }
+
+    private function collect(string $chunk): void
+    {
+        $this->stderr .= $chunk;
+
+        if (strlen($this->stderr) > self::MAX_BUFFER) {
+            $this->stderr = substr($this->stderr, -self::MAX_BUFFER);
+        }
+    }
+
+    /** Polls the process; past the deadline it is stopped and counts as timed out. */
+    public function running(): bool
+    {
+        if (! $this->process->isRunning()) {
+            return false;
+        }
+
+        if ($this->timeLeft() <= 0) {
+            $this->timedOut = true;
+            $this->stop();
+
+            return false;
+        }
+
+        return true;
+    }
+
+    public function pauseClock(): void
+    {
+        $this->pausedAt ??= microtime(true);
+    }
+
+    public function resumeClock(): void
+    {
+        if ($this->pausedAt !== null) {
+            $this->pausedTotal += microtime(true) - $this->pausedAt;
+            $this->pausedAt = null;
+        }
+    }
+
+    /** Blocks until the command is finished (or timed out). */
+    public function wait(): void
+    {
+        while ($this->running()) {
+            usleep(20_000);
+        }
+    }
+
+    public function stop(): void
+    {
+        $this->process->stop(2);
+    }
+
+    /** Seconds of running time that count against the deadline. */
+    public function elapsed(): int
+    {
+        return (int) floor($this->activeTime());
+    }
+
+    public function timeout(): int
+    {
+        return $this->timeout;
+    }
+
+    /** Strings (PINs) to hide from stderrLines(). */
+    public function redact(#[\SensitiveParameter] string $secret): void
+    {
+        if (strlen($secret) >= 4) { // shorter strings would be replaced everywhere
+            $this->secrets[] = $secret;
+        }
+    }
+
+    /** @return list<string> the last lines of stderr: control sequences removed, secrets replaced by "[redacted]" */
+    public function stderrLines(): array
+    {
+        $text = mb_scrub($this->stderr, 'UTF-8');
+        $text = (string) preg_replace('/\e\[[0-?]*[ -\/]*[@-~]|\e\][^\a\e]*(?:\a|\e\\\\)|\e[@-Z\\\\-_]/u', '', $text);
+        $text = str_replace(["\r\n", "\r"], "\n", $text);
+        $text = (string) preg_replace('/[^\P{C}\n\t]/u', '', $text);
+
+        $secrets = $this->secrets;
+        $output = trim($this->process->getOutput());
+
+        if ($output !== '') {
+            $secrets[] = $output;
+
+            foreach (preg_split('/\s+/', $output, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $token) {
+                if (strlen($token) >= 16) {
+                    $secrets[] = $token;
+                }
+            }
+        }
+
+        usort($secrets, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+
+        foreach ($secrets as $secret) {
+            $text = str_replace($secret, '[redacted]', $text);
+        }
+
+        $text = (string) preg_replace(['/AGE-SECRET-KEY-1[0-9A-Z]+/', '/(?<![A-Za-z0-9+\/_=-])(?!\/)[A-Za-z0-9+\/_-]{43}=?(?![A-Za-z0-9+\/_=-])/'], '[redacted]', $text);
+
+        $lines = [];
+
+        foreach (explode("\n", $text) as $line) {
+            $line = rtrim(str_replace("\t", ' ', $line));
+
+            if (trim($line) !== '') {
+                $lines[] = $line;
+            }
+        }
+
+        return array_slice($lines, -self::MAX_LINES);
+    }
+
+    /**
+     * The trimmed stdout of a finished command.
+     *
+     * @param  bool  $withDetail  attach stderrLines() to the exception (for a UI; the message stays the same)
+     *
+     * @throws VaultException
+     */
+    public function output(bool $withDetail = false): string
+    {
+        $detail = $withDetail ? $this->stderrLines() : null;
+
+        if ($this->timedOut) {
+            throw VaultException::keyCommandFailed($this->env, $this->source, null, 'timed out after '.$this->timeout.'s', $detail);
+        }
+
+        if (! $this->process->isSuccessful()) {
+            throw VaultException::keyCommandFailed($this->env, $this->source, $this->process->getExitCode(), null, $detail);
+        }
+
+        $output = trim($this->process->getOutput());
+
+        if ($output === '') {
+            throw VaultException::keyCommandFailed($this->env, $this->source, 0, 'empty output', $detail);
+        }
+
+        return $output;
+    }
+
+    private function activeTime(): float
+    {
+        $now = $this->pausedAt ?? microtime(true);
+
+        return max(0.0, $now - $this->started - $this->pausedTotal);
+    }
+
+    private function timeLeft(): float
+    {
+        return $this->timeout - $this->activeTime();
+    }
+}

@@ -4,9 +4,6 @@ declare(strict_types=1);
 
 namespace KDuma\ConfigVault;
 
-use Symfony\Component\Process\Exception\ProcessTimedOutException;
-use Symfony\Component\Process\Process;
-
 /**
  * Finds the private key of environment E (NAME = E upper-cased, "-" as "_"), first match wins:
  *
@@ -244,30 +241,63 @@ final class KeyResolver
 
     private function runCommand(string $env, string $command, string $source): string
     {
-        $process = Process::fromShellCommandline($command, dirname($this->vaultDirectory));
-        $process->setTimeout($this->commandTimeout);
+        $process = $this->launch($env, $command, $source);
+        $process->wait();
 
-        try {
-            // stderr goes straight through so prompts (PIN, touch requests) stay visible
-            $process->run(static function (string $type, string $buffer): void {
-                if ($type === Process::ERR && defined('STDERR')) {
-                    fwrite(STDERR, $buffer);
-                }
-            });
-        } catch (ProcessTimedOutException) {
-            throw VaultException::keyCommandFailed($env, $source, null, 'timed out after '.$this->commandTimeout.'s');
+        return $process->output();
+    }
+
+    /** @param  array<string, string>  $environment */
+    private function launch(string $env, string $command, string $source, array $environment = []): KeyCommand
+    {
+        return KeyCommand::start($env, $command, $source, dirname($this->vaultDirectory), $this->commandTimeout, $environment);
+    }
+
+    /** @return array{0: string, 1: string}|null [variable name, command] when the key of $env comes from a key command (explicit key not set) */
+    private function commandSource(string $env): ?array
+    {
+        if (! Vault::isValidName($env)) {
+            return null;
         }
 
-        if (! $process->isSuccessful()) {
-            throw VaultException::keyCommandFailed($env, $source, $process->getExitCode());
+        $suffix = self::variableSuffix($env);
+
+        if ($this->read('VAULT_DECRYPTION_KEY_'.$suffix) !== null) {
+            return null;
         }
 
-        $output = trim($process->getOutput());
+        $name = 'VAULT_DECRYPTION_KEY_COMMAND_'.$suffix;
+        $command = $this->read($name);
 
-        if ($output === '') {
-            throw VaultException::keyCommandFailed($env, $source, 0, 'empty output');
+        return $command !== null ? [$name, $command] : null;
+    }
+
+    /**
+     * Starts the key command of $env without waiting for it (finish with complete()). Null when nothing asynchronous is needed:
+     * the key is memoized already or comes from somewhere else than a key command.
+     *
+     * @param  array<string, string>  $environment  added to the environment of the command
+     */
+    public function startCommand(string $env, array $environment = []): ?KeyCommand
+    {
+        if (array_key_exists($env, $this->resolved)) {
+            return null;
         }
 
-        return $output;
+        $source = $this->commandSource($env);
+
+        return $source === null ? null : $this->launch($env, $source[1], $source[0], $environment);
+    }
+
+    /**
+     * Takes the finished $command of startCommand(), validates its key like resolve() does and memoizes it. Nothing is memoized on failure.
+     *
+     * @throws VaultException (with detail() holding the stderr lines)
+     */
+    public function complete(string $env, KeyCommand $command): KeyPair
+    {
+        $source = $this->commandSource($env)[0] ?? 'VAULT_DECRYPTION_KEY_COMMAND_'.self::variableSuffix($env);
+
+        return $this->resolved[$env] = $this->verified($env, $command->output(withDetail: true), $source);
     }
 }

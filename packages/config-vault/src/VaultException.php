@@ -11,6 +11,15 @@ use Dotenv\Exception\InvalidFileException;
  */
 final class VaultException extends \RuntimeException
 {
+    /** @var list<string> */
+    private array $detail = [];
+
+    /** Sanitized, redacted stderr lines of a failed key command (never part of getMessage()). @return list<string> */
+    public function detail(): array
+    {
+        return $this->detail;
+    }
+
     /**
      * @param  list<string>  $keys
      * @param  bool  $genericIgnored  VAULT_DECRYPTION_KEY is set, but belongs to another key pair
@@ -131,15 +140,19 @@ final class VaultException extends \RuntimeException
         return new self(sprintf('Vault: invalid %s name "%s".', $kind, $name));
     }
 
-    public static function keyCommandFailed(string $env, string $source, ?int $exitCode = null, ?string $reason = null): self
+    /** @param  ?list<string>  $detail  sanitized stderr lines, available through detail() only */
+    public static function keyCommandFailed(string $env, string $source, ?int $exitCode = null, ?string $reason = null, ?array $detail = null): self
     {
-        return new self(sprintf(
+        $e = new self(sprintf(
             'Vault: %s for environment "%s" failed%s%s.',
             $source,
             $env,
             $exitCode !== null ? sprintf(' (exit code %d)', $exitCode) : '',
             $reason !== null ? ': '.$reason : '',
         ));
+        $e->detail = $detail ?? [];
+
+        return $e;
     }
 
     /** Reading {env}.decrypt.key.age with the user's identities failed (no age binary, exit code, timeout, empty output). */
