@@ -95,18 +95,31 @@ final class KeyResolver
      */
     public function mayPrompt(string $env): bool
     {
+        return $this->promptingSource($env) !== null;
+    }
+
+    /**
+     * The source of $env's key when it is one that may prompt, walking the sources in find()'s order without running anything.
+     *
+     * @return array{0: string, 1: string}|null [variable name, command] for a key command, ['envelope', ''] for the age envelope
+     */
+    private function promptingSource(string $env): ?array
+    {
         if (! Vault::isValidName($env)) {
-            return false;
+            return null;
         }
 
         $suffix = self::variableSuffix($env);
 
         if ($this->read('VAULT_DECRYPTION_KEY_'.$suffix) !== null) {
-            return false;
+            return null;
         }
 
-        if ($this->read('VAULT_DECRYPTION_KEY_COMMAND_'.$suffix) !== null) {
-            return true;
+        $name = 'VAULT_DECRYPTION_KEY_COMMAND_'.$suffix;
+        $command = $this->read($name);
+
+        if ($command !== null) {
+            return [$name, $command];
         }
 
         $generic = $this->read('VAULT_DECRYPTION_KEY');
@@ -114,20 +127,20 @@ final class KeyResolver
         if ($generic !== null) {
             try {
                 if ($this->matchesPublicKey($env, KeyPair::fromSecretKey($generic))) {
-                    return false;
+                    return null;
                 }
             } catch (VaultException) {
-                return false; // find() fails on it before anything could prompt
+                return null; // find() fails on it before anything could prompt
             }
         }
 
         $file = $this->vaultDirectory.'/'.$env.'.decrypt.key';
 
         if (is_file($file) && trim((string) file_get_contents($file)) !== '') {
-            return false;
+            return null;
         }
 
-        return $this->envelope?->usable($env) ?? false;
+        return ($this->envelope?->usable($env) ?? false) ? ['envelope', ''] : null;
     }
 
     /** True when {env}.decrypt.key.age exists but cannot be read here (no envelope enabled or no identities): for the "no key" message. */
@@ -253,51 +266,38 @@ final class KeyResolver
         return KeyCommand::start($env, $command, $source, dirname($this->vaultDirectory), $this->commandTimeout, $environment);
     }
 
-    /** @return array{0: string, 1: string}|null [variable name, command] when the key of $env comes from a key command (explicit key not set) */
-    private function commandSource(string $env): ?array
-    {
-        if (! Vault::isValidName($env)) {
-            return null;
-        }
-
-        $suffix = self::variableSuffix($env);
-
-        if ($this->read('VAULT_DECRYPTION_KEY_'.$suffix) !== null) {
-            return null;
-        }
-
-        $name = 'VAULT_DECRYPTION_KEY_COMMAND_'.$suffix;
-        $command = $this->read($name);
-
-        return $command !== null ? [$name, $command] : null;
-    }
-
     /**
-     * Starts the key command of $env without waiting for it (finish with complete()). Null when nothing asynchronous is needed:
-     * the key is memoized already or comes from somewhere else than a key command.
+     * Starts what resolve($env) would run (the key command, else the age envelope) without waiting for it (finish with complete()).
+     * Null when nothing would prompt: the key is memoized already or comes from somewhere else.
      *
      * @param  array<string, string>  $environment  added to the environment of the command
+     *
+     * @throws VaultException when the envelope cannot even be started (no age binary)
      */
-    public function startCommand(string $env, array $environment = []): ?KeyCommand
+    public function startAsync(string $env, array $environment = []): ?KeyCommand
     {
         if (array_key_exists($env, $this->resolved)) {
             return null;
         }
 
-        $source = $this->commandSource($env);
+        $source = $this->promptingSource($env);
 
-        return $source === null ? null : $this->launch($env, $source[1], $source[0], $environment);
+        if ($source === null) {
+            return null;
+        }
+
+        return $source[0] === 'envelope' && $this->envelope !== null
+            ? $this->envelope->start($env, $environment)
+            : $this->launch($env, $source[1], $source[0], $environment);
     }
 
     /**
-     * Takes the finished $command of startCommand(), validates its key like resolve() does and memoizes it. Nothing is memoized on failure.
+     * Takes the finished $command of startAsync(), validates its key like resolve() does and memoizes it. Nothing is memoized on failure.
      *
      * @throws VaultException (with detail() holding the stderr lines)
      */
     public function complete(string $env, KeyCommand $command): KeyPair
     {
-        $source = $this->commandSource($env)[0] ?? 'VAULT_DECRYPTION_KEY_COMMAND_'.self::variableSuffix($env);
-
-        return $this->resolved[$env] = $this->verified($env, $command->output(withDetail: true), $source);
+        return $this->resolved[$env] = $this->verified($env, $command->output(withDetail: true), $command->source());
     }
 }

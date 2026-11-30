@@ -9,7 +9,7 @@ use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\VaultException;
 
 /**
- * Runs the key command of one environment in the background (at most one job), so the editor keeps serving while a person types a PIN or
+ * Runs the key command (or the age envelope) of one environment in the background (at most one job), so the editor keeps serving while a person types a PIN or
  * touches a device. The finished job stays queryable until the next begin(). Nothing here ever holds or returns the key: on success it is
  * memoized in the KeyResolver and the next reveal comes from there.
  */
@@ -44,7 +44,7 @@ final class KeyUnlock
     ) {}
 
     /**
-     * Starts (or attaches to) the job of $env. Null when no background work is needed (key already known or not from a command).
+     * Starts (or attaches to) the job of $env. Null when no background work is needed (key already known or nothing would prompt).
      *
      * @return array{job: string, env: string}|null
      *
@@ -62,7 +62,7 @@ final class KeyUnlock
             return ['job' => (string) $this->id, 'env' => $env];
         }
 
-        $command = $this->keys->startCommand($env);
+        $command = $this->keys->startAsync($env);
 
         if ($command === null) {
             return null;

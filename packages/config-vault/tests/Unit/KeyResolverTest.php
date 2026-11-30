@@ -451,29 +451,119 @@ describe('age envelope', function (): void {
             ->and($generic->mayPrompt('local'))->toBeFalse()
             ->and($wrongGeneric->mayPrompt('local'))->toBeTrue();
     });
+
+    it('starts the envelope in the background and memoizes the key on completion', function (): void {
+        ($this->fakeAge)('echo "touch your key" >&2; cat SECRET');
+        $resolver = new KeyResolver($this->dir, ($this->reader)([]));
+        $resolver->useEnvelope(($this->envelope)());
+
+        $command = $resolver->startAsync('local', ['SOME_VAR' => '1']);
+        expect($command)->toBeInstanceOf(KeyCommand::class)->and($command->source())->toBe('local.decrypt.key.age');
+        $command->wait();
+        $pair = $resolver->complete('local', $command);
+
+        expect($pair->publicKey())->toBe($this->pair->publicKey())
+            ->and($resolver->isResolved('local'))->toBeTrue()
+            ->and($resolver->startAsync('local'))->toBeNull()
+            ->and(($this->calls)())->toBe(1);
+    });
+
+    it('returns no async job for the envelope when it is not enabled or an earlier source wins', function (): void {
+        ($this->fakeAge)();
+        $off = new KeyResolver($this->dir, ($this->reader)([]));
+        $explicit = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_LOCAL' => $this->pair->secretKey()]));
+        $explicit->useEnvelope(($this->envelope)());
+
+        expect($off->startAsync('local'))->toBeNull()->and($explicit->startAsync('local'))->toBeNull()->and(($this->calls)())->toBe(0);
+    });
+
+    it('prefers the key command over the envelope when starting asynchronously', function (): void {
+        ($this->fakeAge)('exit 9');
+        $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => 'printf %s '.escapeshellarg($this->pair->secretKey())]));
+        $resolver->useEnvelope(($this->envelope)());
+
+        $command = $resolver->startAsync('local');
+        expect($command?->source())->toBe('VAULT_DECRYPTION_KEY_COMMAND_LOCAL');
+        $command->wait();
+
+        expect($resolver->complete('local', $command)->publicKey())->toBe($this->pair->publicKey())->and(($this->calls)())->toBe(0);
+    });
+
+    it('reports an async envelope failure as an envelope error with the stderr lines as detail', function (): void {
+        ($this->fakeAge)('echo "Invalid PIN (2 tries remaining)" >&2; echo TOPSECRET; exit 1');
+        $resolver = new KeyResolver($this->dir, ($this->reader)([]));
+        $resolver->useEnvelope(($this->envelope)());
+        $command = $resolver->startAsync('local');
+        $command->wait();
+
+        try {
+            $resolver->complete('local', $command);
+            $this->fail('expected an exception');
+        } catch (VaultException $e) {
+            expect($e->getMessage())->toBe(VaultException::envelopeFailed('local', 1)->getMessage())->not->toContain('TOPSECRET')
+                ->and($e->detail())->toBe(['Invalid PIN (2 tries remaining)']);
+        }
+
+        expect($resolver->isResolved('local'))->toBeFalse();
+    });
+
+    it('adds the plugin hint to an async failure', function (): void {
+        ($this->fakeAge)('exit 1');
+        $envelope = ($this->envelope)();
+        file_put_contents($this->root.'/xdg/config-vault/identities.txt', "AGE-PLUGIN-YUBIKEY-1ABC\n");
+        $resolver = new KeyResolver($this->dir, ($this->reader)([]));
+        $resolver->useEnvelope($envelope);
+        putenv('PATH='.$this->bin.':/usr/bin:/bin'); // age-plugin-yubikey may be installed on the machine running the tests (e.g. Homebrew)
+        $command = $resolver->startAsync('local');
+        $command->wait();
+
+        expect(fn () => $resolver->complete('local', $command))->toThrow(VaultException::class, 'age-plugin-yubikey is not installed');
+    });
+
+    it('fails immediately when age is missing for an async start', function (): void {
+        putenv('PATH='.$this->bin);
+        $resolver = new KeyResolver($this->dir, ($this->reader)([]));
+        $resolver->useEnvelope(($this->envelope)());
+
+        expect(fn () => $resolver->startAsync('local'))->toThrow(VaultException::class, '"age" binary is not installed');
+    });
+
+    it('times out and reports empty output of an async envelope', function (): void {
+        ($this->fakeAge)('exec sleep 5');
+        $resolver = new KeyResolver($this->dir, ($this->reader)([]));
+        $resolver->useEnvelope(($this->envelope)(timeout: 1));
+        $command = $resolver->startAsync('local');
+        $command->wait();
+        expect(fn () => $resolver->complete('local', $command))->toThrow(VaultException::class, 'timed out after 1s');
+
+        ($this->fakeAge)('true');
+        $command = $resolver->startAsync('local');
+        $command->wait();
+        expect(fn () => $resolver->complete('local', $command))->toThrow(VaultException::class, 'empty output');
+    });
 });
 
-it('startCommand returns null when the key is memoized or does not come from a command', function (): void {
+it('startAsync returns null when the key is memoized or does not come from a command', function (): void {
     $cmd = 'printf %s '.escapeshellarg($this->pair->secretKey());
     $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => $cmd, 'VAULT_DECRYPTION_KEY_COMMAND_EXPL' => $cmd, 'VAULT_DECRYPTION_KEY_EXPL' => $this->pair->secretKey(), 'VAULT_DECRYPTION_KEY' => $this->pair->secretKey()]));
 
-    expect($resolver->startCommand('other'))->toBeNull()
-        ->and($resolver->startCommand('expl'))->toBeNull()
-        ->and($resolver->startCommand('Bad Name'))->toBeNull();
+    expect($resolver->startAsync('other'))->toBeNull()
+        ->and($resolver->startAsync('expl'))->toBeNull()
+        ->and($resolver->startAsync('Bad Name'))->toBeNull();
 
-    $command = $resolver->startCommand('local');
+    $command = $resolver->startAsync('local');
     expect($command)->toBeInstanceOf(KeyCommand::class);
     $command->wait();
     $resolver->complete('local', $command);
 
-    expect($resolver->startCommand('local'))->toBeNull();
+    expect($resolver->startAsync('local'))->toBeNull();
 });
 
 it('complete() memoizes the key and a failure memoizes nothing', function (): void {
     $counter = $this->root.'/runs.txt';
     $cmd = 'echo x >> '.escapeshellarg($counter).'; echo "Invalid PIN (1 try remaining)" >&2; exit 2';
     $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => $cmd]));
-    $command = $resolver->startCommand('local');
+    $command = $resolver->startAsync('local');
     $command->wait();
 
     try {
@@ -486,13 +576,13 @@ it('complete() memoizes the key and a failure memoizes nothing', function (): vo
 
     expect($resolver->isResolved('local'))->toBeFalse();
 
-    $command = $resolver->startCommand('local');
+    $command = $resolver->startAsync('local');
     expect($command)->not->toBeNull();
     $command->wait();
     expect(file($counter))->toHaveCount(2);
 
     $good = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => 'printf %s '.escapeshellarg($this->pair->secretKey())]));
-    $command = $good->startCommand('local');
+    $command = $good->startAsync('local');
     $command->wait();
     $pair = $good->complete('local', $command);
 
@@ -504,7 +594,7 @@ it('keeps the key out of the message and the detail of a failing command', funct
     $key = $this->pair->secretKey();
     $cmd = 'printf %s '.escapeshellarg($key).'; echo '.escapeshellarg('leak '.$key).' >&2; echo AGE-SECRET-KEY-1QQQQQQQQQQQQQ >&2; exit 1';
     $resolver = new KeyResolver($this->dir, ($this->reader)(['VAULT_DECRYPTION_KEY_COMMAND_LOCAL' => $cmd]));
-    $command = $resolver->startCommand('local');
+    $command = $resolver->startAsync('local');
     $command->wait();
 
     try {

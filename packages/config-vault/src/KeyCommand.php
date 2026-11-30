@@ -32,19 +32,27 @@ final class KeyCommand
 
     private function __construct(
         private readonly Process $process,
-        private readonly string $env,
         private readonly string $source,
         private readonly int $timeout,
+        private readonly \Closure $failure,
     ) {
         $this->started = microtime(true);
     }
 
-    /** @param  array<string, string>  $extraEnv  added to the environment of the command */
-    public static function start(string $env, string $command, string $source, string $cwd, int $timeout, array $extraEnv = [], bool $passStderr = true): self
+    /**
+     * @param  string|list<string>  $command  a shell command line, or an argv array (no shell)
+     * @param  string  $source  label of where the key comes from (the variable name, "{env}.decrypt.key.age"), see source()
+     * @param  array<string, string>  $extraEnv  added to the environment of the command
+     * @param  ?\Closure(?int, ?string): VaultException  $failure  builds the exception for (exit code, reason); default: keyCommandFailed()
+     */
+    public static function start(string $env, string|array $command, string $source, string $cwd, int $timeout, array $extraEnv = [], bool $passStderr = true, ?\Closure $failure = null): self
     {
-        $process = Process::fromShellCommandline($command, $cwd, $extraEnv !== [] ? $extraEnv : null);
+        $process = is_array($command)
+            ? new Process($command, $cwd, $extraEnv !== [] ? $extraEnv : null)
+            : Process::fromShellCommandline($command, $cwd, $extraEnv !== [] ? $extraEnv : null);
         $process->setTimeout(null);
-        $self = new self($process, $env, $source, $timeout);
+        $failure ??= static fn (?int $exitCode, ?string $reason): VaultException => VaultException::keyCommandFailed($env, $source, $exitCode, $reason);
+        $self = new self($process, $source, $timeout, $failure);
 
         $process->start(static function (string $type, string $buffer) use ($self, $passStderr): void {
             if ($type !== Process::ERR) {
@@ -119,6 +127,12 @@ final class KeyCommand
         return (int) floor($this->activeTime());
     }
 
+    /** Where the key comes from: the variable name, or "{env}.decrypt.key.age". */
+    public function source(): string
+    {
+        return $this->source;
+    }
+
     public function timeout(): int
     {
         return $this->timeout;
@@ -186,20 +200,28 @@ final class KeyCommand
         $detail = $withDetail ? $this->stderrLines() : null;
 
         if ($this->timedOut) {
-            throw VaultException::keyCommandFailed($this->env, $this->source, null, 'timed out after '.$this->timeout.'s', $detail);
+            throw $this->failed(null, 'timed out after '.$this->timeout.'s', $detail);
         }
 
         if (! $this->process->isSuccessful()) {
-            throw VaultException::keyCommandFailed($this->env, $this->source, $this->process->getExitCode(), null, $detail);
+            throw $this->failed($this->process->getExitCode(), null, $detail);
         }
 
         $output = trim($this->process->getOutput());
 
         if ($output === '') {
-            throw VaultException::keyCommandFailed($this->env, $this->source, 0, 'empty output', $detail);
+            throw $this->failed(0, 'empty output', $detail);
         }
 
         return $output;
+    }
+
+    /** @param  ?list<string>  $detail */
+    private function failed(?int $exitCode, ?string $reason, ?array $detail): VaultException
+    {
+        $e = ($this->failure)($exitCode, $reason);
+
+        return $detail !== null ? $e->withDetail($detail) : $e;
     }
 
     private function activeTime(): float

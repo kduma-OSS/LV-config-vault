@@ -2,11 +2,14 @@
 
 declare(strict_types=1);
 
+use KDuma\ConfigVault\AgeEnvelope;
+use KDuma\ConfigVault\AgeIdentities;
 use KDuma\ConfigVault\Editor\EditorApi;
 use KDuma\ConfigVault\Editor\Http\Request;
 use KDuma\ConfigVault\Editor\KeyUnlock;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\UserConfig;
 use KDuma\ConfigVault\Vault;
 
 /** @return array{int, array<string, mixed>|null, string} */
@@ -31,6 +34,22 @@ function unlockApi(object $t, array $env, int $timeout = 120): array
     $matrix = json_decode($api->handle(new Request('GET', '/api/matrix', '/api/matrix', [], [], ''), 'csrf-token')->body, true);
 
     return [$api, $matrix['revealKey'], $keys];
+}
+
+/** Enables an envelope for production backed by a fake `age` (the script body runs instead of age) on PATH. */
+function unlockFakeEnvelope(object $t, KeyResolver $keys, string $ageBody): void
+{
+    $bin = $t->root.'/bin';
+    @mkdir($bin);
+    file_put_contents($t->root.'/secret.txt', $t->pair->secretKey()."\n");
+    file_put_contents($bin.'/age', "#!/bin/sh\n".str_replace('SECRET', $t->root.'/secret.txt', $ageBody)."\n");
+    chmod($bin.'/age', 0755);
+    $t->oldPath = (string) getenv('PATH');
+    putenv('PATH='.$bin.':'.$t->oldPath);
+    file_put_contents($t->dir.'/production.decrypt.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\n");
+    @mkdir($t->root.'/xdg/config-vault', 0777, true);
+    file_put_contents($t->root.'/xdg/config-vault/identities.txt', "AGE-SECRET-KEY-1ABC\n");
+    $keys->useEnvelope(new AgeEnvelope($t->dir, new AgeIdentities(new UserConfig(fn (string $k): ?string => $k === 'XDG_CONFIG_HOME' ? $t->root.'/xdg' : null))));
 }
 
 /** @return array<string, mixed> */
@@ -65,6 +84,16 @@ beforeEach(function (): void {
 });
 
 afterEach(function (): void {
+    isset($this->oldPath) && putenv('PATH='.$this->oldPath);
+
+    foreach (['/bin/age', '/secret.txt', '/xdg/config-vault/identities.txt'] as $file) {
+        is_file($this->root.$file) && unlink($this->root.$file);
+    }
+
+    foreach (['/bin', '/xdg/config-vault', '/xdg'] as $dir) {
+        is_dir($this->root.$dir) && rmdir($this->root.$dir);
+    }
+
     foreach (glob($this->dir.'/{,.}*', GLOB_BRACE) ?: [] as $file) {
         is_file($file) && unlink($file);
     }
@@ -197,4 +226,34 @@ it('reveals synchronously when the key does not come from a command', function (
     [$status, $data] = unlockCall($api, '/api/reveal', $this->cell, $key);
 
     expect($status)->toBe(200)->and($data['value'])->toBe($this->secret);
+});
+
+it('unlocks the age envelope in the background when no key command is set', function (): void {
+    [$api, $key, $keys] = unlockApi($this, []);
+    unlockFakeEnvelope($this, $keys, 'echo "Touch your YubiKey" >&2; cat SECRET');
+
+    [$status, $data, $body] = unlockCall($api, '/api/reveal', $this->cell, $key);
+
+    expect($status)->toBe(202)->and($data['pending'])->toBeTrue()->and($body)->not->toContain($this->pair->secretKey());
+
+    $final = unlockWait($api, $key, $data['job']);
+
+    expect($final['state'])->toBe('done')->and($final['log'])->toBe(['Touch your YubiKey']);
+
+    [$status, $data] = unlockCall($api, '/api/reveal', $this->cell, $key);
+
+    expect($status)->toBe(200)->and($data['value'])->toBe($this->secret);
+});
+
+it('reports a failed envelope with the envelope message, detail and tries left', function (): void {
+    [$api, $key, $keys] = unlockApi($this, []);
+    unlockFakeEnvelope($this, $keys, 'echo "age-plugin-yubikey: Invalid PIN (2 tries remaining before it is blocked)" >&2; exit 1');
+
+    [, $data] = unlockCall($api, '/api/reveal', $this->cell, $key);
+    $final = unlockWait($api, $key, $data['job']);
+
+    expect($final['state'])->toBe('failed')
+        ->and($final['error']['message'])->toContain('production.decrypt.key.age')->toContain('exit code 1')->not->toContain('tries remaining')
+        ->and($final['error']['detail'])->toBe(['age-plugin-yubikey: Invalid PIN (2 tries remaining before it is blocked)'])
+        ->and($final['error']['triesLeft'])->toBe(2);
 });

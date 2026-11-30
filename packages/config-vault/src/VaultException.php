@@ -143,16 +143,27 @@ final class VaultException extends \RuntimeException
     /** @param  ?list<string>  $detail  sanitized stderr lines, available through detail() only */
     public static function keyCommandFailed(string $env, string $source, ?int $exitCode = null, ?string $reason = null, ?array $detail = null): self
     {
-        $e = new self(sprintf(
+        return (new self(sprintf(
             'Vault: %s for environment "%s" failed%s%s.',
             $source,
             $env,
             $exitCode !== null ? sprintf(' (exit code %d)', $exitCode) : '',
             $reason !== null ? ': '.$reason : '',
-        ));
-        $e->detail = $detail ?? [];
+        )))->withDetail($detail ?? []);
+    }
 
-        return $e;
+    /**
+     * Attaches sanitized stderr lines (available through detail() only).
+     *
+     * @internal for KeyCommand
+     *
+     * @param  list<string>  $lines
+     */
+    public function withDetail(array $lines): self
+    {
+        $this->detail = $lines;
+
+        return $this;
     }
 
     /** Reading {env}.decrypt.key.age with the user's identities failed (no age binary, exit code, timeout, empty output). */
