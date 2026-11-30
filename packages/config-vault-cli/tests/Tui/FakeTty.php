@@ -69,6 +69,14 @@ final class FakeTty implements Tty
         return $this;
     }
 
+    /** Puts items in front of the rest of the script (a waiting step queues itself again, see TuiSession::waitFor()). */
+    public function prepend(string|\Closure|null ...$items): self
+    {
+        array_unshift($this->script, ...$items);
+
+        return $this;
+    }
+
     public function resize(int $columns, int $rows): void
     {
         $this->columns = $columns;

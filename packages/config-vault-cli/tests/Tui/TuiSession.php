@@ -143,6 +143,35 @@ final class TuiSession
         };
     }
 
+    /**
+     * A script step that waits (real time, one tick of the editor per ~20 ms) until the screen shows $text, for work that runs in the
+     * background (an unlock job); fails with the screen after $seconds.
+     *
+     * @return \Closure(FakeTty): void
+     */
+    public static function waitFor(string $text, float $seconds = 10.0): \Closure
+    {
+        $deadline = null;
+        $step = null;
+        $step = static function (FakeTty $tty) use ($text, $seconds, &$deadline, &$step): void {
+            $deadline ??= microtime(true) + $seconds;
+            $screen = implode("\n", $tty->screen());
+
+            if (str_contains($screen, $text)) {
+                return;
+            }
+
+            if (microtime(true) > $deadline) {
+                throw new \LogicException(sprintf("Timed out waiting for %s on the screen:\n%s", json_encode($text), $screen));
+            }
+
+            usleep(20_000);
+            $tty->prepend($step);
+        };
+
+        return $step;
+    }
+
     /** A script step that runs $fn with this session (look at the queue mid-session, change a file behind the editor's back). */
     public function step(\Closure $fn): \Closure
     {

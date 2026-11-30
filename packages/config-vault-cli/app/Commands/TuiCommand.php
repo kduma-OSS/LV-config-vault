@@ -25,7 +25,7 @@ use KDuma\LaravelConfigVault\Commands\VaultCommand;
  */
 class TuiCommand extends VaultCommand
 {
-    /** The line before a key command or the age envelope may prompt; the same sentence as VaultCommand::noteKeyResolution() prints (that one prints instead of returning it). */
+    /** The line on the normal screen before a key command (or the age envelope, when it cannot ask in the editor) may prompt; the same sentence as VaultCommand::noteKeyResolution() prints (that one prints instead of returning it). */
     private const string KEY_HINT = 'Resolving the private key for %s… the terminal or YubiKey may ask for a PIN or touch.';
 
     #[\Override]

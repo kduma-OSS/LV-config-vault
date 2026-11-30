@@ -238,18 +238,22 @@ it('reveals through a key command: leaves the screen once, prints the hint', fun
         ->and(app(KeyResolver::class)->isResolved('staging'))->toBeFalse();
 });
 
-it('reveals through the age envelope with the hint', function (): void {
+it('reveals through the age envelope in the editor\'s unlock panel, without leaving the screen', function (): void {
     $pair = tuiSeed();
     unlink(vaultTestDir().'/staging.decrypt.key');
+    // a stand-in age that prints the key at once and asks nothing: the panel only shows the job running, then the value follows
     vaultTestEnvelope('staging', $pair);
-    $tty = tuiTerminal(tuiRevealKeys(), B::ENTER, tuiRevealKeys(), B::ENTER, S::QUIT);
+    $shown = static fn (): Closure => S::waitFor('Enter/Esc: hide');
+    $tty = tuiTerminal(tuiRevealKeys(), $shown, B::ENTER, tuiRevealKeys(), B::ENTER, S::QUIT);
 
-    [$code] = tuiRun(['--reveal' => true]);
+    [$code, $output] = tuiRun(['--reveal' => true]);
 
     expect($code)->toBe(0)
-        ->and($tty->suspends())->toBe(1)
-        ->and($tty->printed())->toContain(TUI_HINT)
+        ->and($tty->suspends())->toBe(0)
+        ->and($tty->printed())->toBe('')
+        ->and($tty->transcript())->toContain('Unlocking staging')
         ->and($tty->transcript())->toContain(TUI_SECRET)
+        ->and($output)->not->toContain(TUI_SECRET)
         ->and(vaultTestAgeCalls())->toBe(1)
         ->and(app(KeyResolver::class)->isResolved('staging'))->toBeFalse();
 });

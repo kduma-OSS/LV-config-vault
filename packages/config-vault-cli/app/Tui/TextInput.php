@@ -54,7 +54,15 @@ final class TextInput implements View
             $frame->put($top + $i, $left, Text::clip($line, $width));
         }
 
-        $top += $noteRows;
+        $this->drawField($frame, $top + $noteRows, $left, $width);
+    }
+
+    /**
+     * The field row ("> value", masked when so) at $top / $left, $width columns wide, and the error or hint in the row under it, with the
+     * cursor; for a view that puts the field into a box of its own (App\Tui\UnlockView).
+     */
+    public function drawField(Frame $frame, int $top, int $left, int $width): void
+    {
         $field = max(1, $width - 2);
         $widths = array_map(fn (string $c): int => $this->masked ? 1 : Text::width($c), $this->chars);
 
@@ -169,8 +177,8 @@ final class TextInput implements View
         $this->cursor += count($chars);
     }
 
-    /** Blanks the buffer as far as PHP allows (the strings themselves cannot be overwritten in place). */
-    private function wipe(): void
+    /** Blanks the buffer as far as PHP allows (the strings themselves cannot be overwritten in place); also for a view that drops the field. */
+    public function wipe(): void
     {
         foreach (array_keys($this->chars) as $i) {
             $this->chars[$i] = '';

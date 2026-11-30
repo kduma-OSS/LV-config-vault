@@ -1,0 +1,68 @@
+<?php
+
+declare(strict_types=1);
+
+use Tests\Tui\Pty;
+use Tests\Tui\TuiVault;
+
+/*
+ * The PIN asked inside the editor on a real pseudo-terminal (tests/Fixtures/pty/unlock.php): the staging key is only in an age
+ * envelope, read by the real `age` binary through the editor's prompt broker with an independent test plugin
+ * (tests/Fixtures/age/age-plugin-test.php, PIN 123456). around.sh measures `stty -g` from outside PHP before and after.
+ */
+
+beforeEach(function (): void {
+    if (($reason = Pty::unavailable()) !== null) {
+        $this->markTestSkipped($reason);
+    }
+
+    if (trim((string) shell_exec('command -v age 2>/dev/null')) === '') {
+        $this->markTestSkipped('the age binary is not installed (https://github.com/FiloSottile/age); the unlock panel is tested with a fake age in tests/Unit/Tui/UnlockPanelTest.php');
+    }
+});
+
+it('asks the PIN of the age envelope in the editor\'s masked field, shows the secret, hides it and restores the terminal', function (): void {
+    $out = (string) tempnam(sys_get_temp_dir(), 'pty-');
+    $fixtures = dirname(__DIR__, 2).'/Fixtures/pty';
+    $pty = Pty::start(['sh', $fixtures.'/around.sh', $out, PHP_BINARY, $fixtures.'/unlock.php'], 100, 24);
+
+    try {
+        // markers are single words: a frame repositions the cursor at every blank
+        $pty->waitFor('API_TOKEN', 20);
+        $pty->send('jjjj'); // APP_NAME, APP_DEBUG, EMPTY, LONG, API_TOKEN
+        $pty->waitFor('API_TOKEN');
+        $pty->send('ll'); // default, production, staging
+        $pty->waitFor('staging:');
+        $pty->send("\r");
+        $pty->waitFor('Reveal');
+        // one key per read: the panel of the cell is a picker, which drops bursts as pastes
+        foreach (["\e[B", "\e[B", "\e[B"] as $key) {
+            $pty->send($key);
+            usleep(150_000);
+        }
+        $pty->send("\r");
+        $pty->waitFor('Unlocking');
+        $prompt = $pty->waitFor('PIN', 20); // "Enter the test PIN" from the plugin, through age and the broker
+        $pty->send('123456'); // a text field takes the burst
+        $pty->waitFor('•'); // one mask per character, each positioned on its own (non-ASCII glyphs are)
+        $pty->send("\r");
+        $pty->waitFor(TuiVault::SECRET, 20);
+        $pty->send("\r");
+        $pty->waitFor('hidden');
+        $pty->send('q');
+        $code = $pty->wait(20);
+        $output = $pty->output();
+
+        expect($code)->toBe(0)
+            ->and($prompt)->not->toContain('Resolving') // no hand-over: the hint of the normal screen never shows
+            ->and($output)->toContain('Bye.')
+            ->and($output)->not->toContain('123456')
+            ->and(substr_count($output, TuiVault::SECRET))->toBe(1)
+            ->and(trim((string) file_get_contents($out.'.code')))->toBe('0')
+            ->and(trim((string) file_get_contents($out.'.after')))->toBe(trim((string) file_get_contents($out.'.before')));
+    } finally {
+        foreach (glob($out.'*') ?: [] as $file) {
+            unlink($file);
+        }
+    }
+});

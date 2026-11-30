@@ -71,6 +71,8 @@ final class KeyUnlock
      * @return array{job: string, env: string}|null
      *
      * @throws KeyBusy when another environment is being unlocked
+     * @throws VaultException when the command cannot even be started (e.g. the age binary is missing)
+     * @throws \RuntimeException when the process cannot be started
      */
     public function begin(string $env): ?array
     {

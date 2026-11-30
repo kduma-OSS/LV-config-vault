@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Editor\CellRevealer;
 use App\Editor\KeyTtl;
+use App\Editor\PromptBroker;
 use App\Keys\AgeEnvelope;
 use App\Keys\AgeIdentities;
 use App\Keys\UserConfig;
@@ -35,8 +36,9 @@ const REVEAL_HINT = 'Resolving the private key for %s… the terminal or YubiKey
  *
  * @param  Closure(string $dir, string $key, string $count): array<string, string>  $env  the variables the resolver sees
  * @param  ?Closure(string $dir, KeyResolver $keys): void  $setup  e.g. enables an envelope
+ * @param  ?Closure(): ?PromptBroker  $brokers  SecretReveal's broker factory (null: its default)
  */
-function revealRig(Closure $env, ?string $dir = null, int $ttl = 300, int $timeout = 120, bool $interruptible = true, ?Closure $setup = null): RevealRig
+function revealRig(Closure $env, ?string $dir = null, int $ttl = 300, int $timeout = 120, bool $interruptible = true, ?Closure $setup = null, ?Closure $brokers = null): RevealRig
 {
     $dir ??= TuiVault::sample();
     $variables = $env($dir, TuiVault::pair($dir)->secretKey(), escapeshellarg($dir.'/count.txt'));
@@ -47,9 +49,9 @@ function revealRig(Closure $env, ?string $dir = null, int $ttl = 300, int $timeo
     }
 
     $made = null;
-    $s = new S($dir, reveal: static function (Screen $screen) use ($dir, $keys, $ttl, &$made): Closure {
+    $s = new S($dir, reveal: static function (Screen $screen) use ($dir, $keys, $ttl, $brokers, &$made): Closure {
         $clock = new KeyTtl;
-        $made = new SecretReveal($screen, new CellRevealer(new Vault($dir), $keys, $clock->touch(...)), $keys, $clock, $ttl, static fn (string $env): string => sprintf(REVEAL_HINT, $env));
+        $made = new SecretReveal($screen, new CellRevealer(new Vault($dir), $keys, $clock->touch(...)), $keys, $clock, $ttl, static fn (string $env): string => sprintf(REVEAL_HINT, $env), $brokers);
 
         return $made->reveal(...);
     }, interruptible: $interruptible);
@@ -139,7 +141,7 @@ it('says that Ctrl+C closes the editor when the terminal has no signals, and nam
         ->and($rig->s->tty->printed())->toContain("\nThere is no time limit. Ctrl+C closes the editor and discards the pending changes.\n");
 });
 
-it('reveals through the age envelope: one suspend, the hint and exactly one age call for two reveals', function (): void {
+it('reveals through the age envelope on the normal screen where no prompt broker can be made: one suspend, the hint and exactly one age call for two reveals', function (): void {
     $bin = sys_get_temp_dir().'/vault-tui-age-'.bin2hex(random_bytes(4));
     mkdir($bin.'/xdg/config-vault', 0777, true);
     $path = (string) getenv('PATH');
@@ -153,7 +155,7 @@ it('reveals through the age envelope: one suspend, the hint and exactly one age 
             file_put_contents($dir.'/staging.decrypt.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\n");
             file_put_contents($bin.'/xdg/config-vault/identities.txt', "# name: test\nAGE-SECRET-KEY-1TEST\n");
             $keys->useEnvelope(new AgeEnvelope($dir, new AgeIdentities(new UserConfig(static fn (string $k): ?string => $k === 'XDG_CONFIG_HOME' ? $bin.'/xdg' : null))));
-        });
+        }, brokers: static fn (): ?PromptBroker => null);
         $s = $rig->s;
         $s->keys(revealKeys($s), $s->snap($first), B::ENTER, revealKeys($s), $s->snap($second), B::ENTER, S::QUIT);
 
