@@ -19,6 +19,37 @@ final readonly class Age
         return (new ExecutableFinder)->find('age');
     }
 
+    /**
+     * Environment overrides for child processes of `age` (and the plugins it spawns, e.g. age-plugin-yubikey).
+     *
+     * age-plugin-yubikey 0.5 panics (Rust `locale_config` crate, `NotWellFormed`) on macOS when the environment has
+     * no usable locale: it falls back to the system locale, which can carry a region override such as
+     * `en_US@rg=plzzzz`, and fails to parse it. age then only reports "failed to read line: EOF". Setting a real
+     * LANG avoids the lookup. Symfony Process merges these values over the inherited environment.
+     *
+     * @param  (callable(string): (string|false|null))|null  $envReader  reads an environment variable (default getenv)
+     * @param  string|null  $osFamily  defaults to PHP_OS_FAMILY
+     * @return array<string, string>
+     */
+    public static function childEnvironment(?callable $envReader = null, ?string $osFamily = null): array
+    {
+        if (($osFamily ?? PHP_OS_FAMILY) !== 'Darwin') {
+            return [];
+        }
+
+        $envReader ??= static fn (string $name): string|false => getenv($name);
+
+        foreach (['LC_ALL', 'LC_MESSAGES', 'LANG'] as $name) {
+            $value = $envReader($name);
+
+            if (is_string($value) && $value !== '' && $value !== 'POSIX' && $value !== 'C' && ! str_starts_with($value, 'C.')) {
+                return [];
+            }
+        }
+
+        return ['LANG' => 'en_US.UTF-8'];
+    }
+
     public static function isValidRecipient(string $recipient): bool
     {
         return preg_match(self::RECIPIENT_PATTERN, $recipient) === 1;

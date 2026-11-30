@@ -155,6 +155,7 @@ php artisan vault:list production --reveal                                      
 ```
 
 `age` tries the identities in file order; an `AGE-PLUGIN-YUBIKEY-1...` line needs `age-plugin-yubikey` installed even when another identity would match.
+On macOS without a usable `LANG`, age-plugin-yubikey 0.5 crashes on a system locale with a region override; the vault commands set `LANG=en_US.UTF-8` for age and the plugin in that case.
 Plain `age-keygen` identities work too (no hardware needed). Keep at least two recipients (second YubiKey or an offline age key).
 
 Alternatively (any other tool, or no identities file) a key command prints the base64 private key:
