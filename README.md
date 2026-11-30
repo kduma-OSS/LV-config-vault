@@ -7,9 +7,9 @@ This monorepo holds the packages:
 
 | Package | Ecosystem | Description |
 | --- | --- | --- |
-| [`kduma/config-vault`](packages/config-vault/README.md) | Composer | Framework-agnostic core: vault format, crypto, key handling, loader, export. No Illuminate dependency. |
-| [`kduma/laravel-config-vault`](packages/laravel-config-vault/README.md) | Composer | Laravel integration: boot hook, service provider, `vault:*` Artisan commands. Depends on `illuminate/*` only. |
-| [`kduma/config-vault-cli`](packages/config-vault-cli/README.md) | Composer (PHAR only) | Standalone `config-vault` command (Laravel Zero, built into a PHAR): `keys`, `set`, `remove`, `show`, `export`, `check` in any directory with a `vault/`, no Laravel needed. The package contains only the PHAR; its source lives in `packages/config-vault-cli`. |
+| [`kduma/config-vault`](packages/config-vault/README.md) | Composer | Framework-agnostic core: vault format, crypto, key lookup, loader, export. No Illuminate dependency. |
+| [`kduma/laravel-config-vault`](packages/laravel-config-vault/README.md) | Composer | Laravel integration: boot hook, service provider and the day-to-day `vault:*` Artisan commands (`set`, `comment`, `remove`, `list`, `export`, `check`). Depends on `illuminate/*` only. Key management, the age/YubiKey envelope and the editors are in the CLI, so they never reach a production `vendor/`. |
+| [`kduma/config-vault-cli`](packages/config-vault-cli/README.md) | Composer (PHAR only) | Standalone `config-vault` command (Laravel Zero, built into a PHAR): the day-to-day commands plus the authoring tools (`keys`, `access`, `yubikey`, the web editor `edit` and the terminal UI `tui`) in any directory with a `vault/`, no Laravel needed. The package contains only the PHAR; its source lives in `packages/config-vault-cli`. |
 | [`@kduma/vite-plugin-config-vault`](packages/vite-plugin-config-vault/README.md) | npm | Vite plugin inlining the plain `VITE_*` / `MIX_*` entries of the vault. |
 
 The packages are published to a private [Serverless Registry](https://opensource.duma.sh/systems/serverless-registry), not to Packagist or npmjs.com.

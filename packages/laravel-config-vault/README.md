@@ -1,7 +1,7 @@
 # Laravel Config Vault
 
 Laravel integration of [`kduma/config-vault`](../config-vault/README.md): boot hook, service provider and `vault:*` Artisan commands. The Vite plugin is a separate npm package, [`@kduma/vite-plugin-config-vault`](../vite-plugin-config-vault/README.md).
-The crypto, file format and the PHP API (`Vault`, `VaultLoader`, `KeyManager`, `Exporter`, ...) live in the framework-agnostic core package.
+The crypto, file format and the PHP API (`Vault`, `VaultLoader`, `KeyResolver`, `Exporter`, ...) live in the framework-agnostic core package.
 
 
 Keep the configuration of every environment in the repository, with git history. Plain values stay readable, secrets are
@@ -360,7 +360,7 @@ Order matters:
 - The application boot and this package's commands never run `age` or touch a token.
 - The sealed box gives confidentiality for anyone with the public key, not authenticity: whoever can push to the repository can replace a value. Review changes of `vault/` like code.
 
-## Upgrading to 0.3.0
+## Upgrading to 0.4.0
 
 - The artisan commands `vault:keys`, `vault:yubikey`, `vault:access`, `vault:edit` and `vault:tui` are removed. Use `vendor/bin/config-vault` with
   `keys`, `yubikey`, `access`, `edit` and `tui` instead, see [Authoring with the CLI](#authoring-with-the-cli). Scripts that call the removed commands fail with an unknown command error.
