@@ -614,6 +614,15 @@ it('strips ANSI sequences and control characters from stderr lines and redacts r
     expect($command->stderrLines())->toBe(['red pin [redacted]', '?bad']);
 });
 
+it('redacts registered secrets only as whole tokens', function (): void {
+    $command = KeyCommand::start('local', "printf 'serial 12345678\\nPIN: 123456\\nwas 123456 here\\nx1234567 123456.\\n' >&2; exit 1", 'X', sys_get_temp_dir(), 10, passStderr: false);
+    $command->redact('123456');
+    $command->wait();
+
+    expect($command->stderrLines())->toBe(['serial 12345678', 'PIN: [redacted]', 'was [redacted] here', 'x1234567 [redacted].'])
+        ->and($command->clean('Enter PIN for YubiKey with serial 12345678, not 123456'))->toBe('Enter PIN for YubiKey with serial 12345678, not [redacted]');
+});
+
 it('does not count paused time against the key command deadline', function (): void {
     $command = KeyCommand::start('local', 'sleep 4; printf done', 'X', sys_get_temp_dir(), 2, passStderr: false);
     $command->pauseClock();

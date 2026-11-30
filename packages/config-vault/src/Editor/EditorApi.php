@@ -80,6 +80,7 @@ final class EditorApi
             $post && $path === '/api/reveal' && $this->keys !== null => $this->reveal($request),
             $post && $path === '/api/key/status' && $this->keys !== null => $this->keyStatus($request),
             $post && $path === '/api/key/cancel' && $this->keys !== null => $this->keyCancel($request),
+            $post && $path === '/api/key/answer' && $this->keys !== null => $this->keyAnswer($request),
             $post && $path === '/api/quit' => $this->quit(),
             default => Response::empty(404),
         };
@@ -171,6 +172,42 @@ final class EditorApi
         }
 
         return $this->unlock?->cancel($this->jobId($request)) === true ? Response::empty(204) : Response::json(404, ['error' => 'unknown_job']);
+    }
+
+    /** Gives the outstanding prompt of the key command its answer (a PIN, yes/no). The value is never echoed or logged. */
+    private function keyAnswer(Request $request): Response
+    {
+        if (! $this->revealAllowed($request)) {
+            return Response::empty(403);
+        }
+
+        $data = $this->jsonObject($request);
+        $job = $data['job'] ?? null;
+        $prompt = $data['prompt'] ?? null;
+        unset($data['job'], $data['prompt']);
+        $reply = null;
+
+        if (is_string($job) && is_int($prompt) && count($data) === 1) {
+            $reply = match (array_key_first($data)) {
+                'value' => is_string($data['value']) ? ['value' => $data['value']] : null,
+                'confirm' => is_bool($data['confirm']) ? ['confirm' => $data['confirm']] : null,
+                'dismiss' => $data['dismiss'] === true ? ['dismiss' => true] : null,
+                'fail' => $data['fail'] === true ? ['fail' => true] : null,
+                default => null,
+            };
+        }
+
+        if ($reply === null || ! is_string($job) || ! is_int($prompt)) {
+            throw new VaultException('Vault: the answer needs a "job", a "prompt" and exactly one of "value", "confirm", "dismiss" or "fail".');
+        }
+
+        $result = $this->unlock?->answer($job, $prompt, $reply);
+
+        return match ($result) {
+            true => Response::empty(204),
+            false => Response::json(409, ['error' => 'stale_prompt']),
+            default => Response::json(404, ['error' => 'unknown_job']),
+        };
     }
 
     private function jobId(Request $request): string

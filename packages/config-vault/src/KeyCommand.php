@@ -216,13 +216,39 @@ final class KeyCommand
         }
     }
 
+    /**
+     * Text of a plugin (a message, an error, a prompt) made safe to show: control sequences removed, registered secrets replaced.
+     */
+    public function clean(string $text): string
+    {
+        $text = self::scrub($text);
+
+        foreach ($this->secrets as $secret) {
+            $text = self::redactToken($text, $secret);
+        }
+
+        return trim($text);
+    }
+
+    /** Replaces $secret only where it is a whole token, so "123456" does not eat a part of "12345678". */
+    private static function redactToken(string $text, string $secret): string
+    {
+        return (string) preg_replace('/(?<![A-Za-z0-9])'.preg_quote($secret, '/').'(?![A-Za-z0-9])/u', '[redacted]', $text);
+    }
+
+    private static function scrub(string $text): string
+    {
+        $text = mb_scrub($text, 'UTF-8');
+        $text = (string) preg_replace('/\e\[[0-?]*[ -\/]*[@-~]|\e\][^\a\e]*(?:\a|\e\\\\)|\e[@-Z\\\\-_]/u', '', $text);
+        $text = str_replace(["\r\n", "\r"], "\n", $text);
+
+        return (string) preg_replace('/[^\P{C}\n\t]/u', '', $text);
+    }
+
     /** @return list<string> the last lines of stderr: control sequences removed, secrets replaced by "[redacted]" */
     public function stderrLines(): array
     {
-        $text = mb_scrub($this->stderr, 'UTF-8');
-        $text = (string) preg_replace('/\e\[[0-?]*[ -\/]*[@-~]|\e\][^\a\e]*(?:\a|\e\\\\)|\e[@-Z\\\\-_]/u', '', $text);
-        $text = str_replace(["\r\n", "\r"], "\n", $text);
-        $text = (string) preg_replace('/[^\P{C}\n\t]/u', '', $text);
+        $text = self::scrub($this->stderr);
 
         $secrets = $this->secrets;
         $output = trim($this->process->getOutput());
@@ -241,8 +267,12 @@ final class KeyCommand
 
         usort($secrets, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
 
+        if (strlen($output) >= 4) {
+            $text = str_replace($output, '[redacted]', $text); // the whole stdout is long and key-like: plain replacement
+        }
+
         foreach ($secrets as $secret) {
-            $text = str_replace($secret, '[redacted]', $text);
+            $text = self::redactToken($text, $secret);
         }
 
         $text = (string) preg_replace(['/AGE-SECRET-KEY-1[0-9A-Z]+/', self::KEY_PATTERN], '[redacted]', $text);

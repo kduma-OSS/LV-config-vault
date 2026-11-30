@@ -135,6 +135,10 @@ textarea.comment-input { flex: 1 1 100%; min-width: 160px; font: 12px var(--mono
 .key-dialog { width: min(560px, 94vw); }
 .key-status { margin: 0 0 6px; }
 .key-input:empty { display: none; }
+.key-prompt-text { margin: 8px 0 6px; font-weight: 600; white-space: pre-wrap; }
+.key-prompt-form { display: flex; flex-direction: column; gap: 8px; }
+.key-prompt-input { width: 100%; box-sizing: border-box; font-family: var(--mono); }
+.key-prompt-actions { display: flex; gap: 8px; }
 .key-log { margin: 8px 0 0; padding: 6px 8px; max-height: 200px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; font: 12px/1.4 var(--mono); white-space: pre-wrap; word-break: break-word; }
 .key-error { margin-top: 8px; color: var(--danger); }
 .key-error p { margin: 0 0 4px; }
