@@ -27,7 +27,7 @@
         "illuminate/console": "^12.0 || ^13.0",
         "illuminate/contracts": "^12.0 || ^13.0",
         "illuminate/support": "^12.0 || ^13.0",
-        "kduma/config-vault": "^0.2.2",
+        "kduma/config-vault": "^0.3.0",
         "laravel/prompts": "^0.3",
         "symfony/console": "^7.2",
         "symfony/process": "^7.2",
