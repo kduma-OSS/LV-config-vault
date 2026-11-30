@@ -30,7 +30,6 @@
         "kduma/config-vault": "^0.3.0",
         "laravel/prompts": "^0.3",
         "symfony/console": "^7.2",
-        "symfony/process": "^7.2",
         "vlucas/phpdotenv": "^5.6"
     },
     "require-dev": {
@@ -38,6 +37,7 @@
         "orchestra/testbench": "^10.0 || ^11.0"
     },
     "suggest": {
+        "kduma/config-vault-cli": "The standalone CLI (PHAR) that manages the vault keys: keys, access, yubikey, and the browser and terminal editors. The age envelope ({env}.decrypt.key.age) is read only by it, never by this package",
         "laravel/framework": "Provides Illuminate\\Foundation\\Application, needed by ConfigVault::register() (a Laravel Zero foundation package works too)"
     },
     "autoload": {

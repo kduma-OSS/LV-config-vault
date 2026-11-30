@@ -6,11 +6,11 @@ use App\Editor\EditorApi;
 use App\Editor\Http\Request;
 use App\Editor\KeyUnlock;
 use App\Editor\PromptBroker;
-use KDuma\ConfigVault\AgeEnvelope;
-use KDuma\ConfigVault\AgeIdentities;
+use App\Keys\AgeEnvelope;
+use App\Keys\AgeIdentities;
+use App\Keys\UserConfig;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
-use KDuma\ConfigVault\UserConfig;
 use KDuma\ConfigVault\Vault;
 use Tests\Fixtures\Age\Bech32;
 

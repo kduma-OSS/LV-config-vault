@@ -8,6 +8,6 @@ use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
 {
-    /** The vault commands are thin renamed subclasses (app/Commands), see config/commands.php. */
+    /** Most commands are thin renamed subclasses of the plugin commands; keys, access and yubikey (and edit, tui) are CLI-only implementations (app/Commands), see config/commands.php. */
     public function register(): void {}
 }

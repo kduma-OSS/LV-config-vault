@@ -5,11 +5,11 @@ declare(strict_types=1);
 use App\Editor\EditorApi;
 use App\Editor\Http\Request;
 use App\Editor\KeyUnlock;
-use KDuma\ConfigVault\AgeEnvelope;
-use KDuma\ConfigVault\AgeIdentities;
+use App\Keys\AgeEnvelope;
+use App\Keys\AgeIdentities;
+use App\Keys\UserConfig;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
-use KDuma\ConfigVault\UserConfig;
 use KDuma\ConfigVault\Vault;
 
 /** @return array{int, array<string, mixed>|null, string} */

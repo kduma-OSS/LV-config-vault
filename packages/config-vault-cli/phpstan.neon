@@ -12,6 +12,7 @@ parameters:
     excludePaths:
         # moved from the core/plugin suites, which never ran PHPStan on tests; kept out until cleaned up
         - tests/Unit/Editor
+        - tests/Unit/Keys
         - tests/Unit/Matrix
         - tests/Integration
         - tests/Fixtures

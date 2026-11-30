@@ -12,6 +12,7 @@ use Laravel\Prompts\Prompt;
 use Tests\Integration\VaultTestTuiCommand;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
+require_once __DIR__.'/AgeHelpers.php';
 require_once __DIR__.'/VaultTestTuiCommand.php';
 
 const TUI_SECRET = 'tui-existing-secret-7d41';

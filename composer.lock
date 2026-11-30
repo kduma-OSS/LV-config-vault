@@ -1649,7 +1649,7 @@
             "dist": {
                 "type": "path",
                 "url": "packages/laravel-config-vault",
-                "reference": "6fff002577ba4e73a33f81128644d08df71bfc82"
+                "reference": "ba78616b580ada2ff0cc5e9f0f5dc6fa1d0c71d9"
             },
             "require": {
                 "ext-sodium": "*",
@@ -1660,7 +1660,6 @@
                 "laravel/prompts": "^0.3",
                 "php": "^8.5",
                 "symfony/console": "^7.2",
-                "symfony/process": "^7.2",
                 "vlucas/phpdotenv": "^5.6"
             },
             "require-dev": {
@@ -1668,6 +1667,7 @@
                 "orchestra/testbench": "^10.0 || ^11.0"
             },
             "suggest": {
+                "kduma/config-vault-cli": "The standalone CLI (PHAR) that manages the vault keys: keys, access, yubikey, and the browser and terminal editors. The age envelope ({env}.decrypt.key.age) is read only by it, never by this package",
                 "laravel/framework": "Provides Illuminate\\Foundation\\Application, needed by ConfigVault::register() (a Laravel Zero foundation package works too)"
             },
             "type": "library",
@@ -10036,5 +10036,5 @@
         "php": "^8.5"
     },
     "platform-dev": {},
-    "plugin-api-version": "2.11.0"
+    "plugin-api-version": "2.9.0"
 }

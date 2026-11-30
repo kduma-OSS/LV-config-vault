@@ -3,8 +3,17 @@
 declare(strict_types=1);
 
 use KDuma\ConfigVault\Recipients;
-use KDuma\ConfigVault\RecipientsEditor;
 use KDuma\ConfigVault\VaultException;
+
+/** A manifest file as `config-vault access` writes it (the writer lives in the CLI). */
+function renderManifest(Recipients $recipients, string $envelope): string
+{
+    return json_encode([
+        'version' => Recipients::VERSION,
+        'envelope_sha256' => Recipients::hashOf($envelope),
+        'recipients' => (object) $recipients->all(),
+    ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n";
+}
 
 beforeEach(function (): void {
     $this->file = sys_get_temp_dir().'/vault-rcp-'.bin2hex(random_bytes(4)).'.recipients.json';
@@ -16,7 +25,7 @@ afterEach(function (): void {
 
 it('reads back a rendered manifest, sorted by name', function (): void {
     $recipients = Recipients::fromMap(['zed' => 'age1zzz', 'alice' => 'age1aaa', 'ten' => 'age1ten']);
-    file_put_contents($this->file, RecipientsEditor::render($recipients, "envelope\r\ncontent\n"));
+    file_put_contents($this->file, renderManifest($recipients, "envelope\r\ncontent\n"));
 
     $text = file_get_contents($this->file);
     expect($text)->toBe(json_encode(['version' => 1, 'envelope_sha256' => hash('sha256', "envelope\ncontent\n"), 'recipients' => ['alice' => 'age1aaa', 'ten' => 'age1ten', 'zed' => 'age1zzz']], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n");
@@ -117,7 +126,7 @@ describe('envelope consistency, with static age envelopes (no age binary needed)
         $map = json_decode((string) file_get_contents($this->fixtures.'/recipients.json'), true);
         $this->map = $map;
         $this->envelopePath = $this->fixtures.'/two-recipients.age';
-        $this->manifest = fn (array $map, string $envelope): Recipients => Recipients::parse(RecipientsEditor::render(Recipients::fromMap($map), $envelope), 'staging.recipients.json');
+        $this->manifest = fn (array $map, string $envelope): Recipients => Recipients::parse(renderManifest(Recipients::fromMap($map), $envelope), 'staging.recipients.json');
     });
 
     it('counts the recipient stanzas of an envelope without any key', function (): void {

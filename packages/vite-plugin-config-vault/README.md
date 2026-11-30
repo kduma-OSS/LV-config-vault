@@ -15,7 +15,7 @@ Requires Node 20+, Vite 5 or newer (peer dependency) and a Laravel application w
 
 ## Where the public names are declared
 
-`vault/config.json` in the Laravel application is the source of truth for what may be public (the PHP side reads it for `vault:export --public`, `vault:check`, the editor and the TUI):
+`vault/config.json` in the Laravel application is the source of truth for what may be public (the PHP side reads it for `vault:export --public` and `vault:check`, and so do the CLI's editor and TUI, `config-vault edit` / `config-vault tui`):
 
 ```json
 {
@@ -99,7 +99,7 @@ configVault({ allowedReferences: ['APP_NAME'] })
 - Exact names only (`/^[A-Za-z_][A-Za-z0-9_.]*$/`), no wildcards. Anything else throws when the plugin is created.
 - Keys (`APP_KEY`, `APP_PREVIOUS_KEYS`, `VAULT_DECRYPTION_KEY`, `VAULT_DECRYPTION_KEY_*`) can never be listed: a key can never be public.
 - Listing a name does not cover what it references itself, and encrypted entries always fail, listed or not.
-- The recommended single place for the list is `public.references` in the committed `vault/config.json`. The export, `vault:check`, the editor and the TUI all read it, so nothing needs to be kept in sync in CI. `allowedReferences` adds to it.
+- The recommended single place for the list is `public.references` in the committed `vault/config.json`. The export, `vault:check` and the CLI's editor and TUI (`config-vault edit` / `config-vault tui`) all read it, so nothing needs to be kept in sync in CI. `allowedReferences` adds to it.
 - When the build fails because of a missing allowance, the error ends with the hint `Add the name to public.references in vault/config.json (or to the allowedReferences option of configVault() in vite.config) if it is meant to be public.`
 
 ## Requirements

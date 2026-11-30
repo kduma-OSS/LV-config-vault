@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Editor;
 
+use App\Keys\VaultLock;
 use KDuma\ConfigVault\AtomicFile;
 use KDuma\ConfigVault\Layer\AddSection;
 use KDuma\ConfigVault\Layer\LayerDocument;
@@ -17,7 +18,6 @@ use KDuma\ConfigVault\Layer\ValueMode;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use KDuma\ConfigVault\VaultFileEditor;
-use KDuma\ConfigVault\VaultLock;
 
 /** Renders the changes per file, checks the result on a temporary copy of the vault and writes it atomically. Only problems that the vault does not have yet block a save. */
 final readonly class SavePlan

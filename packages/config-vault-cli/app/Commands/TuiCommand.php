@@ -19,7 +19,6 @@ use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use KDuma\LaravelConfigVault\Commands\OutputSafe;
-use KDuma\LaravelConfigVault\Commands\TuiCancelled;
 use KDuma\LaravelConfigVault\Commands\VaultCommand;
 use Laravel\Prompts\Prompt;
 use Symfony\Component\Console\Output\OutputInterface;
