@@ -684,6 +684,24 @@ it('notes that a key command is running before the first reveal', function (): v
     }
 });
 
+it('reveals through the age envelope with the note', function (): void {
+    $pair = tuiSeed();
+    unlink(vaultTestDir().'/staging.decrypt.key');
+    vaultTestEnvelope('staging', $pair);
+
+    $this->artisan('vault:tui', ['--reveal' => true])
+        ->expectsQuestion('Action', 'edit')
+        ->expectsSearch('Variable', 'API_TOKEN', 'API', ['API_TOKEN'])
+        ->expectsQuestion('Column', 'staging')
+        ->expectsQuestion('API_TOKEN in staging', 'reveal')
+        ->expectsOutputToContain('Resolving the private key for staging')
+        ->expectsOutputToContain(TUI_SECRET)
+        ->expectsQuestion('Action', 'quit')
+        ->assertSuccessful();
+
+    expect(vaultTestAgeCalls())->toBe(1);
+});
+
 it('adds, changes and removes comments through the editor and saves them', function (): void {
     tuiSeed();
     file_put_contents(vaultTestDir().'/staging.env', "# == Mail ==\nMAIL_HOST=smtp.example.com # old\nMAIL_PORT=25\n");

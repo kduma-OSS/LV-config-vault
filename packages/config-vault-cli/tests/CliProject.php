@@ -11,6 +11,9 @@ final class CliProject
 {
     public readonly string $directory;
 
+    /** XDG_CONFIG_HOME of every run: the user config of the developer running the tests is never read. */
+    public readonly string $configHome;
+
     /** @param string|null $binary Script or PHAR to run; default: the entry script of this checkout */
     public function __construct(private readonly ?string $binary = null)
     {
@@ -18,11 +21,16 @@ final class CliProject
         mkdir($directory, 0700, true);
 
         $this->directory = (string) realpath($directory);
+        $this->configHome = $this->directory.'-xdg';
     }
 
     public function __destruct()
     {
         self::remove($this->directory);
+
+        if (is_dir($this->configHome)) {
+            self::remove($this->configHome);
+        }
     }
 
     public function path(string $relative = ''): string
@@ -56,7 +64,7 @@ final class CliProject
             [PHP_BINARY, '-d', 'error_reporting=-1', $binary, '--no-ansi', '--no-interaction', ...$arguments],
             $cwd ?? $this->directory,
             // a vault key or variant of the machine running the tests must not leak in
-            $env + ['APP_ENV' => false, 'VAULT_VARIANT' => false, 'VAULT_DECRYPTION_KEY' => false, 'VAULT_DECRYPTION_KEY_DEV' => false, 'VAULT_DECRYPTION_KEY_COMMAND_DEV' => false],
+            $env + ['XDG_CONFIG_HOME' => $this->configHome, 'APP_ENV' => false, 'VAULT_VARIANT' => false, 'VAULT_DECRYPTION_KEY' => false, 'VAULT_DECRYPTION_KEY_DEV' => false, 'VAULT_DECRYPTION_KEY_COMMAND_DEV' => false],
             $input ?? '',
             60,
         );

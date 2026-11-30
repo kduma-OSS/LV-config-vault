@@ -82,7 +82,10 @@ vault, it works with every command. The **project directory** is the parent of t
 ### Where the private key comes from
 
 Same order as in Laravel (first match wins): `VAULT_DECRYPTION_KEY_{ENV}`, `VAULT_DECRYPTION_KEY_COMMAND_{ENV}`, `VAULT_DECRYPTION_KEY`,
-`vault/{env}.decrypt.key`. The variables come from the real environment or from the `.env` of the project, read exactly like
+`vault/{env}.decrypt.key`, then `vault/{env}.decrypt.key.age` read with your age identities from `~/.config/config-vault/identities.txt`
+(`$XDG_CONFIG_HOME/config-vault/`, Windows `%APPDATA%\config-vault\`; a plain age identity file, for a YubiKey
+`age-plugin-yubikey --identity >> ~/.config/config-vault/identities.txt` and `chmod 600`; `yubikey setup` will fill it later). The envelope may ask for a PIN or touch
+once per command (nothing is cached on disk), `tui --reveal` and `edit --reveal` keep the key in memory. The variables come from the real environment or from the `.env` of the project, read exactly like
 `artisan` does (real environment variables win over `.env`, `.env.{APP_ENV}` is read too). `APP_ENV` and `VAULT_VARIANT` are the defaults
 of `check --decrypt`.
 

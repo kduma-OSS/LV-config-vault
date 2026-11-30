@@ -87,6 +87,28 @@ afterEach(function (): void {
     exec('rm -rf '.escapeshellarg($this->base));
 });
 
+it('never runs age at boot, even with an envelope and identities in place', function (): void {
+    $bin = $this->base.'/bin';
+    mkdir($bin);
+    file_put_contents($bin.'/age', "#!/bin/sh\necho ran >> {$this->base}/age-ran\ncat {$this->base}/secret\n");
+    chmod($bin.'/age', 0755);
+    file_put_contents($this->base.'/secret', $this->pair->secretKey()."\n");
+    file_put_contents($this->base.'/vault/vaulttest.public.key', $this->pair->publicKey()."\n");
+    file_put_contents($this->base.'/vault/vaulttest.decrypt.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\n");
+    mkdir($this->base.'/config/config-vault', 0777, true);
+    file_put_contents($this->base.'/config/config-vault/identities.txt', "AGE-SECRET-KEY-1TEST\n");
+
+    $process = vaultBootstrapInSubprocess($this->base, [
+        'APP_ENV' => 'vaulttest',
+        'XDG_CONFIG_HOME' => $this->base.'/config',
+        'PATH' => $bin.':'.getenv('PATH'),
+    ]);
+
+    expect($process->getExitCode())->toBe(1)
+        ->and($process->getErrorOutput())->toContain('no decryption key')
+        ->and(is_file($this->base.'/age-ran'))->toBeFalse();
+});
+
 it('loads vault values through the application hook', function (): void {
     ($this->bootstrap)();
 

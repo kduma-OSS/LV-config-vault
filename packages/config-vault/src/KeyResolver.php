@@ -16,6 +16,9 @@ use Symfony\Component\Process\Process;
  *                                          {E}.public.key (or there is no such file), otherwise ignored
  *                                          (ignoredGenericKey() tells, for the "no key" message)
  *  4. vault/{E}.decrypt.key                must match
+ *  5. vault/{E}.decrypt.key.age            read with the user's age identities (identities.txt, e.g. a YubiKey; may ask
+ *                                          for a PIN or touch); only after useEnvelope(), which vault commands call and
+ *                                          the application boot never does
  *
  * Memoized per env.
  */
@@ -29,6 +32,8 @@ final class KeyResolver
 
     /** @var array<string, true> */
     private array $ignoredGeneric = [];
+
+    private ?AgeEnvelope $envelope = null;
 
     public function __construct(
         private readonly string $vaultDirectory,
@@ -75,8 +80,23 @@ final class KeyResolver
         return array_key_exists($env, $this->resolved);
     }
 
-    /** True when resolve($env) would run a key command (VAULT_DECRYPTION_KEY_COMMAND_{ENV} set and no explicit VAULT_DECRYPTION_KEY_{ENV}). */
-    public function usesCommand(string $env): bool
+    /** Enables source 5 (the age envelope). Memoized "no key" results are dropped, they may have been found before the envelope was on. */
+    public function useEnvelope(AgeEnvelope $envelope): void
+    {
+        $this->envelope = $envelope;
+        $this->resolved = array_filter($this->resolved, static fn (?KeyPair $pair): bool => $pair !== null);
+    }
+
+    public function hasEnvelope(): bool
+    {
+        return $this->envelope !== null;
+    }
+
+    /**
+     * True when resolve($env) would run a key command or read the age envelope (a PIN or touch may be asked):
+     * the first source that applies is VAULT_DECRYPTION_KEY_COMMAND_{ENV}, or the envelope when nothing earlier provides a key.
+     */
+    public function mayPrompt(string $env): bool
     {
         if (! Vault::isValidName($env)) {
             return false;
@@ -84,7 +104,41 @@ final class KeyResolver
 
         $suffix = self::variableSuffix($env);
 
-        return $this->read('VAULT_DECRYPTION_KEY_'.$suffix) === null && $this->read('VAULT_DECRYPTION_KEY_COMMAND_'.$suffix) !== null;
+        if ($this->read('VAULT_DECRYPTION_KEY_'.$suffix) !== null) {
+            return false;
+        }
+
+        if ($this->read('VAULT_DECRYPTION_KEY_COMMAND_'.$suffix) !== null) {
+            return true;
+        }
+
+        $generic = $this->read('VAULT_DECRYPTION_KEY');
+
+        if ($generic !== null) {
+            try {
+                if ($this->matchesPublicKey($env, KeyPair::fromSecretKey($generic))) {
+                    return false;
+                }
+            } catch (VaultException) {
+                return false; // find() fails on it before anything could prompt
+            }
+        }
+
+        $file = $this->vaultDirectory.'/'.$env.'.decrypt.key';
+
+        if (is_file($file) && trim((string) file_get_contents($file)) !== '') {
+            return false;
+        }
+
+        return $this->envelope?->usable($env) ?? false;
+    }
+
+    /** True when {env}.decrypt.key.age exists but cannot be read here (no envelope enabled or no identities): for the "no key" message. */
+    public function envelopeNeedsSetup(string $env): bool
+    {
+        return Vault::isValidName($env)
+            && is_file($this->vaultDirectory.'/'.$env.'.decrypt.key.age')
+            && ! ($this->envelope?->usable($env) ?? false);
     }
 
     /** Drops the memoized key pairs of $env (null = all), so the next resolve() looks the key up again (key commands run again). */
@@ -143,7 +197,15 @@ final class KeyResolver
         $file = $this->vaultDirectory.'/'.$env.'.decrypt.key';
         $content = is_file($file) ? trim((string) file_get_contents($file)) : '';
 
-        return $content !== '' ? $this->verified($env, $content, basename($file)) : null;
+        if ($content !== '') {
+            return $this->verified($env, $content, basename($file));
+        }
+
+        if ($this->envelope !== null && $this->envelope->usable($env)) {
+            return $this->verified($env, $this->envelope->decrypt($env), $env.'.decrypt.key.age');
+        }
+
+        return null;
     }
 
     private function read(string $name): ?string

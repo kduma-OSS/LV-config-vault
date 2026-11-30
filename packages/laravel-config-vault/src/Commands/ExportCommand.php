@@ -52,6 +52,11 @@ class ExportCommand extends VaultCommand
         $exporter = $this->exporter();
         $variant = $this->variantOption();
         $public = (bool) $this->option('public');
+
+        if (! $public) {
+            $this->noteKeyResolution($env);
+        }
+
         $chunks = $exporter->chunks($env, $variant, $only, $format, $public, $allowed);
 
         if ($public) {

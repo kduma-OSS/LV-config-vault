@@ -134,27 +134,44 @@ and any call with `--help` or `-h` as a separate token (before `--`). Only exact
 ## Private key sources
 
 `VAULT_DECRYPTION_KEY_{ENV}`, then `VAULT_DECRYPTION_KEY_COMMAND_{ENV}`, then `VAULT_DECRYPTION_KEY` (only if it matches `{env}.public.key`),
-then `vault/{env}.decrypt.key` (details in the [core README](../config-vault/README.md#private-key-sources)). In Laravel the variables are read
+then `vault/{env}.decrypt.key`, and in vault commands (never at boot) `vault/{env}.decrypt.key.age` with your age identities (details in the [core README](../config-vault/README.md#private-key-sources)). In Laravel the variables are read
 through `Illuminate\Support\Env`, so real env and `.env` both work.
 
-### Key command with age and a YubiKey
+### age envelope and a YubiKey
 
 `vault:keys production --wrap-age=<recipient> ...` stores the private key only encrypted for the given [age](https://github.com/FiloSottile/age)
-recipients in `vault/production.decrypt.key.age` (needs the `age` binary). Decrypting needs the identity, e.g. `age-plugin-yubikey` (PIN and touch, the ECDH runs on the device):
+recipients in `vault/production.decrypt.key.age` (needs the `age` binary). The `vault:*` commands read it **automatically** with your own age identities
+from `~/.config/config-vault/identities.txt` (`$XDG_CONFIG_HOME/config-vault/`, on Windows `%APPDATA%\config-vault\`), a plain age identity file; when a source
+earlier in the list (variable, key command, generic key, `.decrypt.key`) provides the key, the envelope is not touched.
 
 ```bash
-age-plugin-yubikey --identity > ~/.config/age/yubikey-identity.txt
-php artisan vault:keys production --wrap-age=age1yubikey1... --wrap-age=age1backup...
+# once per machine: put the identity of your YubiKey into the file (`vault:yubikey setup` will do this for you)
+mkdir -p ~/.config/config-vault
+age-plugin-yubikey --identity >> ~/.config/config-vault/identities.txt
+chmod 600 ~/.config/config-vault/identities.txt
+
+php artisan vault:keys production --wrap-age=age1yubikey1... --wrap-age=age1backup...   # once, by whoever creates the key
+php artisan vault:list production --reveal                                              # asks for the PIN and a touch
 ```
+
+`age` tries the identities in file order; an `AGE-PLUGIN-YUBIKEY-1...` line needs `age-plugin-yubikey` installed even when another identity would match.
+Plain `age-keygen` identities work too (no hardware needed). Keep at least two recipients (second YubiKey or an offline age key).
+
+Alternatively (any other tool, or no identities file) a key command prints the base64 private key:
 
 ```dotenv
 # local .env, never committed
 VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION="age -d -i ~/.config/age/yubikey-identity.txt vault/production.decrypt.key.age"
 ```
 
-Keep at least two recipients (second YubiKey or an offline age key). Any command that prints the base64 private key works as well:
-`gpg -d vault/production.decrypt.key.gpg`, `op read 'op://Vault/production/private-key'`, `security find-generic-password -s my-vault-production -w`.
+`gpg -d vault/production.decrypt.key.gpg`, `op read 'op://Vault/production/private-key'` and `security find-generic-password -s my-vault-production -w` work the same way.
 Working in `local` does not touch the YubiKey as `local` has its own key file.
+
+**The application never uses the token.** The envelope is read only by the vault commands (`vault:list --reveal`, `vault:export`, `vault:check --decrypt`,
+`vault:keys --rotate`/`--rewrap`, `vault:tui --reveal`, `vault:edit --reveal`), never at boot, so `artisan serve`, php-fpm, queue workers and `migrate` do not
+wait for a PIN. A local app that needs encrypted values still needs `VAULT_DECRYPTION_KEY_*`, a key command or `vault/{env}.decrypt.key`.
+Every separate command is a new process and asks for the PIN and a touch again; the key is not cached on disk. For many reads use `vault:tui --reveal` or `vault:edit --reveal`
+(one resolution, kept in memory).
 
 ## Commands
 
@@ -171,7 +188,7 @@ Generates the key pair of an environment.
 - An empty `--wrap-age=` value (typically an unset shell variable) is an error and writes nothing; it never falls back to a plain `{env}.decrypt.key`.
 - Refuses when a key exists. `--rotate` re-encrypts all layers with a new key, `--force` overwrites the pair without rotation (existing secrets become unreadable).
 - `--rewrap --wrap-age=A [--wrap-age=B ...]` re-encrypts the **current** private key for the given complete recipient set into `{env}.decrypt.key.age`, without rotating: the key pair, the secrets and the
-  servers' `VAULT_DECRYPTION_KEY` stay as they are, and the key is not printed. It resolves the key through the usual sources (a `VAULT_DECRYPTION_KEY_COMMAND_*` / YubiKey may ask for a PIN or touch).
+  servers' `VAULT_DECRYPTION_KEY` stay as they are, and the key is not printed. It resolves the key through the usual sources (a `VAULT_DECRYPTION_KEY_COMMAND_*` / the age envelope with a YubiKey may ask for a PIN or touch).
   Requires at least one non-empty `--wrap-age` and cannot be combined with `--rotate`, `--force` or `--show`. A plain `{env}.decrypt.key` is kept (the command warns about it).
   - Add a second YubiKey (backup): rewrap with all recipients (`--wrap-age` repeated; the recipient of each key comes from `age-plugin-yubikey --list`).
   - Remove one: rewrap without it. This does not revoke it, the old `.age` file stays in git history: after a loss or compromise, rotate (`--rotate`).
@@ -202,7 +219,7 @@ Removes an entry from a layer keeping the rest of the file, together with the co
 
 ### `vault:list {env} [--variant=] [--reveal]`
 
-With `--reveal`, when the key comes from a key command (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`) and is not resolved yet, one line "Resolving the private key for {env}… the terminal or YubiKey may ask for a PIN or touch." is printed first. `vault:tui --reveal` prints the same line before its first reveal.
+With `--reveal`, when the key comes from a key command (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`) or the age envelope and is not resolved yet, one line "Resolving the private key for {env}… the terminal or YubiKey may ask for a PIN or touch." is printed first. `vault:tui --reveal` prints the same line before its first reveal.
 
 Shows the effective keys, their value fingerprint (see Value format), their source layer, an "Overridden by env" column (already defined in the environment or `.env`, so the vault will not override it) and a "Comment" column (the comment of that layer, lines joined by ⏎, truncated). `--reveal` decrypts (needs the key).
 
@@ -351,6 +368,8 @@ Rotation runs locally with the old key available. Order matters:
 - Do not pass secrets as command arguments (shell history, process list).
 - `vault:export` without `--output` and `vault:keys --show`/`--wrap-age` print secrets; do not run them in recorded terminals or CI logs.
 - Error messages contain key names and file names, never values or keys.
+- `~/.config/config-vault/identities.txt` holds secret identities (a YubiKey line is only a reference to the token): keep it at mode 0600, never commit it. The key read through the age envelope exists in memory of the command only, it is never written to disk or cached between commands; each command asks for the PIN and a touch again.
+- The application boot and the runtime never run `age` or touch the token.
 - The sealed box gives confidentiality for anyone with the public key, not authenticity: whoever can push to the repository can replace a value. Review changes of `vault/` like code.
 
 ## Credits

@@ -6,9 +6,12 @@ namespace KDuma\LaravelConfigVault\Commands;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Env;
+use KDuma\ConfigVault\AgeEnvelope;
+use KDuma\ConfigVault\AgeIdentities;
 use KDuma\ConfigVault\Exporter;
 use KDuma\ConfigVault\KeyManager;
 use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\UserConfig;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use KDuma\ConfigVault\VaultFileEditor;
@@ -18,6 +21,9 @@ use KDuma\LaravelConfigVault\VaultBootstrapper;
 
 abstract class VaultCommand extends Command
 {
+    /** Seconds a key command or the age envelope may take (same as the KeyResolver default). */
+    private const int KEY_COMMAND_TIMEOUT = 120;
+
     abstract protected function perform(): int;
 
     public function handle(): int
@@ -46,15 +52,22 @@ abstract class VaultCommand extends Command
 
     protected function resolver(): KeyResolver
     {
-        return $this->laravel->make(KeyResolver::class);
+        $resolver = $this->laravel->make(KeyResolver::class);
+
+        // The only place that turns the age envelope on: commands may wait for a PIN or touch, the application boot never does.
+        if (! $resolver->hasEnvelope()) {
+            $resolver->useEnvelope(new AgeEnvelope($this->vault()->directory(), new AgeIdentities(new UserConfig), self::KEY_COMMAND_TIMEOUT));
+        }
+
+        return $resolver;
     }
 
-    /** One line before a key command may prompt for a PIN or a touch; silent when the key is memoized already or no command is configured. */
+    /** One line before a key command or the age envelope may prompt for a PIN or a touch; silent when the key is memoized already or nothing would run. */
     protected function noteKeyResolution(string $env): void
     {
         $resolver = $this->resolver();
 
-        if (! $resolver->isResolved($env) && $resolver->usesCommand($env)) {
+        if (! $resolver->isResolved($env) && $resolver->mayPrompt($env)) {
             $this->line(OutputSafe::message(sprintf('Resolving the private key for %s… the terminal or YubiKey may ask for a PIN or touch.', $env)));
         }
     }

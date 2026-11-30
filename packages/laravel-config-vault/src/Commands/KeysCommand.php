@@ -33,6 +33,10 @@ class KeysCommand extends VaultCommand
             return $this->rewrap($env, $recipients);
         }
 
+        if ($rotate) {
+            $this->noteKeyResolution($env); // re-encrypting reads the current key
+        }
+
         $result = $this->keyManager()->generate(
             $env,
             $rotate,
@@ -106,7 +110,8 @@ class KeysCommand extends VaultCommand
 
         if ($wrapped) {
             $this->components->warn(sprintf('The private key is stored only encrypted in %s.decrypt.key.age. Put the key above into Forge/Cloud as VAULT_DECRYPTION_KEY now, then discard it.', $env));
-            $this->line(sprintf('Local use: VAULT_DECRYPTION_KEY_COMMAND_%s="age -d -i <identity> vault/%s.decrypt.key.age"', KeyResolver::variableSuffix($env), $env));
+            $this->line('Local use: run `vault:yubikey setup` once (CLI: `config-vault yubikey setup`); vault commands then read the key through your age identity automatically.');
+            $this->line(sprintf('Alternative: VAULT_DECRYPTION_KEY_COMMAND_%s="age -d -i <identity> vault/%s.decrypt.key.age"', KeyResolver::variableSuffix($env), $env));
         } else {
             $this->line(sprintf('Private key: vault/%s.decrypt.key (mode 0600, gitignored, never commit it). It is not printed; use --show or `cat vault/%s.decrypt.key`.', $env, $env));
             $this->line('Servers: set VAULT_DECRYPTION_KEY to its content (Forge Environment / Cloud Secret).');
