@@ -9,7 +9,8 @@ use App\Commands\TuiCancelled;
 /**
  * A one-line field in a box (Screen::text() and Screen::secret()). The buffer is a list of characters so the cursor moves over
  * UTF-8 characters, not bytes. Masked, the frame only ever gets one "•" per character, and the buffer is blanked when the field
- * closes. A paste may end with one line break (dropped); one with a line break inside is refused, a value is one line.
+ * closes. A paste may end with one line break (dropped); one with a line break inside is refused, a value is one line. An optional
+ * note is drawn above the field.
  *
  * @internal
  */
@@ -34,6 +35,7 @@ final class TextInput implements View
         private readonly ?\Closure $validate = null,
         private readonly ?string $hint = null,
         private readonly bool $masked = false,
+        private readonly ?string $note = null,
     ) {
         $this->chars = mb_str_split($default, 1, 'UTF-8');
         $this->cursor = count($this->chars);
@@ -41,7 +43,16 @@ final class TextInput implements View
 
     public function draw(Frame $frame, int $rows): void
     {
-        [$top, $left, $width] = Box::draw($frame, $rows, max(60, Text::width($this->label) + 8), 4, $this->label);
+        $note = Box::lines($this->note ?? '');
+        $noteRows = count($note) + ($note === [] ? 0 : 1);
+        $widest = max([0, ...array_map(Text::width(...), $note)]);
+        [$top, $left, $width] = Box::draw($frame, $rows, max(60, Text::width($this->label) + 8, $widest + 4), 4 + $noteRows, $this->label);
+
+        foreach ($note as $i => $line) {
+            $frame->put($top + $i, $left, Text::clip($line, $width));
+        }
+
+        $top += $noteRows;
         $field = max(1, $width - 2);
         $widths = array_map(fn (string $c): int => $this->masked ? 1 : Text::width($c), $this->chars);
 

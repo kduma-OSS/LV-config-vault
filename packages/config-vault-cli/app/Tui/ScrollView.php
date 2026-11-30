@@ -6,7 +6,8 @@ namespace App\Tui;
 
 /**
  * Read-only lines in a box (Screen::show()): a diff, the help, a message, later a revealed value. Scrolls both ways; Enter, Esc,
- * q and Ctrl+C close it, which is not a cancel (the caller just continues).
+ * q and Ctrl+C close it, which is not a cancel (the caller just continues); the result is true only for Enter, so a review can
+ * tell "go on" from "back".
  *
  * @internal
  */
@@ -19,11 +20,15 @@ final class ScrollView implements View
 
     private int $page = 1;
 
-    /** @param  list<string>  $lines */
+    /**
+     * @param  list<string>  $lines
+     * @param  array<int, int>  $styles  line index => Style flags
+     */
     public function __construct(
         private readonly string $title,
         private readonly array $lines,
         private readonly ?string $hint = null,
+        private readonly array $styles = [],
     ) {}
 
     public function draw(Frame $frame, int $rows): void
@@ -37,7 +42,7 @@ final class ScrollView implements View
         $this->left = max(0, min($this->left, $widest - $width));
 
         foreach (array_slice($this->lines, $this->top, $this->page) as $i => $line) {
-            $frame->put($top + $i, $left, $this->left === 0 ? $line : self::skip($line, $this->left));
+            $frame->put($top + $i, $left, Text::clip($this->left === 0 ? $line : self::skip($line, $this->left), $width), $this->styles[$this->top + $i] ?? Style::PLAIN);
         }
 
         if ($this->hint !== null) {
@@ -53,7 +58,7 @@ final class ScrollView implements View
     public function handle(Key $key, Screen $screen): ?Done
     {
         if ($key->is(Key::ENTER, Key::ESC, Key::ctrl('c')) || $key->isChar('q')) {
-            return new Done;
+            return new Done($key->is(Key::ENTER));
         }
 
         match (true) {

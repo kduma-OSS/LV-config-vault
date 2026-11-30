@@ -394,12 +394,25 @@ it('returns the editing keys to the controller and keeps its state between runs'
     expect($b->run())->toBe(MatrixView::QUIT);
 });
 
-it('ignores pastes and multi-character bursts on the matrix', function (): void {
+it('ignores pastes and mixed multi-character bursts on the matrix', function (): void {
     $b = B::open(TuiVault::sample());
-    $b->tty->type('jjj', "q\r", "\e[200~q\e[201~", 'j', 'q');
+    $b->tty->type('jkj', "q\r", 'jq', "\e[200~q\e[201~", 'j', 'q');
 
     expect($b->run())->toBe(MatrixView::QUIT)
         ->and($b->cursor())->toBe('APP_DEBUG/default');
+});
+
+it('lets one character repeated in one read through (key repeat over a laggy link)', function (): void {
+    $b = B::open(TuiVault::sample());
+    $b->tty->type('jjj', 'q');
+
+    expect($b->run())->toBe(MatrixView::QUIT)
+        ->and($b->cursor())->toBe('LONG/default');
+
+    // repeated, but mixed with another key: still a paste
+    $b->tty->type("jj\r", 'q');
+    expect($b->run())->toBe(MatrixView::QUIT)
+        ->and($b->cursor())->toBe('LONG/default');
 });
 
 it('reloads into a new matrix and keeps or repairs the cursor', function (): void {

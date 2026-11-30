@@ -7,6 +7,7 @@ use App\Tui\Frame;
 use App\Tui\InputClosed;
 use App\Tui\MatrixView;
 use App\Tui\Screen;
+use App\Tui\Style;
 use Tests\Tui\Browser as B;
 use Tests\Tui\FakeTty;
 use Tests\Tui\TuiVault;
@@ -371,4 +372,49 @@ it('drops the rest of a read when a field closes, so pasted text after a line br
     expect($b->screen->text('Value'))->toBe('value')
         ->and($b->run())->toBe(MatrixView::QUIT)
         ->and($b->cursor())->toBe('APP_DEBUG/default');
+});
+
+// ---------- additions for the editor (stage 4) ----------
+
+it('tells Enter from the other ways of closing a read-only view and styles its lines', function (): void {
+    expect(onScreen([B::ENTER], fn (Screen $s): bool => $s->show('Review', ['a']))[0])->toBeTrue()
+        ->and(onScreen(B::ESC, fn (Screen $s): bool => $s->show('Review', ['a']))[0])->toBeFalse()
+        ->and(onScreen(['q'], fn (Screen $s): bool => $s->show('Review', ['a']))[0])->toBeFalse();
+
+    [, $tty] = onScreen([B::ENTER], fn (Screen $s): bool => $s->show('Review', [' same', '+added', str_repeat('x', 200)], null, [1 => Style::GREEN]));
+    $frame = $tty->frames()[0];
+
+    expect($frame->diff(null))->toContain(Style::sgr(Style::GREEN).'+added')
+        ->and(shown($tty))->toMatch('/x…\s*│/u');
+});
+
+it('draws a note above a one-line field and above a comment field, clipped to the box', function (): void {
+    [, $tty] = onScreen([null, B::ENTER], fn (Screen $s): string => $s->text('Value', '', null, 'a hint', "Current value: x\n".str_repeat('y', 200)));
+    [, $area] = onScreen([null, "\x13"], fn (Screen $s): string => $s->textarea('Comment', 'text', null, null, 'A note'));
+
+    expect(shown($tty))->toContain('Current value: x', 'a hint')->toMatch('/y…\s*│/u')
+        ->and(shown($area))->toContain('A note', 'text');
+});
+
+it('wraps a long status message over up to three rows above the footer', function (): void {
+    $message = 'Files changed on disk since they were read: staging.env. Nothing was written. The vault is reloaded; your pending changes are kept, review them again.';
+    [, $tty] = onScreen([null, B::ENTER], function (Screen $s) use ($message): string {
+        $s->status($message, Screen::ERROR);
+
+        return $s->pick('Pick', ['a' => 'a']);
+    }, 60, 16);
+    $rows = $tty->frames()[0]->lines();
+
+    expect(preg_replace('/\s+/', ' ', trim($rows[12].' '.$rows[13].' '.$rows[14])))->toBe($message)
+        ->and(trim($rows[11]))->not->toContain('Files');
+});
+
+it('counts the keys that reach a view', function (): void {
+    [$presses] = onScreen(['a', 'b', B::ENTER], function (Screen $s): int {
+        $s->text('Name');
+
+        return $s->presses();
+    });
+
+    expect($presses)->toBe(3);
 });

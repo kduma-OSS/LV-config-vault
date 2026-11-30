@@ -11,15 +11,22 @@ use KDuma\ConfigVault\Vault;
 
 /**
  * Temporary vault directories for the terminal UI tests (and the pty fixture). Files are written as given; "{secret:ENV:NAME:VALUE}"
- * in a file becomes the ciphertext of VALUE for ENV (its public key is created). TuiVault::cleanup() removes every directory made.
+ * in a file becomes the ciphertext of VALUE for ENV (its public key is created; one key pair per directory, see pair()).
+ * TuiVault::cleanup() removes every directory made.
  */
 final class TuiVault
 {
     /** The plaintext of the encrypted API_TOKEN in sample(): it must never appear on screen. */
     public const string SECRET = 'tui-plaintext-s3cret';
 
+    /** The plaintext of the encrypted API_TOKEN in seed() (the fixture of the old TuiCommandTest). */
+    public const string SEED_SECRET = 'tui-existing-secret-7d41';
+
     /** @var list<string> */
     private static array $dirs = [];
+
+    /** @var array<string, KeyPair> directory => the key pair make() used for it */
+    private static array $pairs = [];
 
     /**
      * @param  array<string, string>  $files  base name => content
@@ -33,7 +40,7 @@ final class TuiVault
             self::$dirs[] = $dir;
         }
 
-        $pair = KeyPair::generate();
+        $pair = self::$pairs[$dir] ??= KeyPair::generate();
         $vault = new Vault($dir);
 
         foreach ($environments as $env) {
@@ -67,6 +74,32 @@ final class TuiVault
         ], ['production'], $dir);
     }
 
+    /**
+     * The fixture of the old TuiCommandTest (tuiSeed()), with vault/.gitignore so a review shows no existing problem:
+     * default:  section App: APP_NAME=Vault
+     * staging:  section Mail: MAIL_HOST=smtp.example.com, API_TOKEN (encrypted, TuiVault::SEED_SECRET)
+     *
+     * @param  array<string, string>  $files  more files, or replacements of the two above
+     * @param  list<string>  $environments  more environments with only a public key (staging always has one)
+     */
+    public static function seed(array $files = [], array $environments = []): string
+    {
+        $dir = self::make([
+            'default.env' => "# == App ==\nAPP_NAME=Vault\n",
+            'staging.env' => "# == Mail ==\nMAIL_HOST=smtp.example.com\nAPI_TOKEN={secret:staging:API_TOKEN:".self::SEED_SECRET."}\n",
+            ...$files,
+        ], ['staging', ...$environments]);
+        (new Vault($dir))->ensureGitignore();
+
+        return $dir;
+    }
+
+    /** The key pair of every environment make() created keys for in $dir (one pair per directory). */
+    public static function pair(string $dir): KeyPair
+    {
+        return self::$pairs[$dir] ?? throw new \LogicException('No vault was made in '.$dir);
+    }
+
     public static function matrix(string $dir): Matrix
     {
         return VaultMatrix::build(new Vault($dir));
@@ -80,5 +113,6 @@ final class TuiVault
         }
 
         self::$dirs = [];
+        self::$pairs = [];
     }
 }

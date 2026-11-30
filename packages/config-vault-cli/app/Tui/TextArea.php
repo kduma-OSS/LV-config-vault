@@ -9,7 +9,7 @@ use App\Commands\TuiCancelled;
 /**
  * A minimal multi-line field for comments (Screen::textarea()): Enter starts a new line, Ctrl+S or Ctrl+D submits, the arrows,
  * Home/End, Backspace/Delete edit, the view scrolls with the cursor. No wrapping: a long line scrolls sideways. Pastes keep their
- * line breaks.
+ * line breaks. An optional note is drawn above the text.
  *
  * @internal
  */
@@ -37,6 +37,7 @@ final class TextArea implements View
         string $default = '',
         private readonly ?\Closure $validate = null,
         private readonly ?string $hint = null,
+        private readonly ?string $note = null,
     ) {
         $this->lines = array_map(static fn (string $l): array => mb_str_split($l, 1, 'UTF-8'), explode("\n", str_replace(["\r\n", "\r"], "\n", $default)));
         $this->row = count($this->lines) - 1;
@@ -46,7 +47,17 @@ final class TextArea implements View
     public function draw(Frame $frame, int $rows): void
     {
         $count = count($this->lines);
-        [$top, $left, $width, $height] = Box::draw($frame, $rows, 72, max(6, min(14, $count + 4)), $this->label, 'line '.($this->row + 1).'/'.$count);
+        $note = Box::lines($this->note ?? '');
+        $noteRows = count($note) + ($note === [] ? 0 : 1);
+        $widest = max([0, ...array_map(Text::width(...), $note)]);
+        [$top, $left, $width, $height] = Box::draw($frame, $rows, max(72, $widest + 4), max(6, min(14, $count + 4)) + $noteRows, $this->label, 'line '.($this->row + 1).'/'.$count);
+
+        foreach ($note as $i => $line) {
+            $frame->put($top + $i, $left, Text::clip($line, $width));
+        }
+
+        $top += $noteRows;
+        $height = max(2, $height - $noteRows);
         $this->page = max(1, $height - 1);
 
         if ($this->row < $this->top) {

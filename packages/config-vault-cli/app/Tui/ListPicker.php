@@ -63,7 +63,7 @@ final class ListPicker implements View
         );
 
         foreach ($note as $i => $line) {
-            $frame->put($top + $i, $left, $line);
+            $frame->put($top + $i, $left, Text::clip($line, $width));
         }
 
         $y = $top + count($note) + ($note === [] ? 0 : 1);

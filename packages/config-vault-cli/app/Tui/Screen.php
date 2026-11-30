@@ -66,6 +66,8 @@ final class Screen
 
     private ?Done $finishing = null;
 
+    private int $presses = 0;
+
     public function __construct(
         private readonly Tty $tty,
     ) {
@@ -154,6 +156,12 @@ final class Screen
         $this->dirty = true;
     }
 
+    /** How many keys have reached a view so far: a controller can tell "only this key" from "this key after others" (double Ctrl+C). */
+    public function presses(): int
+    {
+        return $this->presses;
+    }
+
     /** Asks for a repaint on the next pass (state changed outside a key press, e.g. in a tick callback). */
     public function redraw(): void
     {
@@ -173,15 +181,16 @@ final class Screen
     }
 
     /**
-     * One line of text. $validate returns an error message to show under the field (which stays open) or null to accept.
+     * One line of text. $validate returns an error message to show under the field (which stays open) or null to accept; $note is
+     * shown above the field (e.g. the current value when it cannot be edited in place).
      *
      * @param  ?\Closure(string): ?string  $validate
      *
      * @throws TuiCancelled
      */
-    public function text(string $label, string $default = '', ?\Closure $validate = null, ?string $hint = null): string
+    public function text(string $label, string $default = '', ?\Closure $validate = null, ?string $hint = null, ?string $note = null): string
     {
-        return (string) $this->run(new TextInput($label, $default, $validate, $hint));
+        return (string) $this->run(new TextInput($label, $default, $validate, $hint, note: $note));
     }
 
     /**
@@ -198,15 +207,15 @@ final class Screen
     }
 
     /**
-     * Several lines of text (comments): Enter starts a new line, Ctrl+S or Ctrl+D submits.
+     * Several lines of text (comments): Enter starts a new line, Ctrl+S or Ctrl+D submits. $note is shown above the text.
      *
      * @param  ?\Closure(string): ?string  $validate
      *
      * @throws TuiCancelled
      */
-    public function textarea(string $label, string $default = '', ?\Closure $validate = null, ?string $hint = null): string
+    public function textarea(string $label, string $default = '', ?\Closure $validate = null, ?string $hint = null, ?string $note = null): string
     {
-        return (string) $this->run(new TextArea($label, $default, $validate, $hint));
+        return (string) $this->run(new TextArea($label, $default, $validate, $hint, $note));
     }
 
     /**
@@ -220,13 +229,15 @@ final class Screen
     }
 
     /**
-     * Read-only text in a scrollable box (diff, help, messages, a revealed value). Closing it (Enter, Esc, q, Ctrl+C) is not a cancel.
+     * Read-only text in a scrollable box (diff, help, messages, a revealed value). Closing it (Enter, Esc, q, Ctrl+C) is not a cancel;
+     * the result tells Enter (true: go on, e.g. to the save question) from the other ways out (false: back).
      *
      * @param  list<string>|string  $lines
+     * @param  array<int, int>  $styles  line index => Style flags (e.g. a diff's added and removed lines)
      */
-    public function show(string $title, array|string $lines, ?string $hint = null): void
+    public function show(string $title, array|string $lines, ?string $hint = null, array $styles = []): bool
     {
-        $this->run(new ScrollView($title, is_string($lines) ? Box::lines($lines) : $lines, $hint));
+        return $this->run(new ScrollView($title, is_string($lines) ? Box::lines($lines) : $lines, $hint, $styles)) === true;
     }
 
     private function pump(): mixed
@@ -283,8 +294,9 @@ final class Screen
     /**
      * Outside a text field, typed characters are hotkeys. A terminal without bracketed paste delivers pasted text as ordinary
      * keys, so a read that holds a character together with any other key ("abc", "y\r") is taken for a paste (no one types two
-     * keys within one read) and dropped whole, Enter and all. Arrow keys repeating in one read have no character and pass;
-     * bracketed pastes are dropped in dispatch().
+     * keys within one read) and dropped whole, Enter and all. Arrow keys repeating in one read have no character and pass, and so
+     * does one character repeated ("jjj": key repeat over a laggy link arrives in one read); bracketed pastes are dropped in
+     * dispatch().
      *
      * @param  list<Key>  $keys
      * @return list<Key>
@@ -295,13 +307,15 @@ final class Screen
             return $keys;
         }
 
-        foreach ($keys as $key) {
-            if ($key->name === Key::CHAR) {
-                return [];
-            }
+        $chars = array_filter($keys, static fn (Key $key): bool => $key->name === Key::CHAR);
+
+        if ($chars === []) {
+            return $keys;
         }
 
-        return $keys;
+        $repeated = count($chars) === count($keys) && count(array_unique(array_map(static fn (Key $key): string => $key->text, $chars))) === 1;
+
+        return $repeated ? $keys : [];
     }
 
     private function dispatch(Key $key): ?Done
@@ -319,6 +333,8 @@ final class Screen
         if ($this->tooSmall() && ! ($key->is(Key::ctrl('c'), Key::ESC) || $key->isChar('q') && ! $top->takesText())) {
             return null;
         }
+
+        $this->presses++;
 
         return $top->handle($key, $this);
     }
@@ -342,8 +358,14 @@ final class Screen
         }
 
         if ($this->status !== null) {
-            $frame->put($height - 2, 0, str_repeat(' ', $width));
-            $frame->put($height - 2, 1, $this->status[0], self::STATUS_STYLES[$this->status[1]] ?? Style::PLAIN);
+            // a long message (a save conflict) takes up to three rows, growing upwards over the views
+            $lines = self::wrap($this->status[0], $width - 2, 3);
+
+            foreach ($lines as $i => $line) {
+                $y = $height - 1 - count($lines) + $i;
+                $frame->put($y, 0, str_repeat(' ', $width));
+                $frame->put($y, 1, $line, self::STATUS_STYLES[$this->status[1]] ?? Style::PLAIN);
+            }
         }
 
         $right = $this->footer !== null ? Text::clip(($this->footer)(), intdiv($width, 2)) : '';
@@ -356,6 +378,29 @@ final class Screen
         }
 
         $this->tty->draw($frame);
+    }
+
+    /**
+     * Words of $text in lines of at most $width display columns, at most $max lines (the last one is clipped by Frame::put()).
+     *
+     * @return list<string>
+     */
+    private static function wrap(string $text, int $width, int $max): array
+    {
+        $lines = [''];
+
+        foreach (explode(' ', $text) as $word) {
+            $last = count($lines) - 1;
+            $joined = $lines[$last] === '' ? $word : $lines[$last].' '.$word;
+
+            if ($lines[$last] === '' || Text::width($joined) <= $width || $last === $max - 1) {
+                $lines[$last] = $joined;
+            } else {
+                $lines[] = $word;
+            }
+        }
+
+        return $lines;
     }
 
     private function tooSmall(): bool
