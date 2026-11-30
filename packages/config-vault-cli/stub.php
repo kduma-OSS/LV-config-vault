@@ -17,7 +17,7 @@ if (function_exists('micro_get_self_filename') && PHP_OS_FAMILY === 'Windows') {
 
     if (! $guard && is_string($long) && $long !== $self) {
         // the guard goes to this child only: once, never loops
-        $process = proc_open([$long, ...array_slice($_SERVER['argv'], 1)], [STDIN, STDOUT, STDERR], $pipes, null, [...getenv(), 'CONFIG_VAULT_LONG_PATH' => '1']);
+        $process = proc_open([$long, ...array_slice($_SERVER['argv'], 1)], [STDIN, STDOUT, STDERR], $pipes, null, ['CONFIG_VAULT_LONG_PATH' => '1'] + getenv());
 
         exit($process === false ? 1 : proc_close($process));
     }

@@ -108,6 +108,8 @@ if command -v cygpath >/dev/null 2>&1; then
     long_path=$(cygpath -u "$(cygpath -l -w "$binary")")
     short_path=$(cygpath -u "$(cygpath -d "$binary")")
     if [[ $short_path == "$long_path" ]]; then
+        # in CI the coverage must not disappear silently with a runner image without 8.3 names
+        [[ -z ${CI:-} ]] || fail "no 8.3 short name for $binary (disabled on this volume?): the re-exec by the long path is not exercised"
         echo "notice: no 8.3 short name for $binary (disabled on this volume?), the short path is not exercised"
     else
         for path in "$long_path" "$short_path"; do
@@ -116,9 +118,12 @@ if command -v cygpath >/dev/null 2>&1; then
             [[ $output == *" $version" ]] || fail "--version through $path does not end with ' $version'"
         done
 
-        status=0
-        output=$("$short_path" no-such-command --no-ansi --no-interaction 2>&1) || status=$?
-        ((status != 0)) || fail "an unknown command through the short path exits 0: the exit code is not passed through"
+        long_status=0
+        output=$("$long_path" no-such-command --no-ansi --no-interaction 2>&1) || long_status=$?
+        short_status=0
+        output=$("$short_path" no-such-command --no-ansi --no-interaction 2>&1) || short_status=$?
+        ((long_status != 0)) || fail "an unknown command exits 0"
+        ((short_status == long_status)) || fail "an unknown command exits $long_status, through the short path $short_status: the exit code is not passed through"
 
         output=$(printf 'v\n' | "$short_path" set dev VIA_SHORT --no-ansi --no-interaction 2>&1) || fail "set dev VIA_SHORT through the short path (stdin)"
         output=$("$short_path" export dev --format=json --no-ansi --no-interaction 2>&1) || fail "export dev through the short path"
