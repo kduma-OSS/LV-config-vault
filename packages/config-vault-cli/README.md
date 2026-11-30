@@ -38,30 +38,29 @@ PHAR appended, so it behaves like the PHAR and `config-vault --version` reports 
 | `config-vault-macos-arm64` | `macos` | `arm64` |
 | `config-vault-windows-x64.exe` | `windows` | `x86_64` |
 
-Reading generic packages needs a registry token with the `read` role (anonymous requests get `401`). The registry is configured as in [Consuming the packages](../../README.md#consuming-the-packages):
+The public mirror `https://opensource-registry.duma.dev` serves them without a token. The latest version for a platform, chosen by its labels:
 
 ```bash
-export REGISTRY_URL=https://<registry>          # the registry's public URL
-export REGISTRY_TOKEN=<read-token>              # do not commit it
-curl -fL -H "Authorization: Bearer $REGISTRY_TOKEN" "$REGISTRY_URL/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:linux&label=arch:x86_64" -o config-vault && chmod +x config-vault
+curl -fL "https://opensource-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:linux&label=arch:x86_64" -o config-vault && chmod +x config-vault
 ```
 
-The redirect goes to a short-lived presigned URL; `curl -L` does not send the `Authorization` header to that host. A given version is `$REGISTRY_URL/generic/kduma%2Fconfig-vault-cli/<version>/<file>`.
-With the [`sreg` CLI](https://github.com/kduma-OSS/serverless-registry-cli): `sreg generic get kduma/config-vault-cli latest --label os=linux --label arch=x86_64 --sole --out ./`
-(`--login` signs in through the browser).
-
-Verify the download against `SHA256SUMS` of the same version:
+The answer redirects to a short-lived presigned URL (hence `-L`). A given version is `https://opensource-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/<version>/<file>`;
+verify the download against `SHA256SUMS` of the same version:
 
 ```bash
-curl -fL -H "Authorization: Bearer $REGISTRY_TOKEN" "$REGISTRY_URL/generic/kduma%2Fconfig-vault-cli/<version>/SHA256SUMS" -o SHA256SUMS
+curl -fL "https://opensource-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/<version>/SHA256SUMS" -o SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
 On Windows (PowerShell):
 
 ```powershell
-Invoke-WebRequest -Uri "$env:REGISTRY_URL/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:windows&label=arch:x86_64" -Headers @{Authorization = "Bearer $env:REGISTRY_TOKEN"} -OutFile config-vault.exe
+Invoke-WebRequest -Uri "https://opensource-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:windows&label=arch:x86_64" -OutFile config-vault.exe
 ```
+
+From the registry itself (not the mirror) the same paths need a token with the `read` role (`-H "Authorization: Bearer <read-token>"`; `curl -L` does not send it on to the
+presigned URL), or the [`sreg` CLI](https://github.com/kduma-OSS/serverless-registry-cli): `sreg generic get kduma/config-vault-cli latest --label os=linux --label arch=x86_64 --sole --out ./`
+(`--login` signs in through the browser).
 
 - The binary does not contain `age`. `age` (and `age-plugin-yubikey` for YubiKeys) are separate programs, found on `PATH`; see [The age envelope and identities.txt](#the-age-envelope-and-identitiestxt).
 - macOS: a file downloaded by a browser is quarantined, and Gatekeeper refuses to run it: `xattr -d com.apple.quarantine config-vault`. Downloads with `curl` are not affected.
@@ -75,6 +74,7 @@ Invoke-WebRequest -Uri "$env:REGISTRY_URL/generic/kduma%2Fconfig-vault-cli/lates
 - Key commands (`VAULT_DECRYPTION_KEY_COMMAND` and the others) run through `cmd.exe`.
 - There are no POSIX file modes: `identities.txt` relies on the ACL of the user's profile, not on `0600`.
 - The user configuration is in `%APPDATA%\config-vault\`, used when neither `XDG_CONFIG_HOME` nor `HOME` is set.
+- Started through a short (8.3) path, the binary runs as two processes: the outer one starts the inner one by the long path and waits. Killing only the outer PID leaves the inner one running.
 
 ## Usage
 
@@ -481,7 +481,8 @@ and timestamps, so it is reproducible too). The zip is what the release publishe
 
 A native binary is `micro.sfx` (static-php-cli's self-extracting PHP runtime, with the PHP version and extensions of `bin/micro.env`) with the PHAR appended.
 Versions, checksums and extensions are set only in `bin/micro.env`. The PHAR is the same one the Composer package ships. Its stub (`stub.php`) is Box's generated one plus one case: micro hides its runtime only for files
-opened by exactly its own path, so a binary started through a Windows 8.3 short path (`C:\Users\RUNNER~1\...`) starts itself again by the long path.
+opened by exactly its own path, so a binary started through a Windows 8.3 short path (`C:\Users\RUNNER~1\...`) starts itself again by the long path, as a second process (the guard `CONFIG_VAULT_LONG_PATH` is passed to that child only and removed from the environment at once, so programs the application starts
+see none of it).
 
 ```bash
 bin/build-micro linux-x86_64                    # on a Linux x86_64 host: build/micro/linux-x86_64/micro.sfx
@@ -507,9 +508,9 @@ The editor's age-plugin shims run the program with the hidden entry argument `--
 with that argument (`app/Support/Standalone.php` tells a native binary from `php`).
 
 CI: `.github/actions/micro-sfx` restores `micro.sfx` from the Actions cache, keyed on `bin/micro.env` and `bin/build-micro`, and builds it on a miss.
-`.github/workflows/micro-cache.yml` builds them on `main` when the recipe changes and weekly, because entries saved on `main` are the ones pull requests and tag runs can read, and an entry unused for 7 days is evicted.
-`tests.yml` (job `cli-binary`) builds and smoke-tests linux-x86_64, macos-arm64 and windows-x64 on every push and pull request, and runs the PHAR tests against the binary on Linux and macOS.
-The `config-vault-cli-binary` job of `release.yml` builds all five on a release tag. The target-to-runner map is repeated in these three workflows and must stay in sync.
+`.github/workflows/micro-cache.yml` builds them on `main` when the recipe changes and twice a week, because entries saved on `main` are the ones pull requests and tag runs can read, and an entry unused for 7 days is evicted.
+`tests.yml` (job `cli-binary`) builds and smoke-tests all five targets on every push and pull request (so no target is first built on a release), and runs the PHAR tests against the binary on Linux and macOS.
+The `config-vault-cli-binary` job of `release.yml` builds all five on a release tag. The target-to-runner map is repeated in these three workflows (the macOS arm64 runner is pinned to `macos-15`, not `macos-latest`: a drifting image would change the minimum macOS of the binary without changing the cache key) and must stay in sync.
 
 To bump static-php-cli, PHP or the extensions, edit `bin/micro.env`: `SPC_VERSION` with all five `SPC_SHA256_*` (the digests GitHub shows for the release assets), `PHP_VERSION`,
 and `MICRO_EXTENSIONS_UNIX` / `MICRO_EXTENSIONS_WINDOWS`. The cache key hashes that file, so the next CI run builds the five `micro.sfx` files again by itself (about 18 minutes each).

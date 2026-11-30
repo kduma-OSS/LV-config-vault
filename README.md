@@ -103,9 +103,12 @@ What happens:
    not committed, so it cannot be published with `path`, which packages committed files with `git archive`).
    A hand-pushed tag `git push origin vX.Y.Z-<package>` triggers the same workflow. Re-running is safe (`skip-existing`; the Release is created once).
 
-The `vX.Y.Z-config-vault-cli` tag also runs `config-vault-cli-binary`, one runner per target (linux-x86_64, linux-aarch64, macos-x86_64, macos-arm64, windows-x64), which builds each native binary and smoke-tests it.
-`config-vault-cli-binary-publish` publishes the five binaries and `SHA256SUMS` as the generic package `kduma/config-vault-cli`, and only when all five passed. The Composer publish does not wait for them.
-A failed binary job can be re-run with "Re-run failed jobs"; files already published are skipped.
+The `vX.Y.Z-config-vault-cli` tag runs three jobs after `config-vault-cli-phar` (builds and smoke-tests the PHAR, keeps it and the Composer zip as artifacts for 7 days): `config-vault-cli` (Composer publish and GitHub Release),
+and `config-vault-cli-binary`, one runner per target (linux-x86_64, linux-aarch64, macos-x86_64, macos-arm64, windows-x64), which builds each native binary and smoke-tests it.
+`config-vault-cli-binary-publish` publishes `SHA256SUMS` first, then the five binaries, as the generic package `kduma/config-vault-cli`, and only when all five passed.
+The binary jobs no longer depend on the Composer publish: both need only the PHAR job, so a Composer or GitHub Release hiccup does not block the binaries (and the other way round).
+A failed job is completed with "Re-run failed jobs": it reuses the artifacts of this run (so the bytes match `SHA256SUMS`) and files already published are skipped, but the registry accepts new files
+for a version only within its `APPEND_WINDOW_HOURS` (24 h by default). Never use "Re-run all jobs" after a partial publish: it rebuilds the binaries, and their checksums would differ from the published `SHA256SUMS`.
 
 **Shared line:** published so far: `config-vault` and `laravel-config-vault` at `0.1.0`, `vite-plugin-config-vault` at `0.0.2`; `config-vault-cli` is not published yet. A package that has never been tagged joins the shared line: `patch` gives it `X.Y.0` of the highest tag, `minor` and `major` give it the shared version like everyone else.
 
@@ -184,12 +187,10 @@ npm does not support credentials in the URL.
 
 ### Generic (CLI binaries)
 
-The native `config-vault` binaries are the generic package `kduma/config-vault-cli`, read with the same `read` token:
+The native `config-vault` binaries are the generic package `kduma/config-vault-cli`; the public mirror `https://opensource-registry.duma.dev` serves them without a token:
 
 ```bash
-export REGISTRY_URL=https://<registry>
-export REGISTRY_TOKEN=<read-token>
-curl -fL -H "Authorization: Bearer $REGISTRY_TOKEN" "$REGISTRY_URL/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:linux&label=arch:x86_64" -o config-vault && chmod +x config-vault
+curl -fL "https://opensource-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:linux&label=arch:x86_64" -o config-vault && chmod +x config-vault
 ```
 
 Other platforms, specific versions, checksums and the notes for the binaries are in the [CLI README](packages/config-vault-cli/README.md#standalone-binary-no-php).
