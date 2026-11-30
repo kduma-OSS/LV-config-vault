@@ -6,11 +6,13 @@ namespace KDuma\LaravelConfigVault\Commands;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Env;
+use KDuma\ConfigVault\AccessManager;
 use KDuma\ConfigVault\AgeEnvelope;
 use KDuma\ConfigVault\AgeIdentities;
 use KDuma\ConfigVault\Exporter;
 use KDuma\ConfigVault\KeyManager;
 use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Recipients;
 use KDuma\ConfigVault\UserConfig;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
@@ -75,6 +77,53 @@ abstract class VaultCommand extends Command
     protected function keyManager(): KeyManager
     {
         return new KeyManager($this->vault(), $this->resolver(), $this->editor());
+    }
+
+    protected function access(): AccessManager
+    {
+        return new AccessManager($this->vault(), $this->keyManager(), $this->resolver());
+    }
+
+    /**
+     * Prints the COMPLETE list of recipients a re-wrap would produce and asks before it happens: the recipients manifest is
+     * an unauthenticated repository file, this list is the safeguard. Returns false (nothing may be written) when declined,
+     * or when it cannot ask (--no-interaction) and $force is not given.
+     */
+    protected function confirmRecipients(string $env, Recipients $recipients, bool $force = false, bool $fromManifest = false, bool $canForce = true): bool
+    {
+        $this->newLine();
+        $this->line(sprintf('Recipients that will be able to read the private key of "%s" (%d):', $env, $recipients->count()));
+        $width = max(array_map(strlen(...), array_map(strval(...), array_keys($recipients->all()))));
+
+        foreach ($recipients->all() as $name => $recipient) {
+            $this->line('  '.OutputSafe::message(str_pad((string) $name, $width).'  '.$recipient));
+        }
+
+        if ($fromManifest) {
+            $this->line(sprintf('The list comes from vault/%s.recipients.json as it is committed; review its git diff like a permission change.', $env));
+        }
+
+        $this->newLine();
+
+        if ($force) {
+            return true;
+        }
+
+        if (! $this->input->isInteractive()) {
+            $this->components->error($canForce
+                ? 'Cannot ask for confirmation (--no-interaction). Review the list above and pass --force to re-wrap; nothing was written.'
+                : 'Cannot ask for confirmation (--no-interaction) and this command has no way to skip it: run it interactively; nothing was written.');
+
+            return false;
+        }
+
+        if (! $this->confirm(sprintf('Re-wrap the private key of "%s" for exactly these %d recipient(s)?', $env, $recipients->count()))) {
+            $this->components->warn('Aborted, nothing was written.');
+
+            return false;
+        }
+
+        return true;
     }
 
     protected function exporter(): Exporter

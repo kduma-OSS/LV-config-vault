@@ -254,7 +254,7 @@ it('leaves everything untouched when age fails during rotation', function (): vo
         vaultRemoveFakeAge($bin);
     }
 
-    expect($snapshot())->toBe($before)->and(glob($dir.'/.vault-*'))->toBe([]);
+    expect($snapshot())->toBe($before)->and(array_values(array_diff(glob($dir.'/.vault-*'), [$dir.'/.vault-lock'])))->toBe([]);
 });
 
 it('tells how to recover when writing fails halfway', function (): void {
@@ -278,7 +278,7 @@ it('removes the old key backup and leaves no temporary files after a successful 
     $this->artisan('vault:keys', ['env' => 'staging', '--rotate' => true])->assertSuccessful();
 
     expect(file_exists($dir.'/staging.decrypt.key.bak'))->toBeFalse()
-        ->and(glob($dir.'/.vault-*'))->toBe([]);
+        ->and(array_values(array_diff(glob($dir.'/.vault-*'), [$dir.'/.vault-lock'])))->toBe([]);
 });
 
 it('rejects an age recipient with a trailing newline', function (): void {

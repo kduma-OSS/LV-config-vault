@@ -11,7 +11,7 @@ use Symfony\Component\Process\ExecutableFinder;
  */
 final readonly class Age
 {
-    public const string RECIPIENT_PATTERN = '/^(age1[a-z0-9]+|ssh-\S+ \S+)\z/';
+    public const string RECIPIENT_PATTERN = '/^(age1[a-z0-9]+|ssh-[a-z0-9-]+ [A-Za-z0-9+\/=]+)\z/';
 
     /** Path of the age binary, null when it is not installed. */
     public static function find(): ?string

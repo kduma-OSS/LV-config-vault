@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace KDuma\LaravelConfigVault;
 
 use Illuminate\Support\ServiceProvider;
+use KDuma\LaravelConfigVault\Commands\AccessCommand;
 use KDuma\LaravelConfigVault\Commands\CheckCommand;
 use KDuma\LaravelConfigVault\Commands\CommentCommand;
 use KDuma\LaravelConfigVault\Commands\EditCommand;
@@ -29,6 +30,7 @@ class ConfigVaultServiceProvider extends ServiceProvider
         if ($this->app->runningInConsole()) {
             $this->commands([
                 KeysCommand::class,
+                AccessCommand::class,
                 SetCommand::class,
                 CommentCommand::class,
                 RemoveCommand::class,

@@ -180,7 +180,7 @@ Every separate command is a new process and asks for the PIN and a touch again; 
 
 ## Commands
 
-The commands only parse arguments, prompt and print; the work is done by the core services (`KeyManager`, `VaultWriter`, `VaultLister`, `Exporter`, `Vault`).
+The commands only parse arguments, prompt and print; the work is done by the core services (`KeyManager`, `AccessManager`, `VaultWriter`, `VaultLister`, `Exporter`, `Vault`).
 
 Commands print key names, never values (except `vault:export` and `vault:list --reveal`). `list`, `export`, `remove` and `comment` refuse an unknown environment.
 
@@ -218,6 +218,32 @@ outside a project too; the CLI's `config-vault yubikey` does the same).
 - `status` never touches the token and never runs `age-plugin-yubikey`: it prints the identities file (path, existence, a warning when its mode is looser than 0600 on POSIX), the stored identities
   (name, recipient when known, kind: YubiKey / age X25519 / other plugin; identity lines are never printed), whether `age` and `age-plugin-yubikey` are on `PATH` (with a warning when a
   plugin identity is stored but the plugin is missing: age then fails instead of trying your other identities) and the environments of the vault that have a `{env}.decrypt.key.age`.
+
+### `vault:access {action} {env} {args?*} [--force]`
+
+Named age recipients of an environment: who can read `{env}.decrypt.key.age`. They are listed in the committed `vault/{env}.recipients.json` (`{"version": 1, "envelope_sha256": "...", "recipients": {"name": "age1..."}}`,
+names `[a-z][a-z0-9._-]*`, sorted; the hash is the sha256 of the `.age` file) so "add a backup token" no longer means recalling the list from memory. The key pair, the secrets and the servers' `VAULT_DECRYPTION_KEY` never change.
+
+| Action | Does |
+| --- | --- |
+| `list {env}` | Names and recipients; warns when the hash does not match the envelope. Needs no key. |
+| `add {env} {name} {recipient}` | Adds a recipient. |
+| `remove {env} {name}` | Removes one (refuses the last; warns when one is left: no backup). Does not revoke it, see below. |
+| `init {env} {name=recipient}...` | Starts managing an environment. With an existing envelope (or a plain `.decrypt.key`, which is kept) it wraps the current key for the list; without a key pair it generates one and prints the private key once like `vault:keys --wrap-age`. Refuses when a manifest exists. |
+| `sync {env}` | Re-wraps for exactly the manifest's list (repair after an interrupted write or a merge conflict). |
+
+```bash
+php artisan vault:access production init krystian=age1yubikey1... krystian-backup=age1...   # migrate an existing envelope
+php artisan vault:access production add ci-bot age1...
+php artisan vault:access production remove krystian-backup
+```
+
+Every operation that re-wraps (`add`, `remove`, `init`, `sync`, and `vault:keys --rotate`/`--rewrap` of a managed environment) prints the **complete resulting list** (name and recipient) and asks for confirmation;
+`--force` skips the question. With `--no-interaction` and no `--force` it refuses, and declining writes nothing. `add`, `remove`, `sync` and `vault:keys` also say that the list comes from the manifest as committed. If the manifest changes while you are confirming, the command aborts without writing. The current key is resolved as usual (the age envelope may ask for a PIN or touch), age runs first and a failure changes nothing;
+then the envelope is written, then the manifest, under the vault lock. If that is interrupted (or a merge mixes two branches) `vault:check` reports a hash mismatch; `vault:access sync` repairs it.
+
+`vault:keys` and managed environments: `--rotate` and `--force` take the recipients from the manifest (no `--wrap-age` needed) and update the hash; an explicit `--wrap-age` is accepted only when it equals the manifest set,
+otherwise the command points here. `vault:keys` of a managed environment has no `--force`-style skip for the list: under `--no-interaction` it refuses ("run it interactively") and writes nothing. Environments without a manifest behave exactly as before. `vault:check` also reports a manifest without an envelope, an invalid manifest (including duplicate or unknown keys), an envelope changed outside `vault:access`, and a manifest edited without re-wrapping (the envelope header holds a different number of recipient stanzas than the manifest lists).
 
 ### `vault:set {env} {KEY} [{value}] [--variant=] [--plain] [--create] [--allow-empty] [--comment=]`
 
@@ -377,6 +403,8 @@ Every server needs `APP_ENV` (explicit), `VAULT_VARIANT` (if it has a variant) a
 php artisan vault:keys production --rotate --wrap-age=age1... --wrap-age=age1...
 ```
 
+For an environment managed by `vault:access` leave out `--wrap-age`: the recipients come from `vault/{env}.recipients.json`, you see the list and confirm it, and the hash in the manifest is updated.
+
 Rotation runs locally with the old key available. Order matters:
 
 1. Rotate, verify with `vault:list production --reveal`, commit the changed `vault/` files.
@@ -391,6 +419,9 @@ Rotation runs locally with the old key available. Order matters:
 - `vault:export` without `--output` and `vault:keys --show`/`--wrap-age` print secrets; do not run them in recorded terminals or CI logs.
 - Error messages contain key names and file names, never values or keys.
 - `~/.config/config-vault/identities.txt` holds secret identities (a YubiKey line is only a reference to the token): keep it at mode 0600, never commit it. The key read through the age envelope exists in memory of the command only, it is never written to disk or cached between commands; each command asks for the PIN and a touch again.
+- `vault/{env}.recipients.json` is a plain, unauthenticated repository file: whoever can push can add themselves, and the next `vault:access`/`--rotate` by an admin would wrap the key for them too. Review its diff like a permission change; the confirmation list printed before every re-wrap is the safeguard (read it, do not pass `--force` blindly in scripts).
+- Every command that re-wraps or reads the envelope asks for the PIN and a touch of the token again (nothing is cached between processes); use the TUI or the editor for a series of reads.
+- After `vault:access remove` the old envelope stays in git history and the removed identity can still decrypt it: rotate (`vault:keys --rotate`) after a lost or compromised key.
 - The application boot and the runtime never run `age` or touch the token.
 - The sealed box gives confidentiality for anyone with the public key, not authenticity: whoever can push to the repository can replace a value. Review changes of `vault/` like code.
 

@@ -21,13 +21,21 @@ final readonly class KeyManager
     /**
      * @param  list<string>  $ageRecipients  when given, the private key is stored only age-encrypted ({env}.decrypt.key.age)
      * @param  (\Closure(): bool)|null  $confirmOverwrite  asked before --force overwrites an existing pair (false aborts, nothing is written)
+     * @param  Recipients|null  $managed  the manifest of the environment: its recipients replace $ageRecipients and the manifest is rewritten with the new envelope hash
      * @return KeyResult|null null when the overwrite was not confirmed
      *
      * @throws VaultException on every precondition that is not met
      */
-    public function generate(string $env, bool $rotate = false, bool $force = false, array $ageRecipients = [], ?\Closure $confirmOverwrite = null): ?KeyResult
+    public function generate(string $env, bool $rotate = false, bool $force = false, array $ageRecipients = [], ?\Closure $confirmOverwrite = null, ?Recipients $managed = null): ?KeyResult
     {
         $vault = $this->vault;
+
+        if ($managed !== null) {
+            $ageRecipients = $managed->values();
+        } else {
+            $this->assertUnmanaged($env);
+        }
+
         $publicPath = $vault->publicKeyPath($env);
         $exists = is_file($publicPath);
         $age = null;
@@ -54,6 +62,23 @@ final readonly class KeyManager
             }
         }
 
+        $vault->ensureGitignore(); // before any private key lands in the directory, and before the lock file is created
+        $lock = VaultLock::acquire($vault->directory());
+
+        try {
+            return $this->write($env, $rotate, $exists, $ageRecipients, $age, $managed);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * @param  list<string>  $ageRecipients
+     */
+    private function write(string $env, bool $rotate, bool $exists, array $ageRecipients, ?string $age, ?Recipients $managed): KeyResult
+    {
+        $vault = $this->vault;
+        $publicPath = $vault->publicKeyPath($env);
         $pair = KeyPair::generate();
         $decryptPath = $vault->directory().'/'.$env.'.decrypt.key';
         $agePath = $decryptPath.'.age';
@@ -65,9 +90,9 @@ final readonly class KeyManager
             $wrapped !== null ? [$agePath, $wrapped, 0644] : [$decryptPath, $pair->secretKey()."\n", 0600],
             ...array_map(static fn (string $path, string $content): array => [$path, $content, null], array_keys($layers), $layers),
             [$publicPath, $pair->publicKey()."\n", 0644],
+            // last: an interruption leaves a hash mismatch that Vault::check() reports (and `vault:access sync` repairs)
+            ...($wrapped !== null && $managed !== null ? [[$vault->recipientsPath($env), $managed->render($wrapped), 0644]] : []),
         ];
-
-        $vault->ensureGitignore(); // before any private key lands in the directory
 
         $backup = $decryptPath.'.bak';
         $hadOldKey = is_file($decryptPath);
@@ -100,14 +125,36 @@ final readonly class KeyManager
 
     /**
      * Re-encrypts the current private key for a new set of age recipients (adds or removes a YubiKey) without
-     * rotating: the key pair, the layers and the secrets stay untouched.
+     * rotating: the key pair, the layers and the secrets stay untouched. Writes only the envelope, so it refuses
+     * environments with a recipients manifest: those go through {@see AccessManager}, which keeps the manifest in step.
      *
      * @param  list<string>  $ageRecipients  the complete new recipient set (at least one)
-     * @return string path of the written {env}.decrypt.key.age
      *
      * @throws VaultException on every precondition that is not met
      */
-    public function rewrap(string $env, array $ageRecipients, KeyResolver $keys): string
+    public function rewrap(string $env, array $ageRecipients, KeyResolver $keys): WrappedKey
+    {
+        $this->assertUnmanaged($env);
+        $pair = $this->resolveKey($env, $ageRecipients, $keys); // may wait for a PIN or touch: not under the lock
+        $this->vault->ensureGitignore();
+        $lock = VaultLock::acquire($this->vault->directory());
+
+        try {
+            return $this->writeEnvelope($env, $this->wrapCurrent($env, $ageRecipients, $keys, $pair));
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Checks the preconditions of a re-wrap and looks up the current private key (which may prompt for a PIN or touch,
+     * so callers do it before they take the {@see VaultLock}).
+     *
+     * @param  list<string>  $ageRecipients
+     *
+     * @throws VaultException
+     */
+    public function resolveKey(string $env, array $ageRecipients, KeyResolver $keys): KeyPair
     {
         $vault = $this->vault;
 
@@ -119,19 +166,47 @@ final readonly class KeyManager
             throw new VaultException('Re-wrapping needs at least one age recipient (age1...).');
         }
 
-        $age = $this->requireAge($ageRecipients);
-        $pair = $keys->resolve($env) ?? throw VaultException::missingKeyForRewrap($env, $keys->ignoredGenericKey($env), $keys->envelopeNeedsSetup($env));
-        $wrapped = $this->wrapWithAge($age, $ageRecipients, $pair);
+        $this->requireAge($ageRecipients);
+
+        return $keys->resolve($env) ?? throw VaultException::missingKeyForRewrap($env, $keys->ignoredGenericKey($env), $keys->envelopeNeedsSetup($env));
+    }
+
+    /**
+     * Wraps the current private key for the recipients and returns the armored envelope. Nothing is written.
+     *
+     * @param  list<string>  $ageRecipients  the complete recipient set (at least one)
+     * @param  KeyPair|null  $pair  the key from {@see self::resolveKey()}; looked up here when null
+     * @return string the content of {env}.decrypt.key.age
+     *
+     * @throws VaultException on every precondition that is not met, or when age fails
+     */
+    public function wrapCurrent(string $env, array $ageRecipients, KeyResolver $keys, ?KeyPair $pair = null): string
+    {
+        $pair ??= $this->resolveKey($env, $ageRecipients, $keys);
+        $wrapped = $this->wrapWithAge($this->requireAge($ageRecipients), $ageRecipients, $pair);
 
         if (! str_contains($wrapped, '-----BEGIN AGE ENCRYPTED FILE-----')) {
             throw new VaultException('Vault: age did not produce an armored encrypted file.');
         }
 
-        $path = $vault->directory().'/'.$env.'.decrypt.key.age';
-        $vault->ensureGitignore();
+        return $wrapped;
+    }
+
+    private function assertUnmanaged(string $env): void
+    {
+        if (is_file($this->vault->recipientsPath($env))) {
+            throw new VaultException(sprintf('Vault: vault/%s.recipients.json exists, so the recipients of "%s" are managed: change them with `vault:access` (AccessManager), rotate with the manifest.', $env, $env));
+        }
+    }
+
+    /** Writes {env}.decrypt.key.age; the caller holds the {@see VaultLock}. */
+    public function writeEnvelope(string $env, string $wrapped): WrappedKey
+    {
+        $path = $this->vault->directory().'/'.$env.'.decrypt.key.age';
+        $this->vault->ensureGitignore();
         AtomicFile::write($path, $wrapped, 0644);
 
-        return $path;
+        return new WrappedKey($path, $wrapped);
     }
 
     /**

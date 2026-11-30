@@ -134,7 +134,7 @@ jobs:
           vendor/bin/config-vault check
           vendor/bin/config-vault list --format=json --no-ansi > commands.json
           jq -r '.commands[] | select(.hidden == false) | .name' commands.json > actual-commands
-          printf '%s\n' check comment completion edit export help keys list remove set show tui yubikey > expected-commands
+          printf '%s\n' access check comment completion edit export help keys list remove set show tui yubikey > expected-commands
           diff -u expected-commands actual-commands
 
       - name: Install the published archive next to laravel/framework

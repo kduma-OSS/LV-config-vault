@@ -17,6 +17,7 @@ use KDuma\ConfigVault\Layer\ValueMode;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use KDuma\ConfigVault\VaultFileEditor;
+use KDuma\ConfigVault\VaultLock;
 
 /** Renders the changes per file, checks the result on a temporary copy of the vault and writes it atomically. Only problems that the vault does not have yet block a save. */
 final readonly class SavePlan
@@ -60,7 +61,7 @@ final readonly class SavePlan
      */
     public function save(array $etags, ChangeSet $changes): SaveResult
     {
-        $lock = $this->lock();
+        $lock = VaultLock::acquire($this->vault->directory());
 
         try {
             [$rendered, , $new] = $this->render($etags, $changes);
@@ -73,31 +74,10 @@ final readonly class SavePlan
             ($this->beforeWrite)?->__invoke();
             $this->writeAll($rendered);
         } finally {
-            flock($lock, LOCK_UN);
-            fclose($lock);
+            $lock->release();
         }
 
         return new SaveResult(array_column($rendered, 'file'));
-    }
-
-    /**
-     * Exclusive lock that serialises saves of one vault. The file is never deleted (that would race); `.vault-*` is gitignored.
-     *
-     * @return resource
-     */
-    private function lock()
-    {
-        $handle = @fopen($this->vault->directory().'/.vault-lock', 'c');
-
-        if ($handle === false || ! flock($handle, LOCK_EX)) {
-            if (is_resource($handle)) {
-                fclose($handle);
-            }
-
-            throw new VaultException('Vault: cannot lock the vault for saving; nothing was saved.');
-        }
-
-        return $handle;
     }
 
     /**

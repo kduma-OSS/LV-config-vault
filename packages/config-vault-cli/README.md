@@ -30,6 +30,11 @@ config-vault keys dev                         # generate the key pair of the "de
 config-vault keys production --wrap-age=age1...   # private key only as age-encrypted file, printed once
 # (an empty --wrap-age= value, e.g. an unset variable, is an error and writes nothing)
 config-vault keys production --rewrap --wrap-age=age1yubikey1... --wrap-age=age1backup...   # add/remove a YubiKey: same key pair, new recipient set
+config-vault access list production           # names and recipients of vault/production.recipients.json (warns on a hash mismatch, needs no key)
+config-vault access init production krystian=age1yubikey1... backup=age1...   # name an existing envelope's recipients (or generate the key pair)
+config-vault access add production ci-bot age1...      # prints the complete resulting list and asks; --force skips the question
+config-vault access remove production backup           # does not revoke: rotate after a loss
+config-vault access sync production           # repair after an interrupted write or a merge conflict
 config-vault keys dev --rotate                # new key pair, re-encrypts every layer of the environment
 # --rewrap re-encrypts the current private key (resolved as usual, may ask for a YubiKey PIN/touch) for ALL the recipients given,
 # so a backup YubiKey = list every key's recipient (`age-plugin-yubikey --list`). Removing a recipient does not revoke it (git history):
@@ -64,6 +69,7 @@ The editor sends an in-memory page key in the `X-Vault-Page` header alongside it
 | Command | Same as | Description |
 | --- | --- | --- |
 | `keys` | `vault:keys` | Generate (or rotate) the key pair of an environment |
+| `access` | `vault:access` | Named age recipients of an environment (`list`, `add`, `remove`, `init`, `sync`); every re-wrap shows the full list and asks (`--force` skips; refuses with `--no-interaction` otherwise) |
 | `set` | `vault:set` | Set a value (encrypted unless `--plain`); `--comment=` sets, changes (empty: removes) or keeps the comment |
 | `comment` | `vault:comment` | Set, change or remove the comment of a variable in one layer (the value is not touched, no private key needed) |
 | `remove` | `vault:remove` | Remove a value from a layer, with the comment lines directly above it |
