@@ -151,14 +151,17 @@ through `Illuminate\Support\Env`, so real env and `.env` both work.
 ### The age envelope is read only by the CLI
 
 `vault/{env}.decrypt.key.age` (the private key wrapped for [age](https://github.com/FiloSottile/age) recipients, e.g. a YubiKey) is read only by the
-standalone CLI, with the identities of your user. Neither the application boot nor this package's commands read it, so `artisan serve`, php-fpm, queue workers
-and `migrate` never wait for a PIN or a touch, and `vault:list --reveal`, `vault:export` and `vault:check --decrypt` need one of the other sources above.
+standalone CLI, with the identities of your user. Neither the application boot nor this package's commands discover or read it on their own, so the envelope never makes `artisan serve`, php-fpm, queue workers
+or `migrate` wait for a PIN or a touch, and `vault:list --reveal`, `vault:export` and `vault:check --decrypt` need one of the other sources above.
 
 A key command is the way to get a wrapped key into those commands without the CLI, for example (in a local `.env`, never committed):
 
 ```dotenv
 VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION="age -d -i ~/.config/age/yubikey-identity.txt vault/production.decrypt.key.age"
 ```
+
+A key command runs wherever the key is needed: at boot (whenever an encrypted value is loaded) and in the commands above. One that talks to a YubiKey, like this
+example, blocks until the PIN or touch is given (up to its timeout), so use it only on a developer machine, never for unattended servers, queue workers or CI.
 
 The envelope format, the recipients and the YubiKey setup are described in the [CLI README](../config-vault-cli/README.md).
 
@@ -280,7 +283,7 @@ Run it in the project directory (the one that contains `vault/`). `vendor/bin/co
 | `php artisan vault:edit` | `vendor/bin/config-vault edit` |
 | `php artisan vault:tui` | `vendor/bin/config-vault tui` |
 
-`vault:set`, `vault:comment`, `vault:remove`, `vault:export` and `vault:check` keep their names in the CLI too. The CLI's `show` is the equivalent of `vault:list`.
+The day-to-day commands exist in the CLI too, without the `vault:` prefix: `set`, `comment`, `remove`, `export` and `check` (e.g. `vendor/bin/config-vault set production NAME`), and `show` is the equivalent of `vault:list`.
 
 The CLI works on the same vault files and accepts the same key sources, plus the age envelope. Its full reference is the [CLI README](../config-vault-cli/README.md).
 
@@ -357,7 +360,7 @@ Order matters:
   Only the CLI reads it.
 - `vault/{env}.recipients.json` is a plain, unauthenticated repository file: whoever can push can add themselves, and the next `config-vault access` or `keys --rotate` by an admin would wrap the key for them too. Review its diff like a permission change; the confirmation list the CLI prints before every re-wrap is the safeguard (read it, do not pass `--force` blindly in scripts).
 - After `config-vault access remove` the old envelope stays in git history and the removed identity can still decrypt it: rotate (`config-vault keys --rotate`) after a lost or compromised key.
-- The application boot and this package's commands never run `age` or touch a token.
+- The application boot and this package's commands never read the age envelope or run `age` on their own; only a key command you configure (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`) runs a process, and one that uses a YubiKey can block until the PIN or touch is given.
 - The sealed box gives confidentiality for anyone with the public key, not authenticity: whoever can push to the repository can replace a value. Review changes of `vault/` like code.
 
 ## Upgrading to 0.4.0

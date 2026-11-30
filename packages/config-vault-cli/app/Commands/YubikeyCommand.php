@@ -129,7 +129,7 @@ class YubikeyCommand extends AuthoringCommand
             foreach ($selected as $identity) {
                 if ($identity->recipient !== null && ! in_array($identity->recipient, $granted, true)) {
                     $granted[] = $identity->recipient;
-                    $this->line(sprintf('  config-vault access <env> add %s %s', OutputSafe::message($identity->label()), OutputSafe::message($identity->recipient)));
+                    $this->line(sprintf('  config-vault access add <env> %s %s', OutputSafe::message($identity->label()), OutputSafe::message($identity->recipient)));
                 }
             }
 

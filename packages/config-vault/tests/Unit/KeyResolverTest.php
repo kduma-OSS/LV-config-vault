@@ -247,6 +247,11 @@ final class FakeKeyEnvelope implements KeyEnvelope
         return $this->usable;
     }
 
+    public function setupHint(string $env): string
+    {
+        return " fake setup hint for {$env}.";
+    }
+
     public function decrypt(string $env): string
     {
         $command = $this->start($env);
@@ -334,9 +339,13 @@ describe('envelope', function (): void {
         expect($resolver->resolve('local'))->toBeNull()
             ->and($envelope->starts)->toBe(0)
             ->and($resolver->envelopeNeedsSetup('local'))->toBeTrue()
-            ->and(VaultException::missingKey('local', ['A'], false, true)->getMessage())->toContain('config-vault yubikey setup')->toContain('VAULT_DECRYPTION_KEY_COMMAND_LOCAL')
-            ->and(VaultException::missingKeyForRewrap('local', false, true)->getMessage())->toContain('config-vault yubikey setup')
-            ->and(VaultException::missingKey('local', ['A'])->getMessage())->not->toContain('yubikey');
+            ->and($resolver->envelopeHint('local'))->toBe(' fake setup hint for local.')
+            ->and(VaultException::missingKey('local', ['A'], false, $resolver->envelopeHint('local'))->getMessage())->toContain('fake setup hint for local.')->not->toContain('standalone CLI')
+            ->and(VaultException::missingKeyForRewrap('local', false, $resolver->envelopeHint('local'))->getMessage())->toContain('fake setup hint for local.')
+            ->and(VaultException::missingKey('local', ['A'])->getMessage())->not->toContain('yubikey')
+            ->and((new KeyResolver($this->dir, ($this->reader)([])))->envelopeHint('local'))
+            ->toContain('only the standalone CLI (`config-vault`) reads it')->toContain('VAULT_DECRYPTION_KEY_COMMAND_LOCAL')
+            ->and((new KeyResolver($this->dir, ($this->reader)([])))->envelopeHint('other'))->toBeNull();
     });
 
     it('drops a memoized null when the envelope is enabled', function (): void {

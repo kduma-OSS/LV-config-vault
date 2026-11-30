@@ -92,7 +92,7 @@ final readonly class Recipients
         try {
             $data = json_decode($content, false, 8, JSON_THROW_ON_ERROR);
         } catch (\JsonException) {
-            throw VaultException::invalidFile($file, 'not valid JSON (a merge conflict? fix it, then run `config-vault access sync`)');
+            throw VaultException::invalidFile($file, 'not valid JSON (a merge conflict? fix it, then run `config-vault access sync <env>`)');
         }
 
         if (! $data instanceof \stdClass) {
@@ -280,7 +280,7 @@ final readonly class Recipients
     public static function consistencyProblem(string $env, Recipients $recipients, string $envelopePath): ?string
     {
         if (! is_file($envelopePath)) {
-            return sprintf('Vault: %s.recipients.json exists but %s.decrypt.key.age does not (run `config-vault access sync`, or init again after deleting the manifest).', $env, $env);
+            return sprintf('Vault: %s.recipients.json exists but %s.decrypt.key.age does not (run `config-vault access sync %s`, or init again after deleting the manifest).', $env, $env, $env);
         }
 
         $envelope = (string) file_get_contents($envelopePath);
@@ -308,7 +308,7 @@ final readonly class Recipients
         // grant access to whatever the list says, so the advice is to review first, not to sync.
         return 'Vault: '.implode('; ', $problems).($stanzaMismatch
             ? sprintf('. Review vault/%s.recipients.json and its git history (git log -p) before any re-wrap; it may have been edited to add someone.', $env)
-            : sprintf('; review the change, then run `config-vault access sync`.'));
+            : sprintf('; review the change, then run `config-vault access sync %s`.', $env));
     }
 
     /**

@@ -113,7 +113,7 @@ it('saves the only identity without asking in non-interactive mode and prints th
     $this->artisan('yubikey', ['--no-interaction' => true])
         ->expectsOutputToContain('yubikey-111-slot1: saved.')
         ->expectsOutputToContain('Identity file: '.ykIdentitiesPath())
-        ->expectsOutputToContain('config-vault access <env> add yubikey-111-slot1 '.YK_REC_1)
+        ->expectsOutputToContain('config-vault access add <env> yubikey-111-slot1 '.YK_REC_1)
         ->expectsOutputToContain('(environments without vault/{env}.recipients.json: config-vault keys <env> --rewrap --wrap-age=<every recipient>)')
         ->assertSuccessful();
 
@@ -349,8 +349,8 @@ it('prints one config-vault access example per saved recipient in the setup outp
     VaultTestYubikeyCommand::$choose = fn (array $options): array => array_keys($options);
 
     $this->artisan('yubikey')
-        ->expectsOutputToContain('config-vault access <env> add yubikey-111-slot1 '.YK_REC_1)
-        ->expectsOutputToContain('config-vault access <env> add yubikey-222-slot2 '.YK_REC_2)
+        ->expectsOutputToContain('config-vault access add <env> yubikey-111-slot1 '.YK_REC_1)
+        ->expectsOutputToContain('config-vault access add <env> yubikey-222-slot2 '.YK_REC_2)
         ->expectsOutputToContain('(environments without vault/{env}.recipients.json: config-vault keys <env> --rewrap --wrap-age=<every recipient>)')
         ->assertSuccessful();
 });

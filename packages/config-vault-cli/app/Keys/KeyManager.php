@@ -224,7 +224,7 @@ final readonly class KeyManager
 
         $this->requireAge($ageRecipients);
 
-        return $keys->resolve($env) ?? throw VaultException::missingKeyForRewrap($env, $keys->ignoredGenericKey($env), $keys->envelopeNeedsSetup($env));
+        return $keys->resolve($env) ?? throw VaultException::missingKeyForRewrap($env, $keys->ignoredGenericKey($env), $keys->envelopeHint($env));
     }
 
     /**

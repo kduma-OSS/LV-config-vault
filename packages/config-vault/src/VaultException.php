@@ -23,9 +23,9 @@ final class VaultException extends \RuntimeException
     /**
      * @param  list<string>  $keys
      * @param  bool  $genericIgnored  VAULT_DECRYPTION_KEY is set, but belongs to another key pair
-     * @param  bool  $envelopeSetup  vault/{env}.decrypt.key.age exists but the user's age identities are not available to read it
+     * @param  string|null  $envelopeHint  see KeyResolver::envelopeHint(): vault/{env}.decrypt.key.age exists but cannot be read here
      */
-    public static function missingKey(string $env, array $keys, bool $genericIgnored = false, bool $envelopeSetup = false): self
+    public static function missingKey(string $env, array $keys, bool $genericIgnored = false, ?string $envelopeHint = null): self
     {
         return new self(sprintf(
             'Vault: no decryption key for environment "%s", but these entries are encrypted: %s. '
@@ -37,12 +37,12 @@ final class VaultException extends \RuntimeException
             KeyResolver::variableSuffix($env),
             $env,
             $genericIgnored ? sprintf(' VAULT_DECRYPTION_KEY is set but does not match vault/%s.public.key.', $env) : '',
-            $envelopeSetup ? self::envelopeSetupHint($env) : '',
+            $envelopeHint ?? '',
         ));
     }
 
     /** Re-wrapping needs the current private key; unlike missingKey() no encrypted entries are involved. */
-    public static function missingKeyForRewrap(string $env, bool $genericIgnored = false, bool $envelopeSetup = false): self
+    public static function missingKeyForRewrap(string $env, bool $genericIgnored = false, ?string $envelopeHint = null): self
     {
         $suffix = KeyResolver::variableSuffix($env);
 
@@ -56,11 +56,12 @@ final class VaultException extends \RuntimeException
             $suffix,
             $env,
             $genericIgnored ? sprintf(' VAULT_DECRYPTION_KEY is set but does not match vault/%s.public.key.', $env) : '',
-            $envelopeSetup ? self::envelopeSetupHint($env) : '',
+            $envelopeHint ?? '',
         ));
     }
 
-    private static function envelopeSetupHint(string $env): string
+    /** The hint when the envelope exists but nothing here reads it (the application and `php artisan`: no envelope is ever set). */
+    public static function envelopeSetupHint(string $env): string
     {
         return sprintf(
             ' vault/%s.decrypt.key.age exists, but only the standalone CLI (`config-vault`) reads it (with your age or YubiKey identity; set it up with `config-vault yubikey setup`). The application and `php artisan vault:*` need VAULT_DECRYPTION_KEY_%s, a key command (VAULT_DECRYPTION_KEY_COMMAND_%s), VAULT_DECRYPTION_KEY or vault/%s.decrypt.key.',

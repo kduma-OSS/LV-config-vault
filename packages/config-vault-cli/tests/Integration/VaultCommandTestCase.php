@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Foundation\Console\Kernel as FoundationKernel;
 use Illuminate\Support\Env;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
@@ -37,7 +38,9 @@ function vaultTestSetup(): void
     app()->instance(Vault::class, new Vault($dir));
     app(Vault::class)->ensureGitignore();
     app()->forgetInstance(KeyResolver::class);
-    app(Kernel::class)->registerCommand(new VaultTestSetCommand);
+    $kernel = app(Kernel::class);
+    $kernel instanceof FoundationKernel || throw new LogicException('The console kernel is not the Foundation one');
+    $kernel->registerCommand(new VaultTestSetCommand);
     vaultTestStdin(null);
 
     // never read the developer's real ~/.config/config-vault
@@ -88,7 +91,7 @@ function vaultTestTeardown(): void
         vaultTestRemoveTree($dir.'-bin');
     }
 
-    if (is_string($dir) && str_contains($dir, 'vault-cmd-')) {
+    if (str_contains($dir, 'vault-cmd-')) {
         foreach (glob($dir.'/{,.}*', GLOB_BRACE) ?: [] as $file) {
             if (is_file($file)) {
                 unlink($file);

@@ -6,6 +6,7 @@ namespace Tests;
 
 use Illuminate\Console\Application as Artisan;
 use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Foundation\Application;
 use Laravel\Prompts\Prompt;
 use LaravelZero\Framework\Testing\TestCase as BaseTestCase;
@@ -36,7 +37,11 @@ abstract class TestCase extends BaseTestCase
         try {
             $app = require __DIR__.'/../bootstrap/app.php';
         } finally {
-            $argv === null ? $_SERVER['argv'] = [] : $_SERVER['argv'] = $argv;
+            if ($argv === null) {
+                unset($_SERVER['argv']);
+            } else {
+                $_SERVER['argv'] = $argv;
+            }
         }
 
         $app->make(Kernel::class)->bootstrap();
@@ -53,6 +58,10 @@ abstract class TestCase extends BaseTestCase
 
         // Prompt keeps its settings in statics: a command that ran through configurePrompts() leaves the console fallbacks on
         // (running unit tests), which would swallow the Prompt::fake() keys of a test that uses the real prompts.
+        if (! property_exists(Prompt::class, 'shouldFallback')) {
+            self::fail('Laravel Prompts changed: Prompt::$shouldFallback not found, update Tests\\TestCase');
+        }
+
         (new \ReflectionProperty(Prompt::class, 'shouldFallback'))->setValue(null, false); // fallbackWhen() can only switch it on
     }
 
@@ -61,8 +70,7 @@ abstract class TestCase extends BaseTestCase
         parent::tearDown();
 
         foreach (array_splice(self::$directories, 0) as $directory) {
-            @unlink($directory.'/.env');
-            @rmdir($directory);
+            (new Filesystem)->deleteDirectory($directory);
         }
     }
 }

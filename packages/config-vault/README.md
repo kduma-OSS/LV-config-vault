@@ -95,7 +95,7 @@ MAIL_PASSWORD=vault:v1:3fa9c1d2:5e884898:Z2VuZXJhdGVkLWNpcGhlcnRleHQ...
 3. `VAULT_DECRYPTION_KEY`: used only when it matches `{env}.public.key`, otherwise ignored (`ignoredGenericKey()` tells, for error messages),
 4. `vault/{env}.decrypt.key`,
 5. the **key envelope** (`KeyEnvelope`), only when an interactive tool has set one with `useEnvelope()`. The CLI sets one for `vault/{env}.decrypt.key.age`
-   (see the [CLI README](../config-vault-cli/README.md#the-age-envelope-and-identitiestxt)). The application boot never sets one, so a server, queue worker or `artisan serve` never waits for a token.
+   (see the [CLI README](../config-vault-cli/README.md#the-age-envelope-and-identitiestxt)). The application boot never sets one, so the envelope never makes a server, queue worker or `artisan serve` wait for a token (a key command, source 2, still runs whatever it is configured to run).
 
 `KeyEnvelope` is an interface (`usable()`, `decrypt()`, `start()`), so the core contains no age or YubiKey code: a tool implements it and calls
 `$keys->useEnvelope($envelope)`. `useEnvelope()` forgets memoized "no key" results, so a key not found at boot can still be found by the command that enables it.

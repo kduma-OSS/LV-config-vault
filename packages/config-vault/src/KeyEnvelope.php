@@ -13,6 +13,9 @@ interface KeyEnvelope
     /** True when the envelope of $env exists and can be tried here. */
     public function usable(string $env): bool;
 
+    /** What to do when the envelope of $env exists but cannot be used here (a sentence starting with a space, appended to the "no key" message). */
+    public function setupHint(string $env): string;
+
     /**
      * @return string the (trimmed) private key
      *

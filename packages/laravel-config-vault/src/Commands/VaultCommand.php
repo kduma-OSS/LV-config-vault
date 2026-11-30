@@ -48,7 +48,7 @@ abstract class VaultCommand extends Command
         return $this->laravel->make(KeyResolver::class);
     }
 
-    /** One line before a key command or the age envelope may prompt for a PIN or a touch; silent when the key is memoized already or nothing would run. */
+    /** One line before a key command may prompt for a PIN or a touch; silent when the key is memoized already or nothing would run. */
     protected function noteKeyResolution(string $env): void
     {
         $resolver = $this->resolver();

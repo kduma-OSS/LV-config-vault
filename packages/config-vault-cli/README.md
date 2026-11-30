@@ -98,7 +98,7 @@ vault, it works with every command. The **project directory** is the parent of t
 Same order as in Laravel (first match wins): `VAULT_DECRYPTION_KEY_{ENV}`, `VAULT_DECRYPTION_KEY_COMMAND_{ENV}`, `VAULT_DECRYPTION_KEY`,
 `vault/{env}.decrypt.key`, then `vault/{env}.decrypt.key.age` read with your age identities from `~/.config/config-vault/identities.txt`
 (`$XDG_CONFIG_HOME/config-vault/`, Windows `%APPDATA%\config-vault\`; a plain age identity file, for a YubiKey
-`config-vault yubikey setup` fills it for a YubiKey, or by hand `age-plugin-yubikey --identity >> ~/.config/config-vault/identities.txt` and `chmod 600`). The envelope may ask for a PIN or touch
+`config-vault yubikey setup` fills it, or by hand `age-plugin-yubikey --identity >> ~/.config/config-vault/identities.txt` and `chmod 600`). The envelope may ask for a PIN or touch
 once per command (nothing is cached on disk), `tui --reveal` and `edit --reveal` keep the key in memory. The variables come from the real environment or from the `.env` of the project, read exactly like
 `artisan` does (real environment variables win over `.env`, `.env.{APP_ENV}` is read too). `APP_ENV` and `VAULT_VARIANT` are the defaults
 of `check --decrypt`.
@@ -136,7 +136,7 @@ For an environment managed by `config-vault access` leave out `--wrap-age`: the 
 
 Order matters:
 
-1. Rotate, verify with `config-vault show production --reveal` (it needs a key source other than the age envelope, see [Private key sources](#where-the-private-key-comes-from)), commit the changed `vault/` files.
+1. Rotate, verify with `config-vault show production --reveal` (the CLI reads a new `{env}.decrypt.key.age` with your identities, so no other key source is needed), commit the changed `vault/` files.
 2. Merge or rebase branches that add secrets onto the rotated branch and run `config-vault check` (it detects ciphertexts of the old key).
 3. Pause auto-deploy, **first** set the new private key on the servers (old cached config keeps working), **then** deploy the rotated commit.
    The reverse order leaves a server with the new vault and the old key.
@@ -200,7 +200,7 @@ It is a per-user command: it needs no vault, no key and no environment (it works
   They are appended to `identities.txt` as `# name: yubikey-<serial>-slot<slot>`, `# recipient: age1yubikey1...` and the `AGE-PLUGIN-YUBIKEY-1...` line, existing entries
   untouched (the file is created with mode 0600).
   Then it prints the path of the file and your recipient(s) `age1yubikey1...` (public): send them to the vault admin, who grants access per environment with
-  `config-vault access <env> add yubikey-<serial>-slot<slot> age1yubikey1...` (one line per saved recipient). Environments without `vault/{env}.recipients.json`
+  `config-vault access add <env> yubikey-<serial>-slot<slot> age1yubikey1...` (one line per saved recipient). Environments without `vault/{env}.recipients.json`
   are re-wrapped with `config-vault keys <env> --rewrap --wrap-age=<every recipient>` (the complete set).
   When the token holds no age identity, it offers to run the plugin's own setup wizard (needs a terminal), then detects again.
   Ctrl+C or an empty selection saves nothing.
@@ -240,13 +240,15 @@ Creating it needs the `age` binary (`keys --wrap-age`, `access`, `keys --rewrap`
 - Every such command is a new process, so it asks for the PIN and the touch again; the key is not cached on disk. For many reads use `tui --reveal` or `edit --reveal`
   (one resolution, kept in memory).
 
-**The Laravel application never uses the envelope.** Neither the application boot nor `php artisan vault:*` read it, so `artisan serve`, php-fpm, queue workers and
-`migrate` never wait for a PIN or a touch. `vault:list --reveal`, `vault:export` and `vault:check --decrypt` need one of the other key sources, for example a key command
+**The Laravel application never uses the envelope.** Neither the application boot nor `php artisan vault:*` discover or read it, so the envelope never makes `artisan serve`, php-fpm,
+queue workers or `migrate` wait for a PIN or a touch. `vault:list --reveal`, `vault:export` and `vault:check --decrypt` need one of the other key sources, for example a key command
 in a local `.env` (never committed):
 
 ```dotenv
 VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION="age -d -i ~/.config/age/yubikey-identity.txt vault/production.decrypt.key.age"
 ```
+
+Such a key command also runs at boot whenever an encrypted value is loaded, and with a YubiKey it blocks until the PIN or touch is given: keep it to developer machines, never unattended servers, queue workers or CI.
 
 `gpg -d vault/production.decrypt.key.gpg`, `op read 'op://Vault/production/private-key'` and `security find-generic-password -s my-vault-production -w` work the same way.
 The key command runs in the background in the web editor, which asks for the PIN and the touch in the browser; other commands keep asking in the terminal.

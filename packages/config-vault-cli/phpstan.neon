@@ -14,5 +14,5 @@ parameters:
         - tests/Unit/Editor
         - tests/Unit/Keys
         - tests/Unit/Matrix
-        - tests/Integration
+        - tests/Integration/*Test.php
         - tests/Fixtures

@@ -36,7 +36,7 @@ class KeysCommand extends AuthoringCommand
 
         if ($managed !== null && $recipients !== [] && ! $managed->sameSet($recipients)) {
             $this->components->error(sprintf('The --wrap-age recipients differ from vault/%s.recipients.json.', $env));
-            $this->components->error('Change who has access with `config-vault access add|remove` (repair with `config-vault access sync`), then rotate or re-wrap without --wrap-age.');
+            $this->components->error(sprintf('Change who has access with `config-vault access add|remove %s <name> ...` (repair with `config-vault access sync %s`), then rotate or re-wrap without --wrap-age.', $env, $env));
 
             return self::FAILURE;
         }

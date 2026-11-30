@@ -267,7 +267,7 @@ final readonly class Vault
 
         if ($encrypted !== []) {
             $key = $keys->resolve($env)
-                ?? throw VaultException::missingKey($env, array_map(strval(...), array_keys($encrypted)), $keys->ignoredGenericKey($env), $keys->envelopeNeedsSetup($env));
+                ?? throw VaultException::missingKey($env, array_map(strval(...), array_keys($encrypted)), $keys->ignoredGenericKey($env), $keys->envelopeHint($env));
         }
 
         return array_map(

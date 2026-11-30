@@ -32,7 +32,7 @@ it('reveals through the age envelope and announces the prompt once', function ()
     expect(vaultTestAgeCalls())->toBe(1); // memoized in the shared resolver
 });
 
-it('gets the age envelope on a resolver made after the app boot, so a late-made key file is found', function (): void {
+it('enables the age envelope lazily on a resolver created after the app boot', function (): void {
     vaultTestEnvelope('staging', $this->pair);
     $resolver = app(KeyResolver::class);
     expect($resolver->hasEnvelope())->toBeTrue(); // bootstrap/app.php enables it lazily; the plugin boot never does
@@ -66,6 +66,7 @@ it('does not announce anything for a public export or without identities', funct
     $this->artisan('show', ['env' => 'staging', '--reveal' => true])
         ->doesntExpectOutputToContain('Resolving the private key')
         ->expectsOutputToContain('config-vault yubikey setup')
+        ->doesntExpectOutputToContain('php artisan')
         ->assertFailed();
 
     expect(vaultTestAgeCalls())->toBe(0);

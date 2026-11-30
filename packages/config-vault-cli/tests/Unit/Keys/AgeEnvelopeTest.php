@@ -71,7 +71,9 @@ it('does not run age without identities and points to the setup', function (): v
 
     expect($resolver->resolve('local'))->toBeNull()
         ->and(($this->calls)())->toBe(0)
-        ->and($resolver->envelopeNeedsSetup('local'))->toBeTrue();
+        ->and($resolver->envelopeNeedsSetup('local'))->toBeTrue()
+        ->and($resolver->envelopeHint('local'))->toContain('no age identity is set up')->toContain('config-vault yubikey setup')
+        ->not->toContain('php artisan');
 });
 
 it('fails clearly without the age binary', function (): void {

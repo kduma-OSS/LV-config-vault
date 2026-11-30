@@ -143,12 +143,27 @@ final class KeyResolver
         return ($this->envelope?->usable($env) ?? false) ? ['envelope', ''] : null;
     }
 
-    /** True when {env}.decrypt.key.age exists but cannot be read here (no envelope enabled or no identities): for the "no key" message. */
+    /** True when {env}.decrypt.key.age exists but cannot be read here (no envelope enabled or an unusable one). */
     public function envelopeNeedsSetup(string $env): bool
     {
-        return Vault::isValidName($env)
-            && is_file($this->vaultDirectory.'/'.$env.'.decrypt.key.age')
-            && ! ($this->envelope?->usable($env) ?? false);
+        return $this->envelopeHint($env) !== null;
+    }
+
+    /**
+     * For the "no key" message: null when there is no {env}.decrypt.key.age or the envelope can be used; otherwise why it cannot
+     * (the envelope's own setupHint(), or, without an envelope (the application, the plugin), that only the CLI reads it).
+     */
+    public function envelopeHint(string $env): ?string
+    {
+        if (! Vault::isValidName($env) || ! is_file($this->vaultDirectory.'/'.$env.'.decrypt.key.age')) {
+            return null;
+        }
+
+        if ($this->envelope === null) {
+            return VaultException::envelopeSetupHint($env);
+        }
+
+        return $this->envelope->usable($env) ? null : $this->envelope->setupHint($env);
     }
 
     /** Drops the memoized key pairs of $env (null = all), so the next resolve() looks the key up again (key commands run again). */

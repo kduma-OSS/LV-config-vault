@@ -46,6 +46,12 @@ final readonly class AgeEnvelope implements KeyEnvelope
         return $this->exists($env) && $this->identities->hasIdentities();
     }
 
+    /** usable() is false for an existing envelope only when there are no identities (a missing `age` binary fails later, in start()). */
+    public function setupHint(string $env): string
+    {
+        return sprintf(' vault/%s.decrypt.key.age exists but cannot be read here: no age identity is set up. Run `config-vault yubikey setup` (or add your age identity to identities.txt) and retry.', $env);
+    }
+
     /**
      * @return string the (trimmed) private key
      *
