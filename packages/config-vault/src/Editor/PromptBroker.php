@@ -141,9 +141,11 @@ final class PromptBroker
                     continue;
                 }
 
-                $real = realpath($dir.'/'.$file);
+                // Only the directory is resolved: the plugin keeps its own name (argv[0]), which a multi-call binary may depend on.
+                $directory = realpath($dir);
+                $real = $directory === false ? '' : $directory.'/'.$file;
 
-                if ($real === false || ! is_file($real) || ! is_executable($real)) {
+                if ($real === '' || ! is_file($real) || ! is_executable($real)) {
                     continue;
                 }
 

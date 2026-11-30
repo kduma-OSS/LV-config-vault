@@ -167,3 +167,33 @@ it('removes its directory when closed twice or destroyed', function (): void {
 
     expect(is_dir($dir))->toBeFalse();
 });
+
+it('keeps the name of a symlinked plugin: only its directory is resolved', function (): void {
+    $root = sys_get_temp_dir().'/cv-multi-'.bin2hex(random_bytes(4));
+    mkdir($root.'/real', 0777, true);
+    mkdir($root.'/bin');
+    file_put_contents($root.'/real/multicall', "#!/bin/sh\necho \"invoked as \$(basename \"\$0\")\"\n");
+    chmod($root.'/real/multicall', 0755);
+    symlink($root.'/real/multicall', $root.'/bin/age-plugin-multi');
+    symlink($root.'/real', $root.'/linked'); // a symlinked directory is resolved
+
+    $broker = PromptBroker::create();
+    $broker->environment(['PATH' => $root.'/bin:'.$root.'/linked']);
+    $shim = $broker->directory().'/bin/age-plugin-multi';
+
+    expect(file_get_contents($shim))->toContain(escapeshellarg(realpath($root.'/bin').'/age-plugin-multi'))->not->toContain('multicall');
+
+    $process = proc_open([$shim], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, ['PATH' => '/usr/bin:/bin']);
+    $output = stream_get_contents($pipes[1]);
+    proc_close($process);
+
+    expect(trim($output))->toBe('invoked as age-plugin-multi');
+
+    $broker->close();
+    unlink($root.'/linked');
+    unlink($root.'/bin/age-plugin-multi');
+    unlink($root.'/real/multicall');
+    rmdir($root.'/real');
+    rmdir($root.'/bin');
+    rmdir($root);
+});
