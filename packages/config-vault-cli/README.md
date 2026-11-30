@@ -15,9 +15,9 @@ and the cache files of a Laravel application (`APP_CONFIG_CACHE`, `APP_SERVICES_
 ## Installation
 
 The package `kduma/config-vault-cli` contains only the PHAR (`bin/config-vault`), nothing else, so it adds no dependencies to your project
-(it installs next to Laravel, whatever its version). Packages are published to a private
-[Serverless Registry](https://opensource.duma.sh/systems/serverless-registry): configure the Composer repository and the read token first,
-see [Consuming the packages](../../README.md#composer).
+(it installs next to Laravel, whatever its version). Packages are published to a
+[Serverless Registry](https://opensource.duma.sh/systems/serverless-registry) and mirrored publicly: configure the Composer repository first
+(no token is needed for the mirror), see [Consuming the packages](../../README.md#composer).
 
 ```bash
 composer require --dev kduma/config-vault-cli      # per project: vendor/bin/config-vault
@@ -38,24 +38,24 @@ PHAR appended, so it behaves like the PHAR and `config-vault --version` reports 
 | `config-vault-macos-arm64` | `macos` | `arm64` |
 | `config-vault-windows-x64.exe` | `windows` | `x86_64` |
 
-The public mirror `https://opensource-registry.duma.dev` serves them without a token. The latest version for a platform, chosen by its labels:
+The public mirror `https://oss-registry.duma.dev` serves them without a token. The latest version for a platform, chosen by its labels:
 
 ```bash
-curl -fL "https://opensource-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:linux&label=arch:x86_64" -o config-vault && chmod +x config-vault
+curl -fL "https://oss-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:linux&label=arch:x86_64" -o config-vault && chmod +x config-vault
 ```
 
-The answer redirects to a short-lived presigned URL (hence `-L`). A given version is `https://opensource-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/<version>/<file>`;
+The answer redirects to a short-lived presigned URL (hence `-L`). A given version is `https://oss-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/<version>/<file>`;
 verify the download against `SHA256SUMS` of the same version:
 
 ```bash
-curl -fL "https://opensource-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/<version>/SHA256SUMS" -o SHA256SUMS
+curl -fL "https://oss-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/<version>/SHA256SUMS" -o SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
 On Windows (PowerShell):
 
 ```powershell
-Invoke-WebRequest -Uri "https://opensource-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:windows&label=arch:x86_64" -OutFile config-vault.exe
+Invoke-WebRequest -Uri "https://oss-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:windows&label=arch:x86_64" -OutFile config-vault.exe
 ```
 
 From the registry itself (not the mirror) the same paths need a token with the `read` role (`-H "Authorization: Bearer <read-token>"`; `curl -L` does not send it on to the
