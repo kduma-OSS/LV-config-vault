@@ -1,0 +1,39 @@
+name: Warm the micro.sfx cache
+
+# Building a micro.sfx takes about 18 minutes per target, so the result is kept in the Actions cache (.github/actions/micro-sfx).
+# Cache entries are scoped to a branch: runs on main can be read by pull requests and tag runs, not the other way round. This
+# workflow therefore builds them on main whenever the recipe changes, and weekly, because an entry unused for 7 days is evicted.
+on:
+  push:
+    branches: [main]
+    paths:
+      - bin/micro.env
+      - bin/build-micro
+      - .github/actions/micro-sfx/**
+      - .github/workflows/micro-cache.yml
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  micro:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # target -> runner. Keep in sync with the matrix of config-vault-cli-binary in release.yml (and its subset in tests.yml).
+        include:
+          - { target: linux-x86_64, runner: ubuntu-24.04 }
+          - { target: linux-aarch64, runner: ubuntu-24.04-arm }
+          - { target: macos-x86_64, runner: macos-15-intel }
+          - { target: macos-arm64, runner: macos-latest }
+          - { target: windows-x64, runner: windows-latest }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/micro-sfx
+        with:
+          target: ${{ matrix.target }}

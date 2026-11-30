@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Append the CLI PHAR to a micro.sfx: the result is the self-contained native binary (no PHP needed on the machine).
+#
+#   bin/build-cli-binary --phar PATH --micro PATH --target TARGET [--out DIR]
+#
+# TARGET is linux-x86_64, linux-aarch64, macos-x86_64, macos-arm64 or windows-x64. The output is
+# OUT/config-vault-TARGET (config-vault-windows-x64.exe for Windows; default OUT: build/binaries).
+# PHP=php85 selects a php (>= 8.5) for the optional requirements check, see below.
+set -euo pipefail
+
+usage() {
+    echo "usage: bin/build-cli-binary --phar PATH --micro PATH --target TARGET [--out DIR]" >&2
+    exit 2
+}
+
+phar=""
+micro=""
+target=""
+out="build/binaries"
+
+while (($#)); do
+    case $1 in
+        --phar) phar=${2:?--phar needs a path}; shift 2 ;;
+        --micro) micro=${2:?--micro needs a path}; shift 2 ;;
+        --target) target=${2:?--target needs a name}; shift 2 ;;
+        --out) out=${2:?--out needs a directory}; shift 2 ;;
+        -h | --help) usage ;;
+        *) echo "unknown argument: $1" >&2; usage ;;
+    esac
+done
+[[ -n $phar && -n $micro && -n $target ]] || usage
+
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=/dev/null
+source "$repo/bin/micro.env"
+
+suffix=""
+case $target in
+    linux-x86_64 | linux-aarch64 | macos-x86_64 | macos-arm64) extensions=$MICRO_EXTENSIONS_UNIX ;;
+    windows-x64) extensions=$MICRO_EXTENSIONS_WINDOWS; suffix=.exe ;;
+    *) echo "unknown target: $target" >&2; usage ;;
+esac
+[[ -f $phar ]] || { echo "PHAR not found: $phar" >&2; exit 1; }
+[[ -f $micro ]] || { echo "micro.sfx not found: $micro" >&2; exit 1; }
+
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        shasum -a 256 "$1" | cut -d' ' -f1 # macOS
+    fi
+}
+
+# --- The micro.sfx must provide what the PHAR requires -------------------------------------------------------------
+# The PHAR carries Box's requirement checker (.box/.requirements.php, generated from composer.lock); on a micro.sfx without a
+# required extension the app would only fail at run time. Optional: needs a php >= 8.5 to read the PHAR (the PHAR is opened
+# with Phar::loadPhar, its file name has no .phar extension), skipped with a notice when there is none.
+php_bin=${PHP:-php}
+if command -v "$php_bin" >/dev/null 2>&1 && "$php_bin" -r 'exit(PHP_VERSION_ID >= 80500 ? 0 : 1);' >/dev/null 2>&1; then
+    # shellcheck disable=SC2016
+    "$php_bin" -r '
+        [$phar, $extensions] = array_slice($argv, 1);
+        // always part of PHP (and of micro.sfx), whatever the list of extensions says
+        $available = array_merge(explode(",", $extensions), ["core", "date", "hash", "json", "pcre", "random", "reflection", "spl", "standard"]);
+        Phar::loadPhar($phar, "requirements.phar");
+        $requirements = require "phar://requirements.phar/.box/.requirements.php";
+        $missing = [];
+        foreach ($requirements as $requirement) {
+            if ($requirement["type"] === "extension" && ! in_array(strtolower($requirement["condition"]), $available, true)) {
+                $missing[$requirement["condition"]] = true;
+            }
+        }
+        if ($missing !== []) {
+            fwrite(STDERR, "The PHAR requires extensions that the micro.sfx does not have: ".implode(", ", array_keys($missing))." (add them to bin/micro.env)\n");
+            exit(1);
+        }
+    ' "$phar" "$extensions"
+else
+    echo "notice: no php >= 8.5 (PHP=$php_bin), the extensions required by the PHAR were not checked against bin/micro.env" >&2
+fi
+
+[[ $out = /* || $out =~ ^[A-Za-z]:[\\/] ]] || out="$PWD/$out"
+mkdir -p "$out"
+binary="$out/config-vault-$target$suffix"
+# The shebang line of the PHAR is skipped by micro; the PHAR is found at the end of the file.
+cat "$micro" "$phar" >"$binary.tmp"
+chmod 0755 "$binary.tmp"
+mv "$binary.tmp" "$binary"
+
+echo "config-vault $target: $binary"
+echo "  sha256 $(sha256 "$binary")"

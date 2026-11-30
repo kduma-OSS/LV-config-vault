@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Smoke test of a native CLI binary (bin/build-cli-binary) in a fresh project with a fresh HOME: version, command list, and the
+# everyday vault round trip (keys, set, show, export, check, remove) including an export to an absolute path.
+#
+#   bin/smoke-cli-binary BINARY VERSION
+#
+# Works in Git Bash on Windows (BINARY ends with .exe; CRLF is stripped from the output). For trying it locally BINARY may also be
+# a PHAR (it starts with "#!"); it is then run with $PHP (default: php).
+set -euo pipefail
+
+if (($# != 2)) || [[ $1 == -* ]]; then
+    echo "usage: bin/smoke-cli-binary BINARY VERSION" >&2
+    exit 2
+fi
+binary=$1
+version=$2
+[[ -f $binary ]] || { echo "binary not found: $binary" >&2; exit 1; }
+binary="$(cd "$(dirname "$binary")" && pwd)/$(basename "$binary")"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# The binary is copied into a directory of its own: nothing may appear next to it while it runs (no extracted files, no cache).
+mkdir "$tmp/bin" "$tmp/home" "$tmp/config" "$tmp/appdata" "$tmp/project"
+cp "$binary" "$tmp/bin/"
+binary="$tmp/bin/$(basename "$binary")"
+chmod +x "$binary"
+
+command_prefix=("$binary")
+if [[ $(head -c 2 "$binary") == '#!' ]]; then
+    command_prefix=("${PHP:-php}" "$binary")
+fi
+
+# A clean environment: no HOME, config or app data of the user (APPDATA is the Windows one).
+export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" APPDATA="$tmp/appdata"
+cd "$tmp/project"
+
+before=$(find "$tmp/bin" -mindepth 1 | LC_ALL=C sort)
+
+output=""
+
+fail() {
+    echo "SMOKE FAILED: $1" >&2
+    echo "--- output ---" >&2
+    echo "$output" >&2
+    echo "--------------" >&2
+    exit 1
+}
+
+# run DESCRIPTION ARGS...: stdin is passed through; the exit code is that of the binary
+run() {
+    local description=$1 status=0
+    shift
+    output=$("${command_prefix[@]}" "$@" --no-ansi --no-interaction 2>&1) || status=$?
+    output=${output//$'\r'/}
+    ((status == 0)) || fail "$description (exit code $status): ${command_prefix[*]} $*"
+}
+
+expect_contains() {
+    [[ $output == *"$2"* ]] || fail "$1: output does not contain '$2'"
+}
+
+run "--version" --version
+[[ $output == *" $version" ]] || fail "--version does not end with ' $version'"
+
+run "list --raw" list --raw
+commands=$(printf '%s\n' "$output" | awk 'NF { printf "%s ", $1 }')
+expected="access check comment completion edit export help keys list remove set show tui yubikey "
+[[ $commands == "$expected" ]] || fail "the commands are '$commands', expected '$expected'"
+
+run "keys dev" keys dev
+[[ -f vault/dev.decrypt.key ]] || fail "keys dev did not write vault/dev.decrypt.key"
+
+run "set dev SECRET (stdin)" set dev SECRET <<<"s3cret"
+run "set dev FOO --plain" set dev FOO bar --plain
+
+run "show dev --reveal" show dev --reveal
+expect_contains "show dev --reveal" FOO
+expect_contains "show dev --reveal" bar
+expect_contains "show dev --reveal" s3cret
+
+run "export dev --format=json" export dev --format=json
+compact=${output//[[:space:]]/}
+[[ $compact == '{"FOO":"bar","SECRET":"s3cret"}' || $compact == '{"SECRET":"s3cret","FOO":"bar"}' ]] || fail "export dev --format=json is not {FOO: bar, SECRET: s3cret}"
+
+run "check dev --decrypt" check dev --decrypt
+expect_contains "check dev --decrypt" "Decrypted 2 entries"
+
+# An absolute --output path; on Windows a drive path (C:\...), which the CLI has to treat as absolute.
+exported="$tmp/exported.json"
+if command -v cygpath >/dev/null 2>&1; then
+    exported=$(cygpath -w "$exported")
+fi
+run "export dev --output" export dev --format=json "--output=$exported"
+[[ -s $tmp/exported.json ]] || fail "export --output=$exported wrote nothing to $tmp/exported.json"
+compact=$(tr -d '[:space:]\r' <"$tmp/exported.json")
+[[ $compact == *'"FOO":"bar"'* && $compact == *'"SECRET":"s3cret"'* ]] || fail "the exported file does not hold the entries: $compact"
+
+run "remove dev FOO" remove dev FOO
+run "show dev --reveal (after remove)" show dev --reveal
+[[ $output != *" bar "* ]] || fail "FOO is still listed after remove"
+expect_contains "show dev --reveal (after remove)" s3cret
+
+after=$(find "$tmp/bin" -mindepth 1 | LC_ALL=C sort)
+if [[ $before != "$after" ]]; then
+    output=$(diff <(echo "$before") <(echo "$after") || true)
+    fail "files appeared next to the binary"
+fi
+
+echo "smoke ok: $(basename "$binary") $version"

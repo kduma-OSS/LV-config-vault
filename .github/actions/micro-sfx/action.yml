@@ -1,0 +1,43 @@
+name: micro.sfx
+description: >-
+  The static-php-cli micro.sfx of one target (bin/build-micro): restored from the Actions cache, built on a cache miss
+  (about 18 minutes on Linux). The runner must match the target. Needs a checkout.
+
+inputs:
+  target:
+    description: linux-x86_64, linux-aarch64, macos-x86_64, macos-arm64 or windows-x64
+    required: true
+
+outputs:
+  path:
+    description: Path of micro.sfx, relative to the workspace
+    value: ${{ steps.path.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    # The key covers everything that changes the result (versions, checksums and extensions in bin/micro.env, the build recipe).
+    # Caches saved on main are readable from tag and pull request runs (see .github/workflows/micro-cache.yml, which keeps them warm).
+    - name: Restore the cached micro.sfx
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: build/micro/${{ inputs.target }}
+        key: micro-${{ inputs.target }}-${{ hashFiles('bin/micro.env', 'bin/build-micro') }}
+
+    - name: Build micro.sfx
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: bin/build-micro "$TARGET"
+
+    - name: Output the path
+      id: path
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        test -f "build/micro/$TARGET/micro.sfx"
+        echo "path=build/micro/$TARGET/micro.sfx" >> "$GITHUB_OUTPUT"

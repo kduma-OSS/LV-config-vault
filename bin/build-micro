@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Build the micro.sfx (self-extracting PHP runtime without the PHP CLI) of one target with static-php-cli.
+# The CLI binary is this file with the CLI PHAR appended, see bin/build-cli-binary.
+#
+#   bin/build-micro [--out DIR] TARGET
+#
+# TARGET is linux-x86_64, linux-aarch64, macos-x86_64, macos-arm64 or windows-x64 and must match the host: static-php-cli builds
+# natively (no cross compilation here). On Windows run it in Git Bash. The versions, checksums and extensions come from
+# bin/micro.env.
+#
+# The work directory build/spc/TARGET (spc, its downloads, sources and buildroot) is kept: a second run is much faster than
+# the first, which takes about 18 minutes on Linux. The result is OUT/micro.sfx (default OUT: build/micro/TARGET).
+# GITHUB_TOKEN, if set, is used by spc against the GitHub API rate limits.
+set -euo pipefail
+
+usage() {
+    echo "usage: bin/build-micro [--out DIR] TARGET   (TARGET: linux-x86_64, linux-aarch64, macos-x86_64, macos-arm64, windows-x64)" >&2
+    exit 2
+}
+
+out=""
+target=""
+
+while (($#)); do
+    case $1 in
+        --out) out=${2:?--out needs a directory}; shift 2 ;;
+        -h | --help) usage ;;
+        -*) echo "unknown option: $1" >&2; usage ;;
+        *)
+            [[ -z $target ]] || usage
+            target=$1
+            shift
+            ;;
+    esac
+done
+[[ -n $target ]] || usage
+
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=/dev/null
+source "$repo/bin/micro.env"
+
+# The spc release asset for the target (spc calls Apple Silicon "aarch64"), its pinned sha256 and the extensions.
+case $target in
+    linux-x86_64) asset="spc-linux-x86_64.tar.gz"; expected=$SPC_SHA256_LINUX_X86_64; extensions=$MICRO_EXTENSIONS_UNIX; host_os="Linux"; host_arch="x86_64" ;;
+    linux-aarch64) asset="spc-linux-aarch64.tar.gz"; expected=$SPC_SHA256_LINUX_AARCH64; extensions=$MICRO_EXTENSIONS_UNIX; host_os="Linux"; host_arch="aarch64" ;;
+    macos-x86_64) asset="spc-macos-x86_64.tar.gz"; expected=$SPC_SHA256_MACOS_X86_64; extensions=$MICRO_EXTENSIONS_UNIX; host_os="Darwin"; host_arch="x86_64" ;;
+    macos-arm64) asset="spc-macos-aarch64.tar.gz"; expected=$SPC_SHA256_MACOS_AARCH64; extensions=$MICRO_EXTENSIONS_UNIX; host_os="Darwin"; host_arch="arm64" ;;
+    windows-x64) asset="spc-windows-x64.exe"; expected=$SPC_SHA256_WINDOWS_X64; extensions=$MICRO_EXTENSIONS_WINDOWS; host_os="Windows"; host_arch="x86_64" ;;
+    *) echo "unknown target: $target" >&2; usage ;;
+esac
+
+# Refuse on a host that does not match: uname -s is MINGW*/MSYS*/CYGWIN* in Git Bash on Windows (uname -m is x86_64 there).
+case $(uname -s) in
+    Linux) actual_os=Linux ;;
+    Darwin) actual_os=Darwin ;;
+    MINGW* | MSYS* | CYGWIN*) actual_os=Windows ;;
+    *) actual_os=$(uname -s) ;;
+esac
+actual_arch=$(uname -m)
+[[ $actual_arch != amd64 ]] || actual_arch=x86_64
+if [[ $actual_os != "$host_os" || $actual_arch != "$host_arch" ]]; then
+    echo "target $target needs a $host_os/$host_arch host, this is $actual_os/$actual_arch: static-php-cli builds natively" >&2
+    exit 1
+fi
+
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        shasum -a 256 "$1" | cut -d' ' -f1 # macOS
+    fi
+}
+
+[[ -n $out ]] || out="$repo/build/micro/$target"
+[[ $out = /* || $out =~ ^[A-Za-z]:[\\/] ]] || out="$PWD/$out"
+work="$repo/build/spc/$target"
+mkdir -p "$work" "$out"
+
+# --- spc, pinned and verified -------------------------------------------------------------------------------------
+url="https://github.com/crazywhalecc/static-php-cli/releases/download/$SPC_VERSION/$asset"
+download="$work/$asset"
+if [[ ! -f $download || $(sha256 "$download") != "$expected" ]]; then
+    curl -fsSL --retry 3 -o "$download.tmp" "$url"
+    mv "$download.tmp" "$download"
+fi
+actual=$(sha256 "$download")
+if [[ $actual != "$expected" ]]; then
+    echo "$asset has the wrong sha256 (expected $expected, the pinned spc $SPC_VERSION; got $actual)" >&2
+    rm -f "$download"
+    exit 1
+fi
+
+if [[ $asset == *.tar.gz ]]; then
+    tar -xzf "$download" -C "$work"
+    spc="$work/spc"
+    [[ -f $spc ]] || { echo "$asset does not contain spc" >&2; exit 1; }
+else
+    spc="$work/$asset" # spc-windows-x64.exe is the executable itself
+fi
+chmod +x "$spc"
+
+# --- Build: spc works relative to its working directory (downloads/, source/, buildroot/ and pkgroot/ appear there) ---
+# doctor installs the build dependencies of the host (packages, pkg-config, the zig toolchain); build:php downloads PHP and the
+# libraries (--dl-*, prebuilt where spc has them) and builds. --with-micro-fake-cli makes PHP_SAPI "cli" instead of "micro".
+cd "$work"
+"$spc" doctor --auto-fix
+"$spc" build:php "$extensions" --build-micro --with-micro-fake-cli --dl-with-php="$PHP_VERSION" --dl-prefer-binary
+
+sfx="$work/buildroot/bin/micro.sfx"
+if [[ ! -f $sfx ]]; then
+    echo "spc did not produce $sfx" >&2
+    exit 1
+fi
+
+cp "$sfx" "$out/micro.sfx.tmp"
+chmod 0755 "$out/micro.sfx.tmp"
+# macOS: arm64 refuses to run an unsigned Mach-O, and the PHAR appended later lies outside the signed segments, so the runtime
+# is signed ad hoc here, before anything is appended; the appended data does not invalidate the signature of the code.
+if [[ $actual_os == Darwin ]]; then
+    codesign --sign - --force "$out/micro.sfx.tmp"
+fi
+mv "$out/micro.sfx.tmp" "$out/micro.sfx"
+
+echo "micro.sfx for $target (spc $SPC_VERSION, PHP $PHP_VERSION): $out/micro.sfx"
+echo "  sha256 $(sha256 "$out/micro.sfx")"
