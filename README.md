@@ -145,7 +145,7 @@ Composer package names are `kduma/*`, the npm package is scoped (`@kduma/*`), as
 ### Composer
 
 ```bash
-composer config repositories.sreg-public composer https://opensource-registry.duma.dev/composer
+composer config repositories.kduma-oss composer https://opensource-registry.duma.dev/composer
 composer require kduma/laravel-config-vault
 ```
 

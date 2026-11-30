@@ -27,7 +27,7 @@ composer require kduma/laravel-config-vault   # pulls kduma/config-vault
 ```
 
 The packages are published to a [Serverless Registry](https://opensource.duma.sh/systems/serverless-registry), not to Packagist; the public mirror needs no token.
-Add it as a Composer repository first (`composer config repositories.sreg-public composer https://opensource-registry.duma.dev/composer`), see the [repository README](../../README.md#consuming-the-packages).
+Add it as a Composer repository first (`composer config repositories.kduma-oss composer https://opensource-registry.duma.dev/composer`), see the [repository README](../../README.md#consuming-the-packages).
 A plain Laravel application already has `laravel/framework`; elsewhere require a package that provides `Illuminate\Foundation\Application`.
 
 The service provider (commands and container bindings) is discovered automatically. The boot hook is not,

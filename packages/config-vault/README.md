@@ -20,7 +20,7 @@ composer require kduma/config-vault
 ```
 
 The package is published to a [Serverless Registry](https://opensource.duma.sh/systems/serverless-registry), not to Packagist; the public mirror needs no token.
-Add it as a Composer repository first (`composer config repositories.sreg-public composer https://opensource-registry.duma.dev/composer`), see the [repository README](../../README.md#consuming-the-packages).
+Add it as a Composer repository first (`composer config repositories.kduma-oss composer https://opensource-registry.duma.dev/composer`), see the [repository README](../../README.md#consuming-the-packages).
 
 ```bash
 composer require kduma/config-vault
