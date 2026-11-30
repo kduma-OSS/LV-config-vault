@@ -57,7 +57,7 @@ final readonly class YubikeyPlugin
             array_push($command, '--slot', (string) $slot);
         }
 
-        $process = new Process($command, null, Age::childEnvironment($this->envReader, $this->osFamily));
+        $process = new Process($command, null, Age::processEnvironment($this->envReader, $this->osFamily));
         $process->setTimeout($this->timeout);
 
         try {
@@ -96,7 +96,7 @@ final readonly class YubikeyPlugin
             throw new VaultException('There is no terminal to run the age-plugin-yubikey setup wizard on. Run `age-plugin-yubikey` yourself in a terminal, then retry.');
         }
 
-        $process = new Process([$binary], null, Age::childEnvironment($this->envReader, $this->osFamily));
+        $process = new Process([$binary], null, Age::processEnvironment($this->envReader, $this->osFamily));
         $process->setTimeout(null);
         $process->setTty(true);
         $process->run();
@@ -119,8 +119,15 @@ final readonly class YubikeyPlugin
         foreach (preg_split('/\R/', $output) ?: [] as $line) {
             $line = trim($line);
 
+            if ($line === '') {
+                $meta = []; // a blank line ends a block: a header without identity must not leak into the next one
+
+                continue;
+            }
+
             if (str_starts_with($line, '#')) {
                 if (preg_match('/^#\s*Serial:\s*(\d+)\s*,\s*Slot:\s*(\d+)\s*$/i', $line, $m) === 1) {
+                    $meta = []; // every Serial line opens a new header block
                     $meta['serial'] = (int) $m[1];
                     $meta['slot'] = (int) $m[2];
                 } elseif (preg_match('/^#\s*(Name|Created|PIN policy|Touch policy|Recipient|Legacy recipient):\s*(.+)$/i', $line, $m) === 1) {

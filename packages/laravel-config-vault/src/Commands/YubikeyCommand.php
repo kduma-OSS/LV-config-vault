@@ -60,7 +60,7 @@ class YubikeyCommand extends VaultCommand
         $slot = $this->intOption('slot', 1, 20);
         $narrowed = $serial !== null || $slot !== null;
         $plugin = new YubikeyPlugin;
-        $identities = new AgeIdentities(new UserConfig);
+        $identities = new AgeIdentities(UserConfig::ignoringDotenv(app()->environmentFilePath()));
 
         $found = $plugin->identities($serial, $slot);
         $interactive = $this->input->isInteractive();
@@ -88,9 +88,10 @@ class YubikeyCommand extends VaultCommand
 
         $stored = array_map(static fn (AgeIdentity $entry): string => $entry->identity, $identities->entries());
 
-        if ($interactive) {
+        if ($interactive && array_filter($found, static fn (YubikeyIdentity $i): bool => ! in_array($i->identity, $stored, true)) !== []) {
             $selected = $this->askSelection($found, $stored);
-        } elseif (count($found) === 1) {
+        } elseif ($interactive || count($found) === 1) {
+            // nothing new to choose from when interactive: report "already saved" and succeed, like the non-interactive run
             $selected = $found;
         } else {
             throw new VaultException(sprintf("Several age identities were found; pass --serial and --slot to pick one:\n%s", implode("\n", array_map(fn (YubikeyIdentity $i): string => '  '.$this->describe($i), $found))));
@@ -128,7 +129,7 @@ class YubikeyCommand extends VaultCommand
 
     private function status(): int
     {
-        $identities = new AgeIdentities(new UserConfig);
+        $identities = new AgeIdentities(UserConfig::ignoringDotenv(app()->environmentFilePath()));
         $path = $identities->path();
         $entries = $identities->entries();
 

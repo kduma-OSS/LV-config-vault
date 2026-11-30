@@ -170,9 +170,24 @@ it('pre-selects the unsaved identities in the real multiselect', function (): vo
     expect(file_get_contents(ykIdentitiesPath()))->toContain(YK_ID_1)->toContain(YK_ID_2);
 
     $before = file_get_contents(ykIdentitiesPath());
-    Prompt::fake([Key::SPACE, Key::ENTER]); // both are saved now: nothing is pre-selected, pick one
+    Prompt::fake([]); // both are saved now: nothing to choose, so no prompt is shown
     expect(Artisan::call('vault:yubikey'))->toBe(0);
     expect(Artisan::output())->toContain('already saved, left as it is');
+    expect(file_get_contents(ykIdentitiesPath()))->toBe($before);
+});
+
+it('exits 0 on an interactive re-run when everything is already saved, without asking', function (): void {
+    ykToken(111, 1, YK_ID_1, YK_REC_1);
+    $this->artisan('vault:yubikey', ['--no-interaction' => true])->assertSuccessful();
+    $before = file_get_contents(ykIdentitiesPath());
+
+    VaultTestYubikeyCommand::$choose = static fn (): array => throw new LogicException('nothing to choose, must not ask');
+
+    $this->artisan('vault:yubikey')
+        ->expectsOutputToContain('yubikey-111-slot1: already saved, left as it is.')
+        ->assertSuccessful();
+    $this->artisan('vault:yubikey', ['--no-interaction' => true])->assertSuccessful();
+
     expect(file_get_contents(ykIdentitiesPath()))->toBe($before);
 });
 

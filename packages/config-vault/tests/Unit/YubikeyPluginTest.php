@@ -39,6 +39,24 @@ it('parses two identities and does not leak metadata from one block to the next'
         ->and($identities[1]->recipient)->toBe('age1yubikey1qb');
 });
 
+it('does not leak a header-only block into the next block', function (): void {
+    // serial 1 has a header but no identity line, serial 2 follows directly (no blank line) or after a blank line
+    $header = "#       Serial: 1, Slot: 1\n#         Name: orphan\n#    Recipient: age1yubikey1qorphan\n";
+    $next = "#       Serial: 2, Slot: 2\n#    Recipient: age1yubikey1qtwo\nAGE-PLUGIN-YUBIKEY-1TWO\n";
+
+    foreach ([$header.$next, $header."\n".$next] as $output) {
+        $identities = YubikeyPlugin::parse($output);
+
+        expect($identities)->toHaveCount(1)
+            ->and($identities[0]->serial)->toBe(2)
+            ->and($identities[0]->recipient)->toBe('age1yubikey1qtwo')
+            ->and($identities[0]->name)->toBeNull();
+    }
+
+    // a header without its own Serial line must not borrow the previous header's
+    expect(YubikeyPlugin::parse($header."\n#    Recipient: age1yubikey1qx\nAGE-PLUGIN-YUBIKEY-1X\n"))->toBe([]);
+});
+
 it('tolerates the legacy recipient line and unknown comments', function (): void {
     $output = yubikeyBlock(7, 3, 'AGE-PLUGIN-YUBIKEY-1OLD', 'age1yubikey1qnew', "# Legacy recipient: age1yubikey1qold\n# Some future field: whatever\n");
     $identities = YubikeyPlugin::parse($output);
