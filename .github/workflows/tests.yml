@@ -95,6 +95,9 @@ jobs:
         working-directory: packages/config-vault-cli
         run: composer install --no-interaction --prefer-dist --no-progress
 
+      - name: Require python3 with pty (the pty tests of the TUI must not be skipped silently)
+        run: python3 -I -c 'import pty, termios, fcntl'
+
       - name: Pest (CLI)
         working-directory: packages/config-vault-cli
         run: vendor/bin/pest --fail-on-warning --fail-on-risky --fail-on-deprecation
@@ -131,6 +134,9 @@ jobs:
       - name: Install
         working-directory: packages/config-vault-cli
         run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Require python3 with pty (the pty tests of the TUI must not be skipped silently)
+        run: python3 -I -c 'import pty, termios, fcntl'
 
       - name: Pest
         working-directory: packages/config-vault-cli
