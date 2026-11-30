@@ -48,6 +48,25 @@
     <button id="modal-close" type="button">Close</button>
   </div>
 </dialog>
+<dialog id="key-dialog" class="key-dialog" aria-labelledby="key-title">
+  <h2 id="key-title">Unlocking key</h2>
+  <div class="modal-body">
+    <p id="key-status" class="key-status" role="status" aria-live="polite"></p>
+    <p id="key-hint" class="hint" hidden>The key command may be waiting for input in the terminal where the editor runs.</p>
+    <div id="key-input" class="key-input"></div>
+    <pre id="key-log" class="key-log" hidden></pre>
+    <div id="key-error" class="key-error" role="alert" hidden>
+      <div id="key-error-messages"></div>
+      <ul id="key-error-detail"></ul>
+      <p id="key-warning" class="key-warning" hidden></p>
+    </div>
+  </div>
+  <div class="modal-actions">
+    <button id="key-retry" type="button" class="primary" hidden>Try again</button>
+    <button id="key-cancel" type="button" hidden>Cancel</button>
+    <button id="key-close" type="button" hidden>Close</button>
+  </div>
+</dialog>
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 <div id="overlay" class="overlay" hidden><p id="overlay-msg"></p></div>
 <noscript>This editor needs JavaScript.</noscript>

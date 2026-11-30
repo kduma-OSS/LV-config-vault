@@ -22,8 +22,14 @@ final readonly class CellRevealer
         private ?\Closure $onReveal = null,
     ) {}
 
-    /** @throws VaultException */
-    public function reveal(string $column, string $name): string
+    /**
+     * Validates the request (column, layer file, encrypted entry) without touching any key.
+     *
+     * @return array{env: string, name: string, rawValue: string}
+     *
+     * @throws VaultException
+     */
+    public function locate(string $column, string $name): array
     {
         $columns = ChangeSet::columns($this->vault);
 
@@ -52,6 +58,14 @@ final readonly class CellRevealer
             throw new VaultException(sprintf('Vault: %s is not encrypted in column "%s".', $name, $column));
         }
 
+        return ['env' => $env, 'name' => $name, 'rawValue' => $entry->rawValue];
+    }
+
+    /** @throws VaultException */
+    public function reveal(string $column, string $name): string
+    {
+        ['env' => $env, 'rawValue' => $rawValue] = $this->locate($column, $name);
+
         $key = $this->keys->resolve($env)
             ?? throw VaultException::missingKey($env, [$name], $this->keys->ignoredGenericKey($env), $this->keys->envelopeNeedsSetup($env));
 
@@ -59,6 +73,6 @@ final readonly class CellRevealer
             ($this->onReveal)();
         }
 
-        return $key->open($env, $name, $entry->rawValue);
+        return $key->open($env, $name, $rawValue);
     }
 }

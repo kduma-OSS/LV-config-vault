@@ -4,9 +4,7 @@ declare(strict_types=1);
 
 namespace KDuma\ConfigVault;
 
-use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\ExecutableFinder;
-use Symfony\Component\Process\Process;
 
 /**
  * Reads the age-wrapped private key vault/{env}.decrypt.key.age with the user's identities (`age -d -i identities.txt`).
@@ -48,6 +46,22 @@ final readonly class AgeEnvelope
      */
     public function decrypt(string $env): string
     {
+        $command = $this->start($env);
+        $command->wait();
+
+        return $command->output();
+    }
+
+    /**
+     * Starts `age -d` without waiting for it (finish with wait()/running() and output()). stderr (PIN, touch requests) goes to the terminal
+     * and is kept for diagnostics; failures read like decrypt()'s.
+     *
+     * @param  array<string, string>  $extraEnv  added to the environment of age (and the plugins it spawns)
+     *
+     * @throws VaultException when age is missing or there is no envelope or identities file
+     */
+    public function start(string $env, array $extraEnv = []): KeyCommand
+    {
         $age = Age::find() ?? throw VaultException::envelopeFailed($env, null, 'the "age" binary is not installed (https://github.com/FiloSottile/age)');
         $identities = $this->identities->path();
 
@@ -55,31 +69,15 @@ final readonly class AgeEnvelope
             throw VaultException::envelopeFailed($env, null, 'no envelope or identities file');
         }
 
-        $process = new Process([$age, '-d', '-i', $identities, $this->path($env)], dirname($this->vaultDirectory), Age::processEnvironment());
-        $process->setTimeout($this->timeout);
-
-        try {
-            // stderr goes straight through so prompts (PIN, touch requests) stay visible
-            $process->run(static function (string $type, string $buffer): void {
-                if ($type === Process::ERR && defined('STDERR')) {
-                    fwrite(STDERR, $buffer);
-                }
-            });
-        } catch (ProcessTimedOutException) {
-            throw VaultException::envelopeFailed($env, null, 'timed out after '.$this->timeout.'s');
-        }
-
-        if (! $process->isSuccessful()) {
-            throw VaultException::envelopeFailed($env, $process->getExitCode(), $this->pluginHint());
-        }
-
-        $output = trim($process->getOutput());
-
-        if ($output === '') {
-            throw VaultException::envelopeFailed($env, 0, 'empty output');
-        }
-
-        return $output;
+        return KeyCommand::start(
+            $env,
+            [$age, '-d', '-i', $identities, $this->path($env)],
+            $env.'.decrypt.key.age',
+            dirname($this->vaultDirectory),
+            $this->timeout,
+            $extraEnv + Age::processEnvironment(), // the broker's PATH etc. win; no VAULT_DECRYPTION_KEY* reaches age, locale workaround kept
+            failure: fn (?int $exitCode, ?string $reason): VaultException => VaultException::envelopeFailed($env, $exitCode, $exitCode !== null && $exitCode !== 0 ? $this->pluginHint() : $reason),
+        );
     }
 
     /** age fails on an AGE-PLUGIN-YUBIKEY identity without its plugin, even when a later identity would match. */

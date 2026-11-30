@@ -83,6 +83,7 @@
     $('overlay').hidden = false;
     const dlg = $('modal');
     if (dlg.open) dlg.close();
+    closeKeyDialog();
     for (const control of document.querySelectorAll('button, input, select, textarea')) control.disabled = true;
   }
 
@@ -377,15 +378,130 @@
   function setRevealWait(on) {
     const n = $('reveal-wait');
     if (!n) return;
-    n.textContent = on ? 'Waiting for the private key\u2026 check the terminal where the editor runs (PIN / YubiKey touch).' : '';
+    n.textContent = on ? 'Waiting for the private key\u2026' : '';
     n.hidden = !on;
+  }
+
+  // ---------- key unlock dialog ----------
+  // The server runs the key command in the background; this dialog polls it and shows its progress and errors.
+  const unlockState = { running: false, job: null, timer: null };
+
+  function stopUnlockPolling() {
+    clearTimeout(unlockState.timer);
+    unlockState.timer = null;
+    unlockState.running = false;
+  }
+
+  function closeKeyDialog() {
+    stopUnlockPolling();
+    const dlg = $('key-dialog');
+    if (dlg && dlg.open) dlg.close();
+  }
+
+  function cancelUnlock() {
+    const job = unlockState.job;
+    const wasRunning = unlockState.running;
+    closeKeyDialog();
+    if (wasRunning && job) guarded(() => api('/api/key/cancel', { job }, { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true }));
+  }
+
+  /** Best effort: stops the key command of a job we gave up on, so its environment is not blocked until the command times out. */
+  function abandonJob(job) {
+    if (job) Promise.resolve().then(() => api('/api/key/cancel', { job }, { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true })).catch(() => {});
+  }
+
+  function showKeyDialog(title, status) {
+    $('key-title').textContent = title;
+    $('key-status').textContent = status || '';
+    $('key-hint').hidden = true;
+    $('key-log').textContent = '';
+    $('key-log').hidden = true;
+    $('key-error').hidden = true;
+    $('key-retry').hidden = true;
+    $('key-cancel').hidden = true;
+    $('key-close').hidden = true;
+    if (!$('key-dialog').open) $('key-dialog').showModal();
+  }
+
+  /** Shows messages (every one of them) and optional detail lines; retry is offered unless locked. */
+  function showKeyError(messages, detail, opts) {
+    const o = opts || {};
+    stopUnlockPolling();
+    $('key-status').textContent = '';
+    $('key-hint').hidden = true;
+    $('key-cancel').hidden = true;
+    const box = $('key-error');
+    box.hidden = false;
+    $('key-error-messages').replaceChildren(...messages.map((m) => el('p', { text: m })));
+    $('key-error-detail').replaceChildren(...(detail || []).map((line) => el('li', { text: line })));
+    const warning = $('key-warning');
+    warning.textContent = '';
+    if (o.locked) warning.textContent = 'The PIN is locked. Unblock the device (PUK) before trying again.';
+    else if (typeof o.triesLeft === 'number' && o.triesLeft <= 1) warning.textContent = 'Warning: ' + o.triesLeft + ' PIN attempt left. Another wrong PIN will block the device.';
+    else if (typeof o.triesLeft === 'number') warning.textContent = o.triesLeft + ' PIN attempts left.';
+    warning.hidden = warning.textContent === '';
+    $('key-retry').hidden = !o.retry || !!o.locked;
+    $('key-close').hidden = false;
+    $('key-retry').onclick = () => { if (o.retry) o.retry(); };
+  }
+
+  function renderKeyStatus(s) {
+    const log = Array.isArray(s.log) ? s.log : [];
+    $('key-log').textContent = log.join('\n');
+    $('key-log').hidden = log.length === 0;
+    $('key-status').textContent = 'Waiting for the key command\u2026 (' + (s.elapsed | 0) + 's of ' + (s.timeout | 0) + 's)';
+    $('key-hint').hidden = !((s.elapsed | 0) >= 3 && log.length === 0);
+  }
+
+  /** Polls the job until it ends. onDone runs once the key is unlocked; retry re-requests the reveal after a failure. */
+  function unlockKey(token, job, env, onDone, retry) {
+    stopUnlockPolling();
+    unlockState.running = true;
+    unlockState.job = job;
+    showKeyDialog('Unlocking key for ' + env, 'Waiting for the key command\u2026');
+    $('key-cancel').hidden = false;
+    $('key-cancel').disabled = false;
+    $('key-close').hidden = true;
+    const stale = () => token !== revealInFlight || unlockState.job !== job || !unlockState.running;
+    const poll = async () => {
+      let res;
+      try {
+        res = await api('/api/key/status', { job }, { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true });
+      } catch (error) {
+        if (!stale()) { showKeyError(['Lost contact with the editor.'], [], { retry }); abandonJob(job); }
+        return;
+      }
+      if (stale()) return;
+      const { status, json } = res;
+      if (status === 403) { closeKeyDialog(); toast('Reveal key rejected. Restart the editor.', true); abandonJob(job); return; }
+      if (status !== 200 || !json) { showKeyError(['The key command is no longer known to the editor.'], [], { retry }); abandonJob(job); return; }
+      if (json.state === 'running') {
+        renderKeyStatus(json);
+        unlockState.timer = setTimeout(poll, 400);
+      } else if (json.state === 'done') {
+        closeKeyDialog();
+        onDone();
+      } else if (json.state === 'cancelled') {
+        closeKeyDialog();
+      } else {
+        const err = json.error || {};
+        const log = Array.isArray(json.log) ? json.log : [];
+        showKeyError([err.message || 'The key command failed.'], (err.detail && err.detail.length ? err.detail : log), { retry, triesLeft: err.triesLeft, locked: err.locked });
+      }
+    };
+    poll();
   }
 
   async function revealCell(at, originCol, name) {
     const token = ++revealInFlight;
     hideReveal();
+    closeKeyDialog();
     if (!state.revealKey) { toast('Restart the editor to reveal secrets.', true); return; }
-    // the server may wait for a PIN / YubiKey touch in its terminal: tell the user after a short delay
+    await requestReveal(token, at, originCol, name);
+  }
+
+  async function requestReveal(token, at, originCol, name) {
+    const retry = () => guarded(() => { if (token === revealInFlight) return requestReveal(token, at, originCol, name); });
     clearTimeout(revealWaitTimer);
     revealWaitTimer = setTimeout(() => { if (token === revealInFlight) setRevealWait(true); }, 400);
     let res;
@@ -397,7 +513,21 @@
     const { status, ok, json } = res;
     if (token !== revealInFlight) { if (json) json.value = ''; return; } // a newer request superseded this one
     if (status === 403) { toast('Reveal key rejected. Restart the editor.', true); return; }
-    if (status === 422) { toast((json && json.messages && json.messages[0]) || (json && json.message) || 'Cannot reveal this value.', true); return; }
+    if (status === 202 && json && json.job) {
+      unlockKey(token, json.job, json.env || originCol, () => { retry(); }, retry);
+      return;
+    }
+    if (status === 409 && json && json.error === 'key_busy') {
+      showKeyDialog('Key unavailable', '');
+      showKeyError(['The key of environment "' + (json.env || '?') + '" is being unlocked right now. Finish or cancel that first, then try again.'], [], { retry });
+      return;
+    }
+    if (status === 422) {
+      const messages = json && Array.isArray(json.messages) && json.messages.length ? json.messages.map(String) : [(json && json.message) || 'Cannot reveal this value.'];
+      showKeyDialog('Cannot reveal this value', '');
+      showKeyError(messages, []);
+      return;
+    }
     if (!ok || !json || typeof json.value !== 'string') { toast('Reveal failed.', true); return; }
     hideReveal(false);
     if (json.notUtf8) toast('This value has bytes that are not valid UTF-8 (shown as \uFFFD); use export for the exact value.', true);
@@ -1100,6 +1230,9 @@
     $('modal-save').addEventListener('click', () => guarded(() => exclusive(save)));
     $('modal-reload').addEventListener('click', () => guarded(reload));
     $('modal-close').addEventListener('click', () => $('modal').close());
+    $('key-cancel').addEventListener('click', cancelUnlock);
+    $('key-close').addEventListener('click', closeKeyDialog);
+    $('key-dialog').addEventListener('close', () => { if (unlockState.running) cancelUnlock(); });
     document.addEventListener('visibilitychange', () => { ping(); });
     startPinging(null);
     guarded(load);

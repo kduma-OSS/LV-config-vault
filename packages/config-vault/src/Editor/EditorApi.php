@@ -23,9 +23,12 @@ final class EditorApi
 
     private readonly ?CellRevealer $revealer;
 
+    private readonly ?KeyUnlock $unlock;
+
     /**
      * @param  ?KeyResolver  $keys  enables reveal (POST /api/reveal) when given
      * @param  ?\Closure(): void  $onReveal  called when a reveal needed the private key (resets the key TTL)
+     * @param  ?KeyUnlock  $unlock  the background key command runner (the editor pumps it between requests); created when omitted
      */
     public function __construct(
         private readonly Vault $vault,
@@ -34,9 +37,11 @@ final class EditorApi
         private readonly ?KeyResolver $keys = null,
         private readonly ?\Closure $onReveal = null,
         private readonly int $idleSeconds = 900,
+        ?KeyUnlock $unlock = null,
     ) {
         $this->assets = $assets ?? new Assets;
         $this->revealer = $keys !== null ? new CellRevealer($vault, $keys, $onReveal) : null;
+        $this->unlock = $keys !== null ? ($unlock ?? new KeyUnlock($keys, $onReveal)) : null;
     }
 
     public function handle(Request $request, string $csrf): Response
@@ -73,6 +78,8 @@ final class EditorApi
             $post && $path === '/api/save' => $this->save($request),
             $get && $path === '/api/export.csv' => $this->export(),
             $post && $path === '/api/reveal' && $this->keys !== null => $this->reveal($request),
+            $post && $path === '/api/key/status' && $this->keys !== null => $this->keyStatus($request),
+            $post && $path === '/api/key/cancel' && $this->keys !== null => $this->keyCancel($request),
             $post && $path === '/api/quit' => $this->quit(),
             default => Response::empty(404),
         };
@@ -111,12 +118,83 @@ final class EditorApi
     /** Decrypts exactly one encrypted entry of the column's own layer; the only place where a plaintext leaves the process. */
     private function reveal(Request $request): Response
     {
-        $given = $request->headers['x-vault-reveal'] ?? '';
-
-        if ($this->revealKey === null || ! hash_equals($this->revealKey, $given)) {
+        if (! $this->revealAllowed($request)) {
             return Response::empty(403);
         }
 
+        $data = $this->jsonObject($request);
+        $column = $data['column'] ?? null;
+        $name = $data['name'] ?? null;
+
+        if (array_diff(array_keys($data), ['column', 'name']) !== [] || ! is_string($column) || ! is_string($name) || $this->revealer === null || $this->unlock === null) {
+            throw new VaultException('Vault: reveal needs a "column" and a "name" of a variable.');
+        }
+
+        $env = $this->revealer->locate($column, $name)['env']; // validation comes before any key work
+
+        try {
+            $job = $this->unlock->begin($env);
+        } catch (KeyBusy $busy) {
+            return Response::json(409, ['error' => 'key_busy', 'env' => $busy->env]);
+        }
+
+        if ($job !== null) {
+            return Response::json(202, ['pending' => true, 'job' => $job['job'], 'env' => $job['env']]);
+        }
+
+        $value = $this->revealer->reveal($column, $name);
+        $data = ['column' => $column, 'name' => $name, 'value' => $value];
+
+        if (! mb_check_encoding($value, 'UTF-8')) {
+            $data['notUtf8'] = true; // JSON carries it with U+FFFD in place of the invalid bytes: not the exact value
+        }
+
+        return Response::json(200, $data);
+    }
+
+    /** Progress of the background key command: only stderr lines (sanitized, redacted), never stdout or the key. */
+    private function keyStatus(Request $request): Response
+    {
+        if (! $this->revealAllowed($request)) {
+            return Response::empty(403);
+        }
+
+        $status = $this->unlock?->status($this->jobId($request));
+
+        return $status === null ? Response::json(404, ['error' => 'unknown_job']) : Response::json(200, $status);
+    }
+
+    private function keyCancel(Request $request): Response
+    {
+        if (! $this->revealAllowed($request)) {
+            return Response::empty(403);
+        }
+
+        return $this->unlock?->cancel($this->jobId($request)) === true ? Response::empty(204) : Response::json(404, ['error' => 'unknown_job']);
+    }
+
+    private function jobId(Request $request): string
+    {
+        $data = $this->jsonObject($request);
+        $job = $data['job'] ?? null;
+
+        if (array_keys($data) !== ['job'] || ! is_string($job)) {
+            throw new VaultException('Vault: the request needs a "job".');
+        }
+
+        return $job;
+    }
+
+    private function revealAllowed(Request $request): bool
+    {
+        $given = $request->headers['x-vault-reveal'] ?? '';
+
+        return $this->revealKey !== null && hash_equals($this->revealKey, $given);
+    }
+
+    /** @return array<mixed> */
+    private function jsonObject(Request $request): array
+    {
         $data = null;
 
         if (str_starts_with(ltrim($request->body), '{')) {
@@ -131,21 +209,7 @@ final class EditorApi
             throw new BadJson;
         }
 
-        $column = $data['column'] ?? null;
-        $name = $data['name'] ?? null;
-
-        if (array_diff(array_keys($data), ['column', 'name']) !== [] || ! is_string($column) || ! is_string($name) || $this->revealer === null) {
-            throw new VaultException('Vault: reveal needs a "column" and a "name" of a variable.');
-        }
-
-        $value = $this->revealer->reveal($column, $name);
-        $data = ['column' => $column, 'name' => $name, 'value' => $value];
-
-        if (! mb_check_encoding($value, 'UTF-8')) {
-            $data['notUtf8'] = true; // JSON carries it with U+FFFD in place of the invalid bytes: not the exact value
-        }
-
-        return Response::json(200, $data);
+        return $data;
     }
 
     private function preview(Request $request): Response

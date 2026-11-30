@@ -29,6 +29,7 @@ final class Editor
 
         $reveal = $options->reveal ? $keys : null;
         $ttl = new KeyTtl;
+        $unlock = $reveal === null ? null : new KeyUnlock($reveal, $ttl->touch(...));
 
         return self::serve(
             $options,
@@ -38,14 +39,20 @@ final class Editor
                 keys: $reveal,
                 onReveal: $ttl->touch(...),
                 idleSeconds: $options->idleSeconds,
+                unlock: $unlock,
             ))->handle(...),
             $say,
-            $reveal === null ? null : static function () use ($reveal, $options, $ttl): void {
-                if ($ttl->expired($options->keyTtlSeconds)) {
+            $reveal === null ? null : static function () use ($reveal, $unlock, $options, $ttl): void {
+                $unlock?->pump();
+
+                if (! ($unlock?->running() ?? false) && $ttl->expired($options->keyTtlSeconds)) {
                     $reveal->forget();
                 }
             },
-            $reveal === null ? null : static fn () => $reveal->forget(),
+            $reveal === null ? null : static function () use ($reveal, $unlock): void {
+                $unlock?->shutdown();
+                $reveal->forget();
+            },
         );
     }
 
