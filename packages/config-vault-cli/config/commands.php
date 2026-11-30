@@ -11,6 +11,7 @@ use App\Commands\RemoveCommand;
 use App\Commands\SetCommand;
 use App\Commands\ShowCommand;
 use App\Commands\TuiCommand;
+use App\Commands\YubikeyCommand;
 use Illuminate\Foundation\Console\ConfigPublishCommand;
 use LaravelZero\Framework\Commands;
 use NunoMaduro\Collision\Adapters\Laravel\Commands\TestCommand;
@@ -32,6 +33,7 @@ return [
         CheckCommand::class,
         EditCommand::class,
         TuiCommand::class,
+        YubikeyCommand::class,
     ],
 
     'hidden' => [],

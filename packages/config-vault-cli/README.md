@@ -54,6 +54,8 @@ config-vault check production --decrypt       # also decrypts every entry (prefl
 config-vault edit --open                      # local web editor on 127.0.0.1 (stops after 15 idle minutes; --idle=MIN, --port=N);
                                               # --open uses a temporary local file, so the token never appears in process arguments
 config-vault edit --reveal --key-ttl=5        # also allow revealing single secrets in the browser (needs the private key)
+config-vault yubikey setup                    # once per machine: save your YubiKey identity for reading age-wrapped keys and print your recipient (works outside a project)
+config-vault yubikey status                   # identities file, stored identities, age/age-plugin-yubikey availability, environments with an age-wrapped key
 config-vault tui                              # terminal UI on the same model as the editor (needs a TTY; --reveal allows revealing single secrets)
 ```
 
@@ -69,6 +71,7 @@ The editor sends an in-memory page key in the `X-Vault-Page` header alongside it
 | `export` | `vault:export` | Export the merged, decrypted vault |
 | `check` | `vault:check` | Check consistency (and decryptability with `--decrypt`) |
 | `tui` | `vault:tui` | Terminal UI of the vault (table, edit, comment, add, sections, review and save); `--reveal` allows revealing single secrets; needs a terminal (TTY) |
+| `yubikey` | `vault:yubikey` | `setup` saves the identities of your YubiKey (age-plugin-yubikey) into the identities file and prints your recipient, `status` shows what is set up; needs no vault or key |
 | `edit` | `vault:edit` | Local web editor of the vault (`--open`, `--idle=`, `--port=`, `--reveal`, `--key-ttl=`); needs no private key and never shows secrets unless `--reveal` |
 
 `config-vault help <command>` shows every argument and option, `config-vault --version` the version of the tool.
@@ -84,7 +87,7 @@ vault, it works with every command. The **project directory** is the parent of t
 Same order as in Laravel (first match wins): `VAULT_DECRYPTION_KEY_{ENV}`, `VAULT_DECRYPTION_KEY_COMMAND_{ENV}`, `VAULT_DECRYPTION_KEY`,
 `vault/{env}.decrypt.key`, then `vault/{env}.decrypt.key.age` read with your age identities from `~/.config/config-vault/identities.txt`
 (`$XDG_CONFIG_HOME/config-vault/`, Windows `%APPDATA%\config-vault\`; a plain age identity file, for a YubiKey
-`age-plugin-yubikey --identity >> ~/.config/config-vault/identities.txt` and `chmod 600`; `yubikey setup` will fill it later). The envelope may ask for a PIN or touch
+`config-vault yubikey setup` fills it for a YubiKey, or by hand `age-plugin-yubikey --identity >> ~/.config/config-vault/identities.txt` and `chmod 600`). The envelope may ask for a PIN or touch
 once per command (nothing is cached on disk), `tui --reveal` and `edit --reveal` keep the key in memory. The variables come from the real environment or from the `.env` of the project, read exactly like
 `artisan` does (real environment variables win over `.env`, `.env.{APP_ENV}` is read too). `APP_ENV` and `VAULT_VARIANT` are the defaults
 of `check --decrypt`.

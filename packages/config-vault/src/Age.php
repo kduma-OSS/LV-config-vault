@@ -55,12 +55,13 @@ final readonly class Age
      * VAULT_DECRYPTION_KEY* variable of this process set to false (Symfony Process unsets it), so neither age nor its
      * plugins ever see a private key or a key command that came from the environment or the project's .env.
      *
+     * @param  (callable(string): (string|false|null))|null  $envReader  see childEnvironment()
      * @return array<string, string|false>
      */
-    public static function processEnvironment(): array
+    public static function processEnvironment(?callable $envReader = null, ?string $osFamily = null): array
     {
         $names = array_merge(array_keys(getenv()), array_keys($_SERVER), array_keys($_ENV));
-        $env = self::childEnvironment();
+        $env = self::childEnvironment($envReader, $osFamily);
 
         foreach ($names as $name) {
             if (KeyResolver::isKeyVariable((string) $name)) {

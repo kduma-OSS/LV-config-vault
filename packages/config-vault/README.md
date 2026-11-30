@@ -101,6 +101,7 @@ MAIL_PASSWORD=vault:v1:3fa9c1d2:5e884898:Z2VuZXJhdGVkLWNpcGhlcnRleHQ...
 
 `identities.txt` lives in `$XDG_CONFIG_HOME/config-vault/`, else `~/.config/config-vault/`, else (Windows) `%APPDATA%\config-vault\` (`UserConfig`; empty variables count as unset).
 It is a plain age identity file, each identity optionally preceded by `# name: ...` and `# recipient: ...` comments; `AgeIdentities` reads it and appends (without duplicates, mode 0600).
+`YubikeyPlugin` runs `age-plugin-yubikey --identity` (`identities($serial, $slot)`: a list of `YubikeyIdentity`: serial, slot, name, created, PIN/touch policy, recipient, legacy recipient, identity line; no token connected = empty list) and its setup wizard (`interactiveSetup()`, needs a terminal); `YubikeyPlugin::parse()` is the pure parser. Only `vault:yubikey` uses it.
 `useEnvelope()` forgets memoized "no key" results, so a key not found at boot can still be found by the command that enables the envelope.
 `mayPrompt($env)` tells whether resolving would run a key command or the envelope (front ends print a note first).
 
