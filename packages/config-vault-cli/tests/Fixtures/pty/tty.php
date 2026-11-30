@@ -132,6 +132,17 @@ switch ($scenario) {
         $tty->stop();
         break;
 
+    case 'sigterm':
+    case 'sighup':
+        $tty->start();
+        $tty->draw($frame);
+        $marker('READY');
+        posix_kill(getmypid(), $scenario === 'sigterm' ? SIGTERM : SIGHUP);
+        $tty->read(0.1);
+        $note('closed', $tty->closed());
+        $tty->stop();
+        break;
+
     default:
         fwrite(STDERR, "unknown scenario\n");
         exit(2);

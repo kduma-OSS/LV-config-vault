@@ -192,6 +192,16 @@ it('shows the value, a pending change and the comment in the panel note', functi
         ->and($pending)->toContain('Plain value: Vault', 'Pending: (empty)', 'Undo the pending change');
 });
 
+it('keeps the actions of the cell panel visible when the comment is 20 lines long', function (): void {
+    $comment = implode('', array_map(static fn (int $i): string => "# comment line {$i}\n", range(1, 20)));
+    $s = new S(TuiVault::seed(['staging.env' => $comment."MAIL_HOST=smtp.example.com\n"]), columns: 80, rows: 24);
+    $s->keys($s->open('MAIL_HOST', 'staging'), $s->snap($panel), B::ESC, S::QUIT);
+    $s->run();
+
+    expect($panel)->toContain('› Change the plain value')->toContain('└')->toContain('…')
+        ->and($panel)->not->toContain('comment line 20');
+});
+
 it('tells "0" and "" apart from a missing value', function (): void {
     // old: tells "0" and "" apart from a missing value in the table and the column picker
     $s = editor(['default.env' => "ZERO=0\nEMPTY=\n"]);
@@ -372,6 +382,20 @@ it('takes a pasted line without its trailing line break and refuses a paste with
 
     expect($refused)->toContain('Pasted text has a line break; paste one line.')
         ->and($queued[0]['value'])->toBe('pasted.test');
+});
+
+it('does not queue control characters pasted into a plain value and leaves the file as it was', function (): void {
+    $s = editor();
+    $before = $s->file('staging.env');
+    $s->keys($s->open('MAIL_HOST', 'staging'), S::choose('plain value'), S::CTRL_U, "\e[200~ab\0c\e[31mred\x07\tz\e[201~", $s->snap($refused), 'ok.test', B::ENTER);
+    $s->keys($s->step(function (S $s) use (&$queued): void {
+        $queued = $s->queue()->all();
+    }), S::QUIT, S::YES);
+    $s->run();
+
+    expect($refused)->toContain('Pasted text has control characters; not inserted.')
+        ->and($queued[0]['value'])->toBe('ok.test')
+        ->and($s->file('staging.env'))->toBe($before);
 });
 
 // ---------- secrets ----------

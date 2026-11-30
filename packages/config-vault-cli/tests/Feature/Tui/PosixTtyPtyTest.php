@@ -144,3 +144,18 @@ it('surfaces an external SIGINT as the Ctrl+C byte', function (): void {
     expect($result['byte'])->toBe('03')
         ->and($result['after'])->toBe($result['before']);
 });
+
+it('still writes the leave sequence after SIGTERM or SIGHUP, and restores the settings', function (string $scenario): void {
+    if (! function_exists('pcntl_signal') || ! function_exists('posix_kill')) {
+        $this->markTestSkipped('needs pcntl and posix');
+    }
+
+    ['pty' => $pty, 'out' => $out] = ttyScenario($scenario);
+    $pty->waitFor('<<READY>>');
+    $result = ttyResult($pty, $out);
+    $leave = substr($pty->output(), (int) strpos($pty->output(), '<<READY>>'));
+
+    expect($result['closed'])->toBeTrue()
+        ->and($leave)->toContain("\e[?1049l")->toContain("\e[?25h")->toContain("\e[?2004l")->toContain("\e[?7h")
+        ->and($result['after'])->toBe($result['before']);
+})->with(['SIGTERM' => ['sigterm'], 'SIGHUP' => ['sighup']]);

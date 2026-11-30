@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace App\Tui;
 
 use App\Commands\TuiCancelled;
+use KDuma\LaravelConfigVault\Commands\OutputSafe;
 
 /**
  * A one-line field in a box (Screen::text() and Screen::secret()). The buffer is a list of characters so the cursor moves over
  * UTF-8 characters, not bytes. Masked, the frame only ever gets one "•" per character, and the buffer is blanked when the field
- * closes. A paste may end with one line break (dropped); one with a line break inside is refused, a value is one line. An optional
+ * closes. A paste may end with one line break (dropped); one with a line break inside is refused, a value is one line; so is one with control characters (tab included). An optional
  * note is drawn above the field.
  *
  * @internal
@@ -43,7 +44,8 @@ final class TextInput implements View
 
     public function draw(Frame $frame, int $rows): void
     {
-        $note = Box::lines($this->note ?? '');
+        // the field row and the row under it (error or hint) always stay visible
+        $note = Box::clipNote(Box::lines($this->note ?? ''), $rows, 2);
         $noteRows = count($note) + ($note === [] ? 0 : 1);
         $widest = max([0, ...array_map(Text::width(...), $note)]);
         [$top, $left, $width] = Box::draw($frame, $rows, max(60, Text::width($this->label) + 8, $widest + 4), 4 + $noteRows, $this->label);
@@ -60,8 +62,11 @@ final class TextInput implements View
             $this->offset = $this->cursor;
         }
 
-        while ($this->offset < $this->cursor && array_sum(array_slice($widths, $this->offset, $this->cursor - $this->offset)) > $field - 1) {
-            $this->offset++;
+        // the width from the offset to the cursor as a running sum: a long paste must not make this quadratic
+        $before = array_sum(array_slice($widths, $this->offset, $this->cursor - $this->offset));
+
+        while ($this->offset < $this->cursor && $before > $field - 1) {
+            $before -= $widths[$this->offset++];
         }
 
         $shown = array_slice($this->chars, $this->offset);
@@ -78,7 +83,7 @@ final class TextInput implements View
             $frame->put($top + 1, $left, $this->hint, Style::DIM);
         }
 
-        $frame->setCursor($top, $left + 2 + array_sum(array_slice($widths, $this->offset, $this->cursor - $this->offset)));
+        $frame->setCursor($top, $left + 2 + $before);
     }
 
     public function handle(Key $key, Screen $screen): ?Done
@@ -143,6 +148,13 @@ final class TextInput implements View
 
         if (str_contains($text, "\n")) {
             $this->error = 'Pasted text has a line break; paste one line.';
+
+            return;
+        }
+
+        // a terminal escape or NUL in a value is an accident (or an attack) and would end up in the .env file; the message never echoes the text
+        if (OutputSafe::clean($text, '', false) !== $text) {
+            $this->error = 'Pasted text has control characters; not inserted.';
 
             return;
         }

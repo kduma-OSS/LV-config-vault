@@ -16,6 +16,12 @@ final class KeyDecoder
 {
     private const string PASTE_END = "\e[201~";
 
+    /** The most a bracketed paste keeps; the rest is dropped (the end marker still ends it). */
+    private const int MAX_PASTE = 1_048_576;
+
+    /** Idle flush() calls (~40 ms apart, see Screen) after which an open paste is taken as complete: about a second of silence. */
+    private const int PASTE_IDLE_FLUSHES = 25;
+
     /** Longest CSI accepted before the bytes are thrown away as garbage. */
     private const int MAX_SEQUENCE = 32;
 
@@ -33,21 +39,43 @@ final class KeyDecoder
     /** The pasted text so far while inside ESC[200~ ... ESC[201~, null outside a paste. */
     private ?string $paste = null;
 
+    /** flush() calls since the last feed() while a paste is open. */
+    private int $idleFlushes = 0;
+
     /** @return list<Key> */
     public function feed(string $bytes): array
     {
         $this->buffer .= $bytes;
+        $this->idleFlushes = 0;
 
         return $this->decode(false);
     }
 
+    /** Whether a bracketed paste is open: the caller keeps calling flush() while it waits, so silence can end it. */
+    public function pasting(): bool
+    {
+        return $this->paste !== null;
+    }
+
     /**
-     * Resolves what is pending after a read timeout: a lone ESC becomes the Esc key, other incomplete input is dropped; a paste keeps waiting.
+     * Resolves what is pending after a read timeout: a lone ESC becomes the Esc key, other incomplete input is dropped; a paste keeps
+     * waiting, but not for ever: a real paste arrives in one burst, so about a second of silence (PASTE_IDLE_FLUSHES calls without a
+     * feed() between them) means the end marker is not coming (a terminal that ignores ?2004h, a clipboard holding the start marker),
+     * and what was collected is delivered as the paste.
      *
      * @return list<Key>
      */
     public function flush(): array
     {
+        if ($this->paste !== null && ++$this->idleFlushes >= self::PASTE_IDLE_FLUSHES) {
+            $text = self::pasted($this->paste);
+            $this->paste = null;
+            $this->buffer = '';
+            $this->idleFlushes = 0;
+
+            return $text === '' ? [] : [new Key(Key::PASTE, $text)];
+        }
+
         return $this->decode(true);
     }
 
@@ -107,13 +135,13 @@ final class KeyDecoder
                 }
             }
 
-            $this->paste .= substr($this->buffer, 0, strlen($this->buffer) - $keep);
+            $this->paste .= substr($this->buffer, 0, min(strlen($this->buffer) - $keep, max(0, self::MAX_PASTE - strlen($this->paste))));
             $this->buffer = substr($this->buffer, strlen($this->buffer) - $keep);
 
             return false;
         }
 
-        $this->paste = self::pasted($this->paste.substr($this->buffer, 0, $end));
+        $this->paste = self::pasted($this->paste.substr($this->buffer, 0, min($end, max(0, self::MAX_PASTE - strlen($this->paste)))));
         $this->buffer = substr($this->buffer, $end + strlen(self::PASTE_END));
 
         return true;
@@ -140,7 +168,12 @@ final class KeyDecoder
     /** @return array{0: int, 1: ?Key} */
     private function utf8(bool $final): array
     {
-        $b = $this->buffer;
+        return $this->utf8At($this->buffer, $final);
+    }
+
+    /** @return array{0: int, 1: ?Key} */
+    private function utf8At(string $b, bool $final): array
+    {
         $c = ord($b[0]);
         $length = match (true) {
             $c >= 0xC2 && $c <= 0xDF => 2,
@@ -204,6 +237,13 @@ final class KeyDecoder
             return [2, null];
         }
 
+        if ($second >= 0x80) {
+            // Alt plus a non-ASCII character: the whole character goes with the ESC, even when it arrives in pieces
+            [$used] = $this->utf8At(substr($b, 1), $final);
+
+            return $used === 0 ? [0, null] : [1 + $used, null];
+        }
+
         // Esc followed by a control byte or another ESC: the Esc key, then that byte on its own
         return [1, new Key(Key::ESC)];
     }
@@ -213,6 +253,15 @@ final class KeyDecoder
     {
         $b = $this->buffer;
         $n = strlen($b);
+
+        // Linux console function keys: ESC [ [ A..E; the second "[" is not a final byte, the letter after it belongs to the sequence
+        if ($n > 2 && $b[2] === '[') {
+            if ($n === 3) {
+                return $final ? [3, null] : [0, null];
+            }
+
+            return [ord($b[3]) >= 0x20 && ord($b[3]) < 0x7F ? 4 : 3, null];
+        }
 
         for ($i = 2; $i < $n; $i++) {
             $o = ord($b[$i]);

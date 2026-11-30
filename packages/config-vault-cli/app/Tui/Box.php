@@ -45,6 +45,25 @@ final class Box
     }
 
     /**
+     * The note lines that fit above $reserved rows of content (and the blank row after the note) inside a box of at most $rows rows
+     * (Box::draw() clamps the height to that, so an unclipped tall note would push the content over the border). A clipped note ends
+     * with a line "…"; with no room at all it is dropped.
+     *
+     * @param  list<string>  $note
+     * @return list<string>
+     */
+    public static function clipNote(array $note, int $rows, int $reserved): array
+    {
+        $room = max(1, $rows - 2) - $reserved - 1;
+
+        if (count($note) <= $room) {
+            return $note;
+        }
+
+        return $room < 1 ? [] : [...array_slice($note, 0, $room - 1), '…'];
+    }
+
+    /**
      * Lines of text as they would be shown: split at line breaks (a modal never wraps).
      *
      * @return list<string>

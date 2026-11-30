@@ -99,6 +99,12 @@ final class FakeTty implements Tty
         }
     }
 
+    /** The input is gone (end of file, SIGTERM, SIGHUP), from a script closure or the onSuspend() hook. */
+    public function close(): void
+    {
+        $this->closed = true;
+    }
+
     public function start(): void
     {
         $this->started = true;

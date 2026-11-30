@@ -113,6 +113,68 @@ it('keeps waiting for the end of a paste on flush', function (): void {
         ->and(keyNames($decoder->feed(" two\e[201~")))->toBe(['paste:one two']);
 });
 
+it('swallows the Linux console function keys ESC [ [ A..E whole', function (): void {
+    expect(decodeKeys("\e[[Dz"))->toBe(['char:z'])
+        ->and(decodeKeys("\e[", '[', 'Ez'))->toBe(['char:z'])
+        ->and(decodeKeys("\e[["))->toBe([])
+        ->and(decodeKeys("\e[[\x03"))->toBe(['ctrl-c']);
+});
+
+it('swallows Alt plus a non-ASCII character like Alt plus an ASCII one, also split across feeds', function (): void {
+    $lock = '🔒';
+
+    expect(decodeKeys("\e\xc3\xa4z"))->toBe(['char:z'])
+        ->and(decodeKeys("\e\xc3", "\xa4z"))->toBe(['char:z'])
+        ->and(decodeKeys("\e".substr($lock, 0, 2), substr($lock, 2).'z'))->toBe(['char:z'])
+        ->and(decodeKeys("\e\xc3"))->toBe([])
+        ->and(decodeKeys("\e\xff\xa4z"))->toBe(['char:z']);
+});
+
+it('ends a paste that never gets its end marker after about a second of silence', function (): void {
+    $decoder = new KeyDecoder;
+
+    expect($decoder->feed("\e[200~one"))->toBe([])
+        ->and($decoder->pasting())->toBeTrue();
+
+    for ($i = 1; $i < 25; $i++) {
+        expect($decoder->flush())->toBe([]);
+    }
+
+    expect(keyNames($decoder->flush()))->toBe(['paste:one'])
+        ->and($decoder->pasting())->toBeFalse()
+        ->and(keyNames($decoder->feed("\x03")))->toBe(['ctrl-c']);
+});
+
+it('counts only silence towards the end of a paste: a feed starts the count again', function (): void {
+    $decoder = new KeyDecoder;
+    $decoder->feed("\e[200~one");
+
+    for ($i = 0; $i < 20; $i++) {
+        $decoder->flush();
+    }
+
+    $decoder->feed(' two');
+
+    for ($i = 0; $i < 20; $i++) {
+        expect($decoder->flush())->toBe([]);
+    }
+
+    expect(keyNames($decoder->feed("\e[201~")))->toBe(['paste:one two']);
+});
+
+it('keeps at most 1 MiB of a paste', function (): void {
+    $decoder = new KeyDecoder;
+    $decoder->feed("\e[200~");
+
+    for ($i = 0; $i < 3; $i++) {
+        $decoder->feed(str_repeat('x', 524_288));
+    }
+
+    $keys = $decoder->feed("\e[201~");
+
+    expect($keys)->toHaveCount(1)->and(strlen($keys[0]->text))->toBe(1_048_576);
+});
+
 it('tells keys apart with is() and isChar()', function (): void {
     $key = new Key(Key::CHAR, 'q');
 

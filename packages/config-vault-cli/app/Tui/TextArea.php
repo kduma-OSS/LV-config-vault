@@ -5,11 +5,12 @@ declare(strict_types=1);
 namespace App\Tui;
 
 use App\Commands\TuiCancelled;
+use KDuma\LaravelConfigVault\Commands\OutputSafe;
 
 /**
  * A minimal multi-line field for comments (Screen::textarea()): Enter starts a new line, Ctrl+S or Ctrl+D submits, the arrows,
  * Home/End, Backspace/Delete edit, the view scrolls with the cursor. No wrapping: a long line scrolls sideways. Pastes keep their
- * line breaks. An optional note is drawn above the text.
+ * line breaks and are refused with any other control character. An optional note is drawn above the text.
  *
  * @internal
  */
@@ -47,7 +48,8 @@ final class TextArea implements View
     public function draw(Frame $frame, int $rows): void
     {
         $count = count($this->lines);
-        $note = Box::lines($this->note ?? '');
+        // two text rows and the hint row always stay visible
+        $note = Box::clipNote(Box::lines($this->note ?? ''), $rows, 3);
         $noteRows = count($note) + ($note === [] ? 0 : 1);
         $widest = max([0, ...array_map(Text::width(...), $note)]);
         [$top, $left, $width, $height] = Box::draw($frame, $rows, max(72, $widest + 4), max(6, min(14, $count + 4)) + $noteRows, $this->label, 'line '.($this->row + 1).'/'.$count);
@@ -72,8 +74,10 @@ final class TextArea implements View
             $this->offset = $this->col;
         }
 
-        while ($this->offset < $this->col && array_sum(array_slice($widths, $this->offset, $this->col - $this->offset)) > $width - 1) {
-            $this->offset++;
+        $before = array_sum(array_slice($widths, $this->offset, $this->col - $this->offset));
+
+        while ($this->offset < $this->col && $before > $width - 1) {
+            $before -= $widths[$this->offset++];
         }
 
         foreach (array_slice($this->lines, $this->top, $this->page) as $i => $chars) {
@@ -86,7 +90,7 @@ final class TextArea implements View
             $frame->put($top + $height - 1, $left, $this->hint, Style::DIM);
         }
 
-        $frame->setCursor($top + $this->row - $this->top, $left + array_sum(array_slice($widths, $this->offset, $this->col - $this->offset)));
+        $frame->setCursor($top + $this->row - $this->top, $left + $before);
     }
 
     public function handle(Key $key, Screen $screen): ?Done
@@ -119,7 +123,8 @@ final class TextArea implements View
             $key->is(Key::ENTER) => $this->insert("\n"),
             $key->is(Key::BACKSPACE) => $this->backspace(),
             $key->is(Key::DELETE) => $this->delete(),
-            $key->is(Key::CHAR, Key::PASTE) => $this->insert($key->text),
+            $key->is(Key::CHAR) => $this->insert($key->text),
+            $key->is(Key::PASTE) => $this->paste($key->text),
             default => null,
         };
 
@@ -140,6 +145,20 @@ final class TextArea implements View
     {
         $this->row = max(0, min($row, count($this->lines) - 1));
         $this->col = min($col ?? $this->col, count($this->lines[$this->row]));
+    }
+
+    /** Line breaks are fine in a comment and a tab becomes a space (as CommentText::normalise() does); any other control character is refused whole. */
+    private function paste(string $text): void
+    {
+        $text = str_replace(["\r\n", "\r", "\t"], ["\n", "\n", ' '], $text);
+
+        if (OutputSafe::clean($text) !== $text) {
+            $this->error = 'Pasted text has control characters; not inserted.';
+
+            return;
+        }
+
+        $this->insert($text);
     }
 
     private function insert(string $text): void

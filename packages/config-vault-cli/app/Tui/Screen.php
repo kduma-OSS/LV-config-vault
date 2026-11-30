@@ -279,8 +279,9 @@ final class Screen
 
             if ($bytes === null) {
                 if ($this->flushDue) {
-                    $this->flushDue = false;
                     $this->keys = $this->decoder->flush();
+                    // an open paste is flushed again and again: ~1 s of silence ends it (the end marker may never come)
+                    $this->flushDue = $this->decoder->pasting();
                 }
 
                 continue;

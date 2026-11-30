@@ -152,6 +152,13 @@ final class SecretReveal
                     break;
                 }
 
+                // SIGTERM / SIGHUP / end of input: nobody is left to answer, and no key may be memoised from this run
+                if ($tty->closed()) {
+                    $command->stop();
+
+                    throw new InputClosed;
+                }
+
                 usleep(self::POLL_MICROSECONDS);
             }
 

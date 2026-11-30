@@ -49,8 +49,9 @@ final class ListPicker implements View
 
     public function draw(Frame $frame, int $rows): void
     {
-        $note = Box::lines($this->note ?? '');
         $matches = $this->matches();
+        // the filter row and (at most) three options always stay visible
+        $note = Box::clipNote(Box::lines($this->note ?? ''), $rows, ($this->filterable ? 1 : 0) + max(1, min(count($matches), 3)));
         $widest = max(array_map(Text::width(...), [...$this->labels, ...$note, '']));
         $chrome = 2 + count($note) + ($note === [] ? 0 : 1) + ($this->filterable ? 1 : 0);
         [$top, $left, $width, $height] = Box::draw(

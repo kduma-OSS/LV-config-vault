@@ -281,6 +281,20 @@ it('stops the key command on Ctrl+C and lands in the failure path with the edito
         ->and($rig->keys->isResolved('staging'))->toBeFalse();
 });
 
+it('stops the key command and ends the editor with code 1 when the input closes while it runs', function (): void {
+    // SIGTERM / SIGHUP while the key command runs: the command is not waited for and its key is never memoised
+    $rig = revealRig(static fn (string $dir, string $key, string $count): array => ['VAULT_DECRYPTION_KEY_COMMAND_STAGING' => "echo run >> {$count}; sleep 3; echo ".escapeshellarg($key)]);
+    $s = $rig->s;
+    $s->tty->onSuspend(static fn (FakeTty $tty) => $tty->close());
+    $started = microtime(true);
+    $s->keys(revealKeys($s), B::ENTER, S::QUIT);
+
+    expect($s->run())->toBe(1)
+        ->and(microtime(true) - $started)->toBeLessThan(2.5)
+        ->and($rig->keys->isResolved('staging'))->toBeFalse()
+        ->and($s->tty->printed())->not->toContain('Press Enter to return to the editor.');
+});
+
 it('returns to the editor when Ctrl+C is pressed at "Press Enter"', function (): void {
     $rig = revealRig(failingCommand());
     $s = $rig->s;

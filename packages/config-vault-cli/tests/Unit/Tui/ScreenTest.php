@@ -227,6 +227,37 @@ it('takes a pasted line without its trailing newline and refuses a paste with a 
         ->and($refused)->toContain('Pasted text has a line break; paste one line.');
 });
 
+it('refuses a paste with control characters in a text field and inserts nothing', function (): void {
+    [$result] = onScreen(["\e[200~ab\0c\e[31mred\x07\tz\e[201~", function (FakeTty $t) use (&$refused): void {
+        $refused = shown($t);
+    }, 'ok', B::ENTER], fn (Screen $s): string => $s->text('Value'));
+
+    expect($result)->toBe('ok')
+        ->and($refused)->toContain('Pasted text has control characters; not inserted.')->and($refused)->not->toContain('red');
+});
+
+it('draws a 50k-character paste in a text field without a quadratic scroll computation', function (): void {
+    // timing, not a counter: the old loop took many seconds here, the running sum a few milliseconds; the bound is generous for slow CI
+    $started = microtime(true);
+    [$result, $tty] = onScreen(["\e[200~".str_repeat('x', 50_000)."\e[201~", B::ENTER], fn (Screen $s): string => $s->text('Value'));
+    $elapsed = microtime(true) - $started;
+
+    expect(strlen($result))->toBe(50_000)
+        ->and($elapsed)->toBeLessThan(0.5)
+        ->and(implode('', $tty->screen()))->toContain('…');
+});
+
+it('takes Ctrl+C again after a bracketed paste whose end marker never came', function (): void {
+    // a terminal that ignores ?2004h: the clipboard held the start marker; ~1 s of silence (25 idle flushes) ends the paste
+    $seen = null;
+    $script = ["\e[200~abc", ...array_fill(0, 30, null), function (FakeTty $t) use (&$seen): void {
+        $seen = shown($t);
+    }, B::CTRL_C];
+
+    expect(fn () => onScreen($script, fn (Screen $s): string => $s->text('Value')))->toThrow(TuiCancelled::class)
+        ->and($seen)->toContain('> abc');
+});
+
 it('cancels a text field with Esc or Ctrl+C', function (array $keys): void {
     onScreen($keys, fn (Screen $s): string => $s->text('Value', 'x'));
 })->with([
@@ -246,6 +277,16 @@ it('never draws a typed or pasted secret, only a mask', function (): void {
     foreach ($tty->frames() as $frame) {
         expect($frame->diff(null))->not->toContain('hunt')->and($frame->diff(null))->not->toContain('er2');
     }
+});
+
+it('refuses a secret paste with control characters without echoing it', function (): void {
+    [$result, $tty] = onScreen(["\e[200~hid\e[31mden-77\e[201~", function (FakeTty $t) use (&$refused): void {
+        $refused = shown($t);
+    }, 'ok', B::ENTER], fn (Screen $s): string => $s->secret('Secret'));
+
+    expect($result)->toBe('ok')
+        ->and($refused)->toContain('Pasted text has control characters; not inserted.')
+        ->and($tty->transcript())->not->toContain('hid')->and($tty->transcript())->not->toContain('den-77');
 });
 
 it('validates a secret in place without showing it', function (): void {
@@ -278,6 +319,15 @@ it('joins lines with Backspace and Delete and accepts multi-line pastes', functi
     );
 
     expect($result)->toBe('start abc');
+});
+
+it('refuses a textarea paste with control characters, but takes line breaks and turns tabs into spaces', function (): void {
+    [$result] = onScreen(["\e[200~a\e[31mb\nc\e[201~", function (FakeTty $t) use (&$refused): void {
+        $refused = shown($t);
+    }, "\e[200~x\ty\r\nz\e[201~", "\x13"], fn (Screen $s): string => $s->textarea('Comment'));
+
+    expect($result)->toBe("x y\nz")
+        ->and($refused)->toContain('Pasted text has control characters; not inserted.');
 });
 
 it('scrolls a long textarea and keeps it open with the validator message', function (): void {
@@ -417,4 +467,60 @@ it('counts the keys that reach a view', function (): void {
     });
 
     expect($presses)->toBe(3);
+});
+
+// ---------- tall notes ----------
+
+/** @return string a note of $count lines "note 1" ... */
+function tallNote(int $count = 20): string
+{
+    return implode("\n", array_map(static fn (int $i): string => 'note '.$i, range(1, $count)));
+}
+
+it('clips a tall picker note so the options and the bottom border stay visible', function (): void {
+    [, $tty] = onScreen([function (FakeTty $t) use (&$seen): void {
+        $seen = $t->screen();
+    }, B::ENTER], fn (Screen $s): string => $s->pick('Cell', ['a' => 'First option', 'b' => 'Second option', 'c' => 'Third option', 'd' => 'Fourth option'], note: tallNote()));
+
+    $text = implode("\n", array_map(rtrim(...), $seen));
+
+    expect($text)->toContain('› First option')->toContain('Second option')->toContain('Third option')->toContain('└')->toContain('note 1')
+        ->and($text)->not->toContain('note 20')
+        ->and(implode("\n", array_map(rtrim(...), $seen)))->toMatch('/│ …\s*│\n(.*\n)?.*Type to filter/');
+});
+
+it('clips a tall text field note so the field and the bottom border stay visible', function (): void {
+    [, $tty] = onScreen([function (FakeTty $t) use (&$seen, &$cursor): void {
+        $seen = $t->screen();
+        $frames = $t->frames();
+        $cursor = end($frames)->cursor();
+    }, ...B::ESC], function (Screen $s): string {
+        try {
+            return $s->text('Value', 'typed', note: tallNote());
+        } catch (TuiCancelled) {
+            return '';
+        }
+    });
+
+    expect(implode("\n", $seen))->toContain('…')->toContain('└')
+        ->and(implode("\n", $seen))->not->toContain('note 20')
+        ->and($seen[$cursor[0]])->toContain('> typed');
+});
+
+it('clips a tall textarea note so the text rows and the bottom border stay visible', function (): void {
+    [, $tty] = onScreen([function (FakeTty $t) use (&$seen, &$cursor): void {
+        $seen = $t->screen();
+        $frames = $t->frames();
+        $cursor = end($frames)->cursor();
+    }, ...B::ESC], function (Screen $s): string {
+        try {
+            return $s->textarea('Comment', 'typed', hint: 'A hint', note: tallNote());
+        } catch (TuiCancelled) {
+            return '';
+        }
+    });
+
+    expect(implode("\n", $seen))->toContain('…')->toContain('└')->toContain('A hint')
+        ->and(implode("\n", $seen))->not->toContain('note 20')
+        ->and($seen[$cursor[0]])->toContain('typed');
 });

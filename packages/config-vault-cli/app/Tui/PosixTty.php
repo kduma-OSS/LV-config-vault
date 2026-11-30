@@ -32,7 +32,11 @@ final class PosixTty implements Tty
 
     private bool $suspended = false;
 
+    /** The input is gone or SIGTERM / SIGHUP arrived: what closed() reports. Writing still works, the leave sequence must get out. */
     private bool $closed = false;
+
+    /** A write failed: the output is gone, nothing more is written. Kept apart from $closed so a signal does not skip the leave sequence. */
+    private bool $outputGone = false;
 
     private bool $shutdownRegistered = false;
 
@@ -91,6 +95,7 @@ final class PosixTty implements Tty
 
         $this->started = true;
         $this->closed = false;
+        $this->outputGone = false;
         $this->installSignals();
         $this->enter();
     }
@@ -158,7 +163,7 @@ final class PosixTty implements Tty
             }
         }
 
-        while (! $this->closed && ! $this->takeInterrupt()) {
+        while (! $this->closed() && ! $this->takeInterrupt()) {
             if ($this->waitLine(0.1)) {
                 $this->takeLine();
 
@@ -207,7 +212,7 @@ final class PosixTty implements Tty
 
     public function read(float $timeout): ?string
     {
-        if ($this->closed) {
+        if ($this->closed()) {
             return null;
         }
 
@@ -254,7 +259,7 @@ final class PosixTty implements Tty
 
     public function closed(): bool
     {
-        return $this->closed;
+        return $this->closed || $this->outputGone;
     }
 
     /**
@@ -312,11 +317,11 @@ final class PosixTty implements Tty
 
     private function write(string $bytes): void
     {
-        while ($bytes !== '' && ! $this->closed) {
+        while ($bytes !== '' && ! $this->outputGone) {
             $written = @fwrite(STDOUT, $bytes);
 
             if ($written === false || $written === 0) {
-                $this->closed = true;
+                $this->outputGone = true;
 
                 return;
             }
