@@ -42,8 +42,11 @@ final class KeyUnlock
     /** @var ?float when the outstanding prompt appeared (the key command clock is paused meanwhile) */
     private ?float $promptSince = null;
 
-    /** @var list<string> error texts reported by the plugin, kept after the broker is closed */
+    /** @var array<string, string> error texts reported by the plugin (bare text => labelled), kept after the broker is closed */
     private array $pluginErrors = [];
+
+    /** @var int how many broker events were taken over already */
+    private int $eventsSeen = 0;
 
     /** @var \Closure(): ?PromptBroker */
     private readonly \Closure $brokerFactory;
@@ -108,6 +111,7 @@ final class KeyUnlock
         $this->broker = $broker;
         $this->promptSince = null;
         $this->pluginErrors = [];
+        $this->eventsSeen = 0;
 
         $this->id = bin2hex(random_bytes(8));
         $this->env = $env;
@@ -133,6 +137,7 @@ final class KeyUnlock
 
         $command = $this->command;
         $this->broker?->pump();
+        $this->collectEvents($command);
         $this->watchPrompt($command);
 
         if ($command->running()) {
@@ -140,7 +145,7 @@ final class KeyUnlock
         }
 
         $this->broker?->pump(); // what the helpers sent just before the command ended
-        $this->collectErrors($command);
+        $this->collectEvents($command);
 
         try {
             $this->keys->complete($this->env, $command);
@@ -174,18 +179,38 @@ final class KeyUnlock
             $command->pauseClock();
         } elseif (microtime(true) - $this->promptSince > $this->promptSeconds) {
             $this->broker?->answer($prompt['id'], ['fail' => true]);
+            $this->promptSince = null; // a plugin that asks again gets its own full time window
+            $command->resumeClock();
         }
     }
 
-    private function collectErrors(KeyCommand $command): void
+    /** Takes over what the plugin said: messages go to the log (age discards them), errors are kept for the failure detail. */
+    private function collectEvents(KeyCommand $command): void
     {
-        foreach ($this->broker?->events() ?? [] as $event) {
+        $events = $this->broker?->events() ?? [];
+
+        foreach (array_slice($events, $this->eventsSeen) as $event) {
             $text = $command->clean($event['text']);
 
-            if ($event['type'] === 'error' && $text !== '' && ! in_array($text, $this->pluginErrors, true)) {
-                $this->pluginErrors[] = $text;
+            if ($text === '') {
+                continue;
+            }
+
+            if ($event['type'] === 'message') {
+                $command->note($this->label($event['source'], $command).$text);
+            } elseif ($event['type'] === 'error') {
+                $this->pluginErrors[$text] = $this->label($event['source'], $command).$text;
             }
         }
+
+        $this->eventsSeen = count($events);
+    }
+
+    private function label(string $source, KeyCommand $command): string
+    {
+        $source = $command->clean($source);
+
+        return $source === '' ? '' : 'age-plugin-'.$source.': ';
     }
 
     /**
@@ -198,14 +223,14 @@ final class KeyUnlock
     {
         $extra = [];
 
-        foreach ($this->pluginErrors as $text) {
+        foreach ($this->pluginErrors as $text => $labelled) {
             foreach ($detail as $line) {
-                if (str_contains($line, $text)) {
+                if (str_contains($line, (string) $text)) {
                     continue 2;
                 }
             }
 
-            $extra[] = $text;
+            $extra[] = $labelled;
         }
 
         return [...$extra, ...$detail];

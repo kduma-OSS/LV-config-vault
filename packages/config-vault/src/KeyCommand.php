@@ -28,6 +28,9 @@ final class KeyCommand
     /** @var list<string> */
     private array $secrets = [];
 
+    /** @var list<string> lines added with note() */
+    private array $notes = [];
+
     private bool $truncated = false;
 
     private bool $timedOut = false;
@@ -85,6 +88,22 @@ final class KeyCommand
             $this->stderr = substr($this->stderr, -self::MAX_BUFFER);
             $this->truncated = true;
         }
+    }
+
+    /**
+     * Adds a line to the diagnostics, in order with the stderr output (a message of a plugin, which `age` does not pass on). Shown once even
+     * when the client prints the same line to stderr as well.
+     */
+    public function note(string $line): void
+    {
+        $line = $this->clean($line);
+
+        if ($line === '') {
+            return;
+        }
+
+        $this->notes[] = $line;
+        $this->collect(($this->stderr === '' || str_ends_with($this->stderr, "\n") ? '' : "\n").$line."\n");
     }
 
     /** Polls the process; past the deadline it is stopped and counts as timed out. */
@@ -291,16 +310,38 @@ final class KeyCommand
         }
 
         $lines = [];
+        $noted = [];
 
         foreach (explode("\n", $text) as $line) {
             $line = rtrim(str_replace("\t", ' ', $line));
 
-            if (trim($line) !== '') {
-                $lines[] = $line;
+            if (trim($line) === '') {
+                continue;
             }
+
+            if ($this->isNoted($line)) {
+                if (isset($noted[$line])) {
+                    continue; // the client passed the message on to stderr, too
+                }
+
+                $noted[$line] = true;
+            }
+
+            $lines[] = $line;
         }
 
         return array_slice($lines, -self::MAX_LINES);
+    }
+
+    private function isNoted(string $line): bool
+    {
+        foreach ($this->notes as $note) {
+            if (in_array($line, array_map(static fn (string $l): string => rtrim($l), explode("\n", $note)), true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

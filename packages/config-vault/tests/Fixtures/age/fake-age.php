@@ -5,7 +5,7 @@ declare(strict_types=1);
 /*
  * A stand-in for Go age: `fake-age.php -d -i <identity file> <file>`. It starts `age-plugin-fake --age-plugin=identity-v1` through a PATH
  * lookup (like Go's exec.LookPath), runs phase 1 and answers phase 2 the way Go age does without a terminal: request-secret, request-public
- * and confirm fail, msg is shown on stderr, error is remembered. On file-key it prints the file key (decoded body) to stdout.
+ * and confirm fail, msg is shown on stderr, error is remembered. The stderr of the plugin is discarded (Go age does the same). On file-key it prints the file key (decoded body) to stdout.
  */
 
 require_once dirname(__DIR__, 3).'/resources/helper/prompt-helper.php';
@@ -47,7 +47,7 @@ if ($binary === null) {
     exit(1);
 }
 
-$process = proc_open([$binary, '--age-plugin=identity-v1'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => STDERR], $pipes);
+$process = proc_open([$binary, '--age-plugin=identity-v1'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes); // like Go age, which discards the stderr of a plugin
 $out = new LineReader($pipes[1]);
 
 writeAll($pipes[0], encodeStanza(['add-identity', $identity]));

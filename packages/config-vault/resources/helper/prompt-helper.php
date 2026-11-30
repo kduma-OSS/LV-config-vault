@@ -40,9 +40,9 @@ final class LineReader
     /**
      * The next line without its "\n"; null at the end of the stream (or when $watch ended); false when $timeout seconds passed without a line.
      *
-     * @param  resource|null  $watch  a stream whose end (not its data) stops the wait
+     * @param  list<resource>  $watch  streams whose end (not their data) stops the wait
      */
-    public function line(?float $timeout = null, $watch = null): string|false|null
+    public function line(?float $timeout = null, array $watch = []): string|false|null
     {
         $deadline = $timeout === null ? null : microtime(true) + $timeout;
 
@@ -63,11 +63,7 @@ final class LineReader
                 return $rest !== '' ? $rest : null;
             }
 
-            $read = [$this->stream];
-
-            if ($watch !== null) {
-                $read[] = $watch;
-            }
+            $read = [$this->stream, ...$watch];
 
             $write = null;
             $except = null;
@@ -92,10 +88,14 @@ final class LineReader
                 return false;
             }
 
-            if ($watch !== null && in_array($watch, $read, true)) {
-                $data = fread($watch, 8192);
+            foreach ($watch as $stream) {
+                if (! in_array($stream, $read, true)) {
+                    continue;
+                }
 
-                if ($data === false || ($data === '' && feof($watch))) {
+                $data = fread($stream, 8192);
+
+                if ($data === false || ($data === '' && feof($stream))) {
                     $this->watchClosed = true;
 
                     return null;
@@ -136,12 +136,12 @@ function encodeStanza(array $arguments, string $body = ''): string
 /**
  * Reads one stanza. Null at the end of the stream, false on timeout (only while waiting for its first line).
  *
- * @param  resource|null  $watch
+ * @param  list<resource>  $watch
  * @return array{args: list<string>, body: string}|false|null
  *
  * @throws \RuntimeException on malformed input
  */
-function readStanza(LineReader $reader, ?float $timeout = null, $watch = null): array|false|null
+function readStanza(LineReader $reader, ?float $timeout = null, array $watch = []): array|false|null
 {
     $line = $reader->line($timeout, $watch);
 
@@ -240,12 +240,14 @@ final class EditorLink
     }
 
     /**
-     * Sends a prompt and waits for the answer: ['value' => string] | ['confirm' => bool] | ['dismiss' => true] | ['fail' => true].
+     * Sends a prompt and waits for the answer: ['value' => string] | ['confirm' => bool] | ['dismiss' => true] | ['fail' => true]
+     * (['gone' => true] when a $watch stream, the client side, ended meanwhile).
      *
      * @param  array<string, mixed>  $prompt
+     * @param  list<resource>  $watch
      * @return array<string, mixed>
      */
-    public function ask(array $prompt): array
+    public function ask(array $prompt, array $watch = []): array
     {
         $this->send($prompt);
 
@@ -253,9 +255,13 @@ final class EditorLink
             return ['fail' => true];
         }
 
-        $line = $this->reader->line();
+        $line = $this->reader->line(null, $watch);
 
         if (! is_string($line)) {
+            if ($this->reader->watchClosed) {
+                return ['gone' => true];
+            }
+
             $this->dead = true;
 
             return ['fail' => true];
@@ -271,10 +277,10 @@ final class EditorLink
         return ! $this->dead;
     }
 
-    /** @return resource|null the socket, to notice that the editor went away */
-    public function watch()
+    /** @return list<resource> the socket, to notice that the editor went away */
+    public function watch(): array
     {
-        return $this->dead ? null : $this->socket;
+        return $this->dead ? [] : [$this->socket];
     }
 }
 
@@ -300,10 +306,37 @@ function waitExit($process): int
     return $code;
 }
 
+/**
+ * The environment of the real plugin: without the editor's socket and token and without the shim directory in PATH (those are for the key
+ * command, `age`, only).
+ *
+ * @return array<string, string>
+ */
+function pluginEnvironment(?string $shims = null): array
+{
+    $shims ??= __DIR__.'/bin';
+    $env = [];
+
+    foreach (getenv() as $name => $value) {
+        if ($name !== 'VAULT_PROMPT_SOCKET' && $name !== 'VAULT_PROMPT_TOKEN') {
+            $env[$name] = $value;
+        }
+    }
+
+    if (isset($env['PATH'])) {
+        // compare resolved paths too: on macOS /tmp and /var are symlinks, and __DIR__ is the resolved one
+        $target = realpath($shims);
+        $env['PATH'] = implode(':', array_filter(explode(':', $env['PATH']), static fn (string $dir): bool => rtrim($dir, '/') !== rtrim($shims, '/')
+            && ($target === false || realpath($dir) !== $target)));
+    }
+
+    return $env;
+}
+
 /** @param  list<string>  $arguments */
 function passthrough(string $path, array $arguments): int
 {
-    $process = @proc_open([$path, ...$arguments], [0 => STDIN, 1 => STDOUT, 2 => STDERR], $pipes);
+    $process = @proc_open([$path, ...$arguments], [0 => STDIN, 1 => STDOUT, 2 => STDERR], $pipes, null, pluginEnvironment());
 
     if (! is_resource($process)) {
         fwrite(STDERR, "prompt-helper: cannot run $path\n");
@@ -329,7 +362,7 @@ function pluginName(string $path): string
 function proxy(string $path, array $arguments, EditorLink $link, float $touchDelay = 1.5): int
 {
     $name = pluginName($path);
-    $process = @proc_open([$path, ...$arguments], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => STDERR], $pipes);
+    $process = @proc_open([$path, ...$arguments], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => STDERR], $pipes, null, pluginEnvironment());
 
     if (! is_resource($process)) {
         fwrite(STDERR, "prompt-helper: cannot run $path\n");
@@ -344,6 +377,16 @@ function proxy(string $path, array $arguments, EditorLink $link, float $touchDel
         @fclose($toPlugin);
         @fclose($pipes[1]);
         proc_terminate($process);
+
+        $deadline = microtime(true) + 2.0; // a plugin that ignores SIGTERM is killed
+
+        while (proc_get_status($process)['running'] && microtime(true) < $deadline) {
+            usleep(10_000);
+        }
+
+        if (proc_get_status($process)['running']) {
+            proc_terminate($process, 9);
+        }
 
         return waitExit($process);
     };
@@ -382,7 +425,7 @@ function proxy(string $path, array $arguments, EditorLink $link, float $touchDel
         };
 
         while (true) {
-            $stanza = readStanza($plugin, $armed ? $touchDelay : null, $link->watch());
+            $stanza = readStanza($plugin, $armed ? $touchDelay : null, [STDIN, ...$link->watch()]); // age going away ends the proxy as well
 
             if ($stanza === false) {
                 $armed = false;
@@ -393,7 +436,7 @@ function proxy(string $path, array $arguments, EditorLink $link, float $touchDel
             }
 
             if ($stanza === null) {
-                if ($plugin->watchClosed) { // the editor went away (cancelled): stop the plugin
+                if ($plugin->watchClosed) { // age or the editor went away (cancelled, aborted): stop the plugin
                     return $abort() ?: 1;
                 }
 
@@ -445,7 +488,11 @@ function proxy(string $path, array $arguments, EditorLink $link, float $touchDel
                     }
                 }
 
-                $reply = $link->ask($prompt);
+                $reply = $link->ask($prompt, [STDIN]);
+
+                if (isset($reply['gone'])) {
+                    return $abort() ?: 1;
+                }
 
                 if (isset($reply['dismiss'])) {
                     if (! $relay($stanza)) {

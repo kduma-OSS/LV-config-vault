@@ -6,6 +6,7 @@ declare(strict_types=1);
  * A stand-in for age-plugin-yubikey (identity-v1). The identity string selects the behaviour:
  *   MSG      starts with a msg
  *   CONFIRM  asks to insert the device first (yes = go on, no/fail = skip the device and fail)
+ *   REASK    asks for the PIN once more (with "Second question. " in front) after a failed first question instead of giving up
  *   SLOW     after the right PIN (123456) it stays silent for FAKE_PLUGIN_SLEEP seconds (a device waiting for a touch)
  * It asks for the PIN (re-asking with "PIN was too short." below 6 characters); the right PIN yields file-key 0 carrying FAKE_PLUGIN_KEY,
  * any other makes it send "error internal" like the real plugin.
@@ -51,6 +52,10 @@ $fail = static function (string $text) use ($send): never {
     exit(0);
 };
 
+if (($dump = getenv('FAKE_PLUGIN_DUMP')) !== false && $dump !== '') { // what the plugin was started with
+    file_put_contents($dump, json_encode(['socket' => getenv('VAULT_PROMPT_SOCKET'), 'token' => getenv('VAULT_PROMPT_TOKEN'), 'path' => getenv('PATH'), 'argv0' => $argv[0]]));
+}
+
 if (str_contains($identity, 'MSG')) {
     $send(['msg'], 'Using the fake YubiKey');
 }
@@ -67,6 +72,12 @@ $prefix = '';
 
 while (true) {
     $answer = $send(['request-secret'], $prefix.'Enter PIN for YubiKey with serial 12345678');
+
+    if ($answer['args'][0] !== 'ok' && str_contains($identity, 'REASK') && $prefix === '') {
+        $prefix = 'Second question. ';
+
+        continue;
+    }
 
     if ($answer['args'][0] !== 'ok') {
         $fail('PIN entry cancelled');

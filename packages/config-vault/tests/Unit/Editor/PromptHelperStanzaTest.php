@@ -7,6 +7,7 @@ require_once dirname(__DIR__, 3).'/resources/helper/prompt-helper.php';
 use KDuma\ConfigVault\PromptHelper\LineReader;
 
 use function KDuma\ConfigVault\PromptHelper\encodeStanza;
+use function KDuma\ConfigVault\PromptHelper\pluginEnvironment;
 use function KDuma\ConfigVault\PromptHelper\pluginName;
 use function KDuma\ConfigVault\PromptHelper\readStanza;
 
@@ -77,10 +78,41 @@ it('waits with a timeout and reports the end of a pipe', function (): void {
     $reader = new LineReader($read);
     $started = microtime(true);
 
-    expect($reader->line(0.2))->toBeFalse()->and(microtime(true) - $started)->toBeGreaterThan(0.15);
+    $result = $reader->line(0.2);
+    $waited = microtime(true) - $started;
+
+    expect($result)->toBeFalse()
+        ->and($waited)->toBeGreaterThan(0.1) // about half the timeout (select may return a little early), and not forever
+        ->and($waited)->toBeLessThan(5.0);
 
     fwrite($write, "one\ntwo");
     fclose($write);
 
     expect($reader->line(1.0))->toBe('one')->and($reader->line(1.0))->toBe('two')->and($reader->line(1.0))->toBeNull();
 });
+
+it('drops the shim directory from the plugin PATH when PATH reaches it through a symlink (macOS /tmp, /var)', function (): void {
+    $real = sys_get_temp_dir().'/cv-real-'.bin2hex(random_bytes(4));
+    $link = sys_get_temp_dir().'/cv-link-'.bin2hex(random_bytes(4));
+    mkdir($real.'/bin', 0700, true);
+    symlink($real, $link);
+    $path = (string) getenv('PATH');
+    putenv('PATH='.$link.'/bin:/usr/bin:/bin');
+    putenv('VAULT_PROMPT_SOCKET=/x/s');
+    putenv('VAULT_PROMPT_TOKEN=secret');
+
+    try {
+        $env = pluginEnvironment(realpath($real).'/bin'); // what __DIR__ gives the helper copy
+
+        expect($env['PATH'])->toBe('/usr/bin:/bin')
+            ->and($env)->not->toHaveKey('VAULT_PROMPT_SOCKET')
+            ->and($env)->not->toHaveKey('VAULT_PROMPT_TOKEN');
+    } finally {
+        putenv('PATH='.$path);
+        putenv('VAULT_PROMPT_SOCKET');
+        putenv('VAULT_PROMPT_TOKEN');
+        unlink($link);
+        rmdir($real.'/bin');
+        rmdir($real);
+    }
+})->skip(PHP_OS_FAMILY === 'Windows');
