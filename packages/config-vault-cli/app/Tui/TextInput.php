@@ -1,0 +1,159 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Tui;
+
+use App\Commands\TuiCancelled;
+
+/**
+ * A one-line field in a box (Screen::text() and Screen::secret()). The buffer is a list of characters so the cursor moves over
+ * UTF-8 characters, not bytes. Masked, the frame only ever gets one "•" per character, and the buffer is blanked when the field
+ * closes. A paste may end with one line break (dropped); one with a line break inside is refused, a value is one line.
+ *
+ * @internal
+ */
+final class TextInput implements View
+{
+    private const string MASK = '•';
+
+    /** @var list<string> */
+    private array $chars;
+
+    private int $cursor;
+
+    /** First character shown when the value is wider than the field. */
+    private int $offset = 0;
+
+    private ?string $error = null;
+
+    /** @param  ?\Closure(string): ?string  $validate */
+    public function __construct(
+        private readonly string $label,
+        #[\SensitiveParameter] string $default = '',
+        private readonly ?\Closure $validate = null,
+        private readonly ?string $hint = null,
+        private readonly bool $masked = false,
+    ) {
+        $this->chars = mb_str_split($default, 1, 'UTF-8');
+        $this->cursor = count($this->chars);
+    }
+
+    public function draw(Frame $frame, int $rows): void
+    {
+        [$top, $left, $width] = Box::draw($frame, $rows, max(60, Text::width($this->label) + 8), 4, $this->label);
+        $field = max(1, $width - 2);
+        $widths = array_map(fn (string $c): int => $this->masked ? 1 : Text::width($c), $this->chars);
+
+        if ($this->cursor < $this->offset) {
+            $this->offset = $this->cursor;
+        }
+
+        while ($this->offset < $this->cursor && array_sum(array_slice($widths, $this->offset, $this->cursor - $this->offset)) > $field - 1) {
+            $this->offset++;
+        }
+
+        $shown = array_slice($this->chars, $this->offset);
+        $frame->put($top, $left, '>', Style::CYAN);
+        $frame->put($top, $left + 2, $this->masked ? str_repeat(self::MASK, count($shown)) : implode('', $shown));
+
+        if ($this->offset > 0) {
+            $frame->put($top, $left + 1, '…', Style::DIM);
+        }
+
+        if ($this->error !== null) {
+            $frame->put($top + 1, $left, $this->error, Style::RED);
+        } elseif ($this->hint !== null) {
+            $frame->put($top + 1, $left, $this->hint, Style::DIM);
+        }
+
+        $frame->setCursor($top, $left + 2 + array_sum(array_slice($widths, $this->offset, $this->cursor - $this->offset)));
+    }
+
+    public function handle(Key $key, Screen $screen): ?Done
+    {
+        if ($key->is(Key::ESC, Key::ctrl('c'))) {
+            $this->wipe();
+
+            throw new TuiCancelled;
+        }
+
+        if ($key->is(Key::ENTER)) {
+            $value = implode('', $this->chars);
+            $this->error = $this->validate !== null ? ($this->validate)($value) : null;
+
+            if ($this->error !== null) {
+                return null;
+            }
+
+            $this->wipe();
+
+            return new Done($value);
+        }
+
+        $count = count($this->chars);
+        $this->error = null;
+
+        match (true) {
+            $key->is(Key::LEFT) => $this->cursor = max(0, $this->cursor - 1),
+            $key->is(Key::RIGHT) => $this->cursor = min($count, $this->cursor + 1),
+            $key->is(Key::HOME, Key::ctrl('a')) => $this->cursor = 0,
+            $key->is(Key::END, Key::ctrl('e')) => $this->cursor = $count,
+            $key->is(Key::BACKSPACE) && $this->cursor > 0 => array_splice($this->chars, --$this->cursor, 1),
+            $key->is(Key::DELETE) => array_splice($this->chars, $this->cursor, 1),
+            $key->is(Key::ctrl('u')) => $this->clearToStart(),
+            $key->is(Key::CHAR) => $this->insert($key->text),
+            $key->is(Key::PASTE) => $this->paste($key->text),
+            default => null,
+        };
+
+        return null;
+    }
+
+    public function hints(): string
+    {
+        return 'Enter accept  Esc back';
+    }
+
+    public function takesText(): bool
+    {
+        return true;
+    }
+
+    private function clearToStart(): void
+    {
+        array_splice($this->chars, 0, $this->cursor);
+        $this->cursor = 0;
+    }
+
+    private function paste(#[\SensitiveParameter] string $text): void
+    {
+        $text = str_ends_with($text, "\n") ? substr($text, 0, -1) : $text;
+
+        if (str_contains($text, "\n")) {
+            $this->error = 'Pasted text has a line break; paste one line.';
+
+            return;
+        }
+
+        $this->insert($text);
+    }
+
+    private function insert(#[\SensitiveParameter] string $text): void
+    {
+        $chars = mb_str_split($text, 1, 'UTF-8');
+        array_splice($this->chars, $this->cursor, 0, $chars);
+        $this->cursor += count($chars);
+    }
+
+    /** Blanks the buffer as far as PHP allows (the strings themselves cannot be overwritten in place). */
+    private function wipe(): void
+    {
+        foreach (array_keys($this->chars) as $i) {
+            $this->chars[$i] = '';
+        }
+
+        $this->chars = [];
+        $this->cursor = $this->offset = 0;
+    }
+}

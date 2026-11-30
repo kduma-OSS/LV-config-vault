@@ -1,0 +1,372 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Tui;
+
+use App\Commands\TuiCancelled;
+
+/**
+ * The full-screen UI: a stack of views drawn bottom to top into one frame, a status line and a footer, and the one loop that reads
+ * the terminal. Everything that waits for the user waits in pump(): it ticks (at least every ~100 ms, with or without keys), notices
+ * a resize, turns a closed input into InputClosed and decodes keys. Controller code is sequential: run() a view and get its result;
+ * the modal helpers (pick, text, secret, textarea, confirm, show) are run() with a ready-made view and throw TuiCancelled on Esc or
+ * Ctrl+C (step back), like the Laravel Prompts calls they replace. The terminal mode itself (Tty::start/stop) belongs to the caller.
+ *
+ * Layout from Tty::size() at every draw: rows 0 .. h-3 for the views, h-2 the status line, h-1 the footer (left: hints of the top
+ * view, right: what the footer closure of the base view returns). Below 40x10 only "Terminal too small" is drawn.
+ *
+ * @internal
+ */
+final class Screen
+{
+    public const string INFO = 'info';
+
+    public const string WARNING = 'warning';
+
+    public const string ERROR = 'error';
+
+    public const int MIN_WIDTH = 40;
+
+    public const int MIN_HEIGHT = 10;
+
+    /** Seconds one read() waits: the tick interval when nothing is typed. */
+    private const float TICK = 0.1;
+
+    /** After input arrived: how long to wait for the rest of an escape sequence before KeyDecoder::flush() makes a lone ESC the Esc key. */
+    private const float FOLLOW_UP = 0.04;
+
+    private const array STATUS_STYLES = [self::INFO => Style::CYAN, self::WARNING => Style::YELLOW | Style::BOLD, self::ERROR => Style::RED | Style::BOLD];
+
+    private readonly KeyDecoder $decoder;
+
+    /** @var list<View> bottom first */
+    private array $stack = [];
+
+    /** @var list<Key> decoded from the last read and not handled yet */
+    private array $keys = [];
+
+    /** @var array<int, \Closure(self): void> */
+    private array $ticks = [];
+
+    private int $tickId = 0;
+
+    /** @var ?\Closure(): string */
+    private ?\Closure $footer = null;
+
+    /** @var ?array{0: string, 1: string} [message, level] */
+    private ?array $status = null;
+
+    private bool $dirty = true;
+
+    /** @var ?array{0: int, 1: int} */
+    private ?array $drawnSize = null;
+
+    private bool $flushDue = false;
+
+    private ?Done $finishing = null;
+
+    public function __construct(
+        private readonly Tty $tty,
+    ) {
+        $this->decoder = new KeyDecoder;
+    }
+
+    public function tty(): Tty
+    {
+        return $this->tty;
+    }
+
+    /**
+     * The view at the bottom of the stack (the matrix) and the text for the right part of the footer. It stays on the stack between
+     * runs, so whatever the controller opens after run($base) returned is drawn over it.
+     *
+     * @param  ?\Closure(): string  $footer
+     */
+    public function setBase(View $view, ?\Closure $footer = null): void
+    {
+        if ($this->stack === []) {
+            $this->stack[] = $view;
+        } else {
+            $this->stack[0] = $view;
+        }
+
+        $this->footer = $footer;
+        $this->dirty = true;
+    }
+
+    /**
+     * Runs a view until its handle() returns a Done and returns that value. A view that is already on top of the stack (the base
+     * view) is resumed and stays there; any other view is pushed and removed again when it finishes, is cancelled or the input closes.
+     *
+     * @throws TuiCancelled when the view steps back
+     * @throws InputClosed
+     */
+    public function run(View $view): mixed
+    {
+        $resumed = $this->stack !== [] && $this->stack[array_key_last($this->stack)] === $view;
+
+        if (! $resumed) {
+            $this->stack[] = $view;
+        }
+
+        $this->dirty = true;
+
+        try {
+            return $this->pump();
+        } finally {
+            if (! $resumed && ($at = array_search($view, $this->stack, true)) !== false) {
+                array_splice($this->stack, $at, 1);
+            }
+
+            // keys read together with the one that ended the view were meant for it: "value\rq" pasted into a field must not quit
+            $this->keys = [];
+            $this->dirty = true;
+        }
+    }
+
+    /** Ends the innermost run() as if its view had returned new Done($value); meant for tick callbacks (e.g. the key TTL closing a revealed value). */
+    public function finish(mixed $value = null): void
+    {
+        $this->finishing = new Done($value);
+    }
+
+    /**
+     * Calls $fn with this screen on every pass of the pump (at least every ~100 ms, also when no key arrives).
+     *
+     * @param  \Closure(self): void  $fn
+     * @return \Closure(): void removes the callback again
+     */
+    public function onTick(\Closure $fn): \Closure
+    {
+        $id = $this->tickId++;
+        $this->ticks[$id] = $fn;
+
+        return function () use ($id): void {
+            unset($this->ticks[$id]);
+        };
+    }
+
+    /** A message in the status line until the next key press or the next message. */
+    public function status(string $message, string $level = self::INFO): void
+    {
+        $this->status = [$message, $level];
+        $this->dirty = true;
+    }
+
+    /** Asks for a repaint on the next pass (state changed outside a key press, e.g. in a tick callback). */
+    public function redraw(): void
+    {
+        $this->dirty = true;
+    }
+
+    /**
+     * A list of options; returns the key of the chosen one. Typing narrows the list (case-insensitive, by label).
+     *
+     * @param  array<int|string, string>  $options  key => label; keys come back as strings
+     *
+     * @throws TuiCancelled
+     */
+    public function pick(string $title, array $options, ?string $default = null, ?string $note = null): string
+    {
+        return (string) $this->run(new ListPicker($title, $options, $default, $note));
+    }
+
+    /**
+     * One line of text. $validate returns an error message to show under the field (which stays open) or null to accept.
+     *
+     * @param  ?\Closure(string): ?string  $validate
+     *
+     * @throws TuiCancelled
+     */
+    public function text(string $label, string $default = '', ?\Closure $validate = null, ?string $hint = null): string
+    {
+        return (string) $this->run(new TextInput($label, $default, $validate, $hint));
+    }
+
+    /**
+     * Like text(), masked: the typed value is never drawn (not even its characters in a frame), and the field's buffer is blanked
+     * when it closes.
+     *
+     * @param  ?\Closure(string): ?string  $validate
+     *
+     * @throws TuiCancelled
+     */
+    public function secret(string $label, ?\Closure $validate = null, ?string $hint = null): string
+    {
+        return (string) $this->run(new TextInput($label, '', $validate, $hint, masked: true));
+    }
+
+    /**
+     * Several lines of text (comments): Enter starts a new line, Ctrl+S or Ctrl+D submits.
+     *
+     * @param  ?\Closure(string): ?string  $validate
+     *
+     * @throws TuiCancelled
+     */
+    public function textarea(string $label, string $default = '', ?\Closure $validate = null, ?string $hint = null): string
+    {
+        return (string) $this->run(new TextArea($label, $default, $validate, $hint));
+    }
+
+    /**
+     * A yes/no question as a two-entry list chosen with the arrows and Enter: no single key answers it, so a stray paste cannot.
+     *
+     * @throws TuiCancelled
+     */
+    public function confirm(string $question, bool $default = false): bool
+    {
+        return $this->run(new ListPicker($question, ['no' => 'No', 'yes' => 'Yes'], $default ? 'yes' : 'no', filterable: false)) === 'yes';
+    }
+
+    /**
+     * Read-only text in a scrollable box (diff, help, messages, a revealed value). Closing it (Enter, Esc, q, Ctrl+C) is not a cancel.
+     *
+     * @param  list<string>|string  $lines
+     */
+    public function show(string $title, array|string $lines, ?string $hint = null): void
+    {
+        $this->run(new ScrollView($title, is_string($lines) ? Box::lines($lines) : $lines, $hint));
+    }
+
+    private function pump(): mixed
+    {
+        while (true) {
+            if ($this->tty->closed()) {
+                throw new InputClosed;
+            }
+
+            foreach ($this->ticks as $tick) {
+                $tick($this);
+            }
+
+            if ($this->finishing !== null) {
+                [$done, $this->finishing] = [$this->finishing, null];
+
+                return $done->value;
+            }
+
+            if ($this->tty->size() !== $this->drawnSize) {
+                $this->dirty = true;
+            }
+
+            if ($this->keys !== []) {
+                $done = $this->dispatch(array_shift($this->keys));
+
+                if ($done !== null) {
+                    return $done->value;
+                }
+
+                continue;
+            }
+
+            if ($this->dirty) {
+                $this->draw();
+            }
+
+            $bytes = $this->tty->read($this->flushDue ? self::FOLLOW_UP : self::TICK);
+
+            if ($bytes === null) {
+                if ($this->flushDue) {
+                    $this->flushDue = false;
+                    $this->keys = $this->decoder->flush();
+                }
+
+                continue;
+            }
+
+            $this->flushDue = true;
+            $this->keys = $this->guard($this->decoder->feed($bytes));
+        }
+    }
+
+    /**
+     * Outside a text field, typed characters are hotkeys. A terminal without bracketed paste delivers pasted text as ordinary
+     * keys, so a read that holds a character together with any other key ("abc", "y\r") is taken for a paste (no one types two
+     * keys within one read) and dropped whole, Enter and all. Arrow keys repeating in one read have no character and pass;
+     * bracketed pastes are dropped in dispatch().
+     *
+     * @param  list<Key>  $keys
+     * @return list<Key>
+     */
+    private function guard(array $keys): array
+    {
+        if (count($keys) < 2 || $this->top()?->takesText()) {
+            return $keys;
+        }
+
+        foreach ($keys as $key) {
+            if ($key->name === Key::CHAR) {
+                return [];
+            }
+        }
+
+        return $keys;
+    }
+
+    private function dispatch(Key $key): ?Done
+    {
+        $top = $this->top();
+
+        if ($top === null || $key->name === Key::PASTE && ! $top->takesText()) {
+            return null;
+        }
+
+        $this->status = null;
+        $this->dirty = true;
+
+        // too small to see anything: only the ways out work
+        if ($this->tooSmall() && ! ($key->is(Key::ctrl('c'), Key::ESC) || $key->isChar('q') && ! $top->takesText())) {
+            return null;
+        }
+
+        return $top->handle($key, $this);
+    }
+
+    private function draw(): void
+    {
+        [$width, $height] = $this->drawnSize = $this->tty->size();
+        $this->dirty = false;
+        $frame = new Frame($width, $height);
+
+        if ($this->tooSmall()) {
+            $message = sprintf('Terminal too small (need %dx%d)', self::MIN_WIDTH, self::MIN_HEIGHT);
+            $frame->put(intdiv($height, 2), max(0, intdiv($width - strlen($message), 2)), $message, Style::BOLD);
+            $this->tty->draw($frame);
+
+            return;
+        }
+
+        foreach ($this->stack as $view) {
+            $view->draw($frame, $height - 2);
+        }
+
+        if ($this->status !== null) {
+            $frame->put($height - 2, 0, str_repeat(' ', $width));
+            $frame->put($height - 2, 1, $this->status[0], self::STATUS_STYLES[$this->status[1]] ?? Style::PLAIN);
+        }
+
+        $right = $this->footer !== null ? Text::clip(($this->footer)(), intdiv($width, 2)) : '';
+        $rightWidth = Text::width($right);
+        $frame->put($height - 1, 0, str_repeat(' ', $width), Style::REVERSE);
+        $frame->put($height - 1, 1, Text::clip($this->top()?->hints() ?? '', $width - $rightWidth - 3), Style::REVERSE);
+
+        if ($right !== '') {
+            $frame->put($height - 1, $width - $rightWidth - 1, $right, Style::REVERSE);
+        }
+
+        $this->tty->draw($frame);
+    }
+
+    private function tooSmall(): bool
+    {
+        [$width, $height] = $this->tty->size();
+
+        return $width < self::MIN_WIDTH || $height < self::MIN_HEIGHT;
+    }
+
+    private function top(): ?View
+    {
+        return $this->stack === [] ? null : $this->stack[array_key_last($this->stack)];
+    }
+}

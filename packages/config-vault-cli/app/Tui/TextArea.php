@@ -1,0 +1,173 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Tui;
+
+use App\Commands\TuiCancelled;
+
+/**
+ * A minimal multi-line field for comments (Screen::textarea()): Enter starts a new line, Ctrl+S or Ctrl+D submits, the arrows,
+ * Home/End, Backspace/Delete edit, the view scrolls with the cursor. No wrapping: a long line scrolls sideways. Pastes keep their
+ * line breaks.
+ *
+ * @internal
+ */
+final class TextArea implements View
+{
+    /** @var list<list<string>> one list of characters per line */
+    private array $lines;
+
+    private int $row;
+
+    private int $col;
+
+    private int $top = 0;
+
+    /** First character shown of every line when the cursor is far right. */
+    private int $offset = 0;
+
+    private int $page = 1;
+
+    private ?string $error = null;
+
+    /** @param  ?\Closure(string): ?string  $validate */
+    public function __construct(
+        private readonly string $label,
+        string $default = '',
+        private readonly ?\Closure $validate = null,
+        private readonly ?string $hint = null,
+    ) {
+        $this->lines = array_map(static fn (string $l): array => mb_str_split($l, 1, 'UTF-8'), explode("\n", str_replace(["\r\n", "\r"], "\n", $default)));
+        $this->row = count($this->lines) - 1;
+        $this->col = count($this->lines[$this->row]);
+    }
+
+    public function draw(Frame $frame, int $rows): void
+    {
+        $count = count($this->lines);
+        [$top, $left, $width, $height] = Box::draw($frame, $rows, 72, max(6, min(14, $count + 4)), $this->label, 'line '.($this->row + 1).'/'.$count);
+        $this->page = max(1, $height - 1);
+
+        if ($this->row < $this->top) {
+            $this->top = $this->row;
+        } elseif ($this->row >= $this->top + $this->page) {
+            $this->top = $this->row - $this->page + 1;
+        }
+
+        $widths = array_map(Text::width(...), $this->lines[$this->row]);
+
+        if ($this->col < $this->offset) {
+            $this->offset = $this->col;
+        }
+
+        while ($this->offset < $this->col && array_sum(array_slice($widths, $this->offset, $this->col - $this->offset)) > $width - 1) {
+            $this->offset++;
+        }
+
+        foreach (array_slice($this->lines, $this->top, $this->page) as $i => $chars) {
+            $frame->put($top + $i, $left, implode('', array_slice($chars, $this->offset)));
+        }
+
+        if ($this->error !== null) {
+            $frame->put($top + $height - 1, $left, $this->error, Style::RED);
+        } elseif ($this->hint !== null) {
+            $frame->put($top + $height - 1, $left, $this->hint, Style::DIM);
+        }
+
+        $frame->setCursor($top + $this->row - $this->top, $left + array_sum(array_slice($widths, $this->offset, $this->col - $this->offset)));
+    }
+
+    public function handle(Key $key, Screen $screen): ?Done
+    {
+        if ($key->is(Key::ESC, Key::ctrl('c'))) {
+            throw new TuiCancelled;
+        }
+
+        if ($key->is(Key::ctrl('s'), Key::ctrl('d'))) {
+            $value = implode("\n", array_map(static fn (array $chars): string => implode('', $chars), $this->lines));
+            $this->error = $this->validate !== null ? ($this->validate)($value) : null;
+
+            return $this->error === null ? new Done($value) : null;
+        }
+
+        $this->error = null;
+        $last = count($this->lines) - 1;
+
+        match (true) {
+            $key->is(Key::UP) => $this->moveTo($this->row - 1),
+            $key->is(Key::DOWN) => $this->moveTo($this->row + 1),
+            $key->is(Key::PAGE_UP) => $this->moveTo($this->row - $this->page),
+            $key->is(Key::PAGE_DOWN) => $this->moveTo($this->row + $this->page),
+            $key->is(Key::LEFT) && $this->col > 0 => $this->col--,
+            $key->is(Key::LEFT) && $this->row > 0 => $this->moveTo($this->row - 1, PHP_INT_MAX),
+            $key->is(Key::RIGHT) && $this->col < count($this->lines[$this->row]) => $this->col++,
+            $key->is(Key::RIGHT) && $this->row < $last => $this->moveTo($this->row + 1, 0),
+            $key->is(Key::HOME, Key::ctrl('a')) => $this->col = 0,
+            $key->is(Key::END, Key::ctrl('e')) => $this->col = count($this->lines[$this->row]),
+            $key->is(Key::ENTER) => $this->insert("\n"),
+            $key->is(Key::BACKSPACE) => $this->backspace(),
+            $key->is(Key::DELETE) => $this->delete(),
+            $key->is(Key::CHAR, Key::PASTE) => $this->insert($key->text),
+            default => null,
+        };
+
+        return null;
+    }
+
+    public function hints(): string
+    {
+        return 'Enter new line  Ctrl+S save  Esc back';
+    }
+
+    public function takesText(): bool
+    {
+        return true;
+    }
+
+    private function moveTo(int $row, ?int $col = null): void
+    {
+        $this->row = max(0, min($row, count($this->lines) - 1));
+        $this->col = min($col ?? $this->col, count($this->lines[$this->row]));
+    }
+
+    private function insert(string $text): void
+    {
+        $parts = explode("\n", str_replace(["\r\n", "\r"], "\n", $text));
+        $line = $this->lines[$this->row];
+        $tail = array_slice($line, $this->col);
+        $new = [];
+
+        foreach ($parts as $i => $part) {
+            $chars = mb_str_split($part, 1, 'UTF-8');
+            $new[] = $i === 0 ? [...array_slice($line, 0, $this->col), ...$chars] : $chars;
+        }
+
+        $lastPart = count($new) - 1;
+        $this->col = count($new[$lastPart]);
+        $new[$lastPart] = [...$new[$lastPart], ...$tail];
+        array_splice($this->lines, $this->row, 1, $new);
+        $this->row += $lastPart;
+    }
+
+    private function backspace(): void
+    {
+        if ($this->col > 0) {
+            array_splice($this->lines[$this->row], --$this->col, 1);
+        } elseif ($this->row > 0) {
+            $this->col = count($this->lines[$this->row - 1]);
+            $this->lines[$this->row - 1] = [...$this->lines[$this->row - 1], ...$this->lines[$this->row]];
+            array_splice($this->lines, $this->row--, 1);
+        }
+    }
+
+    private function delete(): void
+    {
+        if ($this->col < count($this->lines[$this->row])) {
+            array_splice($this->lines[$this->row], $this->col, 1);
+        } elseif ($this->row < count($this->lines) - 1) {
+            $this->lines[$this->row] = [...$this->lines[$this->row], ...$this->lines[$this->row + 1]];
+            array_splice($this->lines, $this->row + 1, 1);
+        }
+    }
+}
