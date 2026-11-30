@@ -126,7 +126,10 @@ jobs:
           vendor/bin/config-vault set dev FOO bar --plain
           vendor/bin/config-vault show dev
           vendor/bin/config-vault check
-          test "$(vendor/bin/config-vault list --raw | cut -d' ' -f1 | tr '\n' ' ')" = "check comment completion edit export help keys list remove set show tui "
+          vendor/bin/config-vault list --format=json --no-ansi > commands.json
+          jq -r '.commands[] | select(.hidden == false) | .name' commands.json > actual-commands
+          printf '%s\n' check comment completion edit export help keys list remove set show tui > expected-commands
+          diff -u expected-commands actual-commands
 
       - name: Install the published archive next to laravel/framework
         run: |
