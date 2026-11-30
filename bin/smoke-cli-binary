@@ -101,6 +101,34 @@ run "show dev --reveal (after remove)" show dev --reveal
 [[ $output != *" bar "* ]] || fail "FOO is still listed after remove"
 expect_contains "show dev --reveal (after remove)" s3cret
 
+# Windows: the same binary through its long and its 8.3 short path. The stub starts a binary again by the long path when it is started
+# through the short one (a second process), which has to pass the exit code and stdin through.
+if command -v cygpath >/dev/null 2>&1; then
+    # run in the /c/... form: Git Bash hands the path to Windows as written, the 8.3 name included
+    long_path=$(cygpath -u "$(cygpath -l -w "$binary")")
+    short_path=$(cygpath -u "$(cygpath -d "$binary")")
+    if [[ $short_path == "$long_path" ]]; then
+        echo "notice: no 8.3 short name for $binary (disabled on this volume?), the short path is not exercised"
+    else
+        for path in "$long_path" "$short_path"; do
+            output=$("$path" --version --no-ansi 2>&1) || fail "--version through $path"
+            output=${output//$'\r'/}
+            [[ $output == *" $version" ]] || fail "--version through $path does not end with ' $version'"
+        done
+
+        status=0
+        output=$("$short_path" no-such-command --no-ansi --no-interaction 2>&1) || status=$?
+        ((status != 0)) || fail "an unknown command through the short path exits 0: the exit code is not passed through"
+
+        output=$(printf 'v\n' | "$short_path" set dev VIA_SHORT --no-ansi --no-interaction 2>&1) || fail "set dev VIA_SHORT through the short path (stdin)"
+        output=$("$short_path" export dev --format=json --no-ansi --no-interaction 2>&1) || fail "export dev through the short path"
+        output=${output//$'\r'/}
+        compact=${output//[[:space:]]/}
+        [[ $compact == *'"VIA_SHORT":"v"'* ]] || fail "stdin did not reach the binary through the short path: VIA_SHORT is not 'v'"
+        run "remove dev VIA_SHORT" remove dev VIA_SHORT
+    fi
+fi
+
 after=$(find "$tmp/bin" -mindepth 1 | LC_ALL=C sort)
 if [[ $before != "$after" ]]; then
     output=$(diff <(echo "$before") <(echo "$after") || true)

@@ -30,13 +30,18 @@ it('is the binary when the running phar is the PHP binary', function (): void {
 });
 
 it('is the binary when the running phar has no PHP binary (micro)', function (): void {
-    inStandaloneDirectory(fn (string $dir) => expect(Standalone::binary($dir.'/binary', ''))->toBe(realpath($dir.'/binary'))
-        ->and(Standalone::binary($dir.'/missing', ''))->toBeNull());
+    inStandaloneDirectory(fn (string $dir) => expect(Standalone::binary($dir.'/binary', '', true))->toBe(realpath($dir.'/binary'))
+        ->and(Standalone::binary($dir.'/missing', '', true))->toBeNull());
+});
+
+it('is no binary for an empty PHP binary without micro (a plain PHP that could not resolve its own path)', function (): void {
+    inStandaloneDirectory(fn (string $dir) => expect(Standalone::binary($dir.'/binary', '', false))->toBeNull()
+        ->and(Standalone::binary($dir.'/binary', $dir.'/binary', false))->toBe(realpath($dir.'/binary')));
 });
 
 it('is no binary when the phar is run by another PHP', function (): void {
-    inStandaloneDirectory(fn (string $dir) => expect(Standalone::binary($dir.'/binary', $dir.'/php'))->toBeNull()
-        ->and(Standalone::binary($dir.'/missing', $dir.'/missing'))->toBeNull());
+    inStandaloneDirectory(fn (string $dir) => expect(Standalone::binary($dir.'/binary', $dir.'/php', true))->toBeNull()
+        ->and(Standalone::binary($dir.'/missing', $dir.'/missing', true))->toBeNull());
 });
 
 it('compares resolved paths', function (): void {

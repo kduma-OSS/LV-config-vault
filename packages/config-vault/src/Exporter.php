@@ -259,13 +259,27 @@ final readonly class Exporter
         $resolved = $dir.'/'.basename($path);
 
         foreach ($forbiddenDirectories as $forbidden) {
-            $root = realpath($forbidden) ?: rtrim($forbidden, '/');
+            $root = realpath($forbidden) ?: $forbidden;
 
-            if (str_starts_with($resolved, $root.'/')) {
+            if (self::isInside($resolved, $root, $os)) {
                 throw new VaultException('Refusing to write decrypted secrets inside public/ or storage/app/public.');
             }
         }
 
         return $resolved;
+    }
+
+    /**
+     * Whether $path lies below the directory $root. On Windows realpath() answers with backslashes and the file system ignores case,
+     * so both sides are compared with `/` separators, case-insensitively; `public-assets` is no part of `public`.
+     */
+    public static function isInside(string $path, string $root, ?string $os = null): bool
+    {
+        if (($os ?? PHP_OS_FAMILY) === 'Windows') {
+            $path = strtolower(str_replace('\\', '/', $path));
+            $root = strtolower(str_replace('\\', '/', $root));
+        }
+
+        return str_starts_with($path, rtrim($root, '/').'/');
     }
 }

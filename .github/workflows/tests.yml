@@ -201,10 +201,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # target -> runner: a subset of the map in micro-cache.yml and release.yml (the other targets are built on release).
+        # target -> runner, the same map as in micro-cache.yml and release.yml: no target is first built on a release.
+        # macos-15, not macos-latest: a drifting image would change the minimum macOS of the binary without changing the cache key.
         include:
           - { target: linux-x86_64, runner: ubuntu-24.04 }
-          - { target: macos-arm64, runner: macos-latest }
+          - { target: linux-aarch64, runner: ubuntu-24.04-arm }
+          - { target: macos-x86_64, runner: macos-15-intel }
+          - { target: macos-arm64, runner: macos-15 }
           - { target: windows-x64, runner: windows-latest }
     runs-on: ${{ matrix.runner }}
     steps:
