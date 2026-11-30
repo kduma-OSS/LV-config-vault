@@ -62,7 +62,7 @@ if (($args['app'] ?? 'stub') === 'real') {
 
 exit(Editor::serve($options, static fn (Server $server): Closure => static function (Request $request, string $csrf) use ($server): Response {
     return match ([$request->method, $request->path]) {
-        ['GET', '/'] => new Response(200, ['Content-Type' => 'text/html; charset=utf-8'], '<!doctype html>stub'),
+        ['GET', '/'] => new Response(200, ['Content-Type' => 'text/html; charset=utf-8'], '<!doctype html><head></head><body>stub</body>'),
         ['GET', '/api/matrix'] => Response::json(200, ['csrf' => $csrf]),
         ['GET', '/api/slow'] => (static function (): Response {
             usleep(600_000); // blocks the single-process loop

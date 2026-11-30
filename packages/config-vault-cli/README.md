@@ -57,6 +57,8 @@ config-vault edit --reveal --key-ttl=5        # also allow revealing single secr
 config-vault tui                              # terminal UI on the same model as the editor (needs a TTY; --reveal allows revealing single secrets)
 ```
 
+The editor sends an in-memory page key in the `X-Vault-Page` header alongside its session cookie on every API request, including CSV downloads. The idle timer resets on successful authenticated API requests. After refreshing the tab, restart `config-vault edit` and open the new URL.
+
 | Command | Same as | Description |
 | --- | --- | --- |
 | `keys` | `vault:keys` | Generate (or rotate) the key pair of an environment |

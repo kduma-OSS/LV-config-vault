@@ -4,6 +4,14 @@
   class AuthError extends Error {}
 
   const $ = (id) => document.getElementById(id);
+  function takePageKey() {
+    const meta = document.querySelector('meta[name="vault-page"]');
+    const key = meta?.content;
+    meta?.remove();
+    return key;
+  }
+
+  const pageKey = takePageKey();
   const NAME_RE = /^[A-Z_][A-Z0-9_]*$/;
   const NO_SECTION = '';
 
@@ -78,8 +86,8 @@
     for (const control of document.querySelectorAll('button, input, select, textarea')) control.disabled = true;
   }
 
-  async function api(path, body, extra = {}) {
-    const init = { credentials: 'same-origin', headers: {} };
+  async function apiRequest(path, body, extra = {}) {
+    const init = { credentials: 'same-origin', headers: { 'X-Vault-Page': pageKey } };
     if (body !== undefined) {
       init.method = 'POST';
       init.headers['Content-Type'] = 'application/json';
@@ -92,6 +100,21 @@
       lock('Session expired or invalid. Start the editor again and open the new URL.');
       throw new AuthError('auth');
     }
+    return res;
+  }
+
+  async function exportCsv() {
+    const res = await apiRequest('/api/export.csv');
+    if (!res.ok) { toast('Could not export CSV.', true); return; }
+    const url = URL.createObjectURL(await res.blob());
+    const link = el('a', { href: url, download: 'vault.csv' });
+    link.click();
+    // Allow the browser to finish opening the download before releasing the blob.
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+
+  async function api(path, body, extra) {
+    const res = await apiRequest(path, body, extra);
     let json = null;
     try { json = await res.json(); } catch { json = null; }
     return { status: res.status, ok: res.ok, json };
@@ -330,7 +353,7 @@
   function renderRevealNote() {
     const note = $('reveal-note');
     note.hidden = !(state.reveal && !state.revealKey);
-    note.textContent = 'Reveal is available only in the first page load; restart the editor.';
+    note.textContent = 'Restart the editor to reveal secrets.';
   }
 
   // ---------- reveal (the plaintext lives only in state.revealed and in one read-only element) ----------
@@ -361,7 +384,7 @@
   async function revealCell(at, originCol, name) {
     const token = ++revealInFlight;
     hideReveal();
-    if (!state.revealKey) { toast('Reveal is available only in the first page load; restart the editor.', true); return; }
+    if (!state.revealKey) { toast('Restart the editor to reveal secrets.', true); return; }
     // the server may wait for a PIN / YubiKey touch in its terminal: tell the user after a short delay
     clearTimeout(revealWaitTimer);
     revealWaitTimer = setTimeout(() => { if (token === revealInFlight) setRevealWait(true); }, 400);
@@ -1031,6 +1054,14 @@
   }
 
   function init() {
+    if (!pageKey) {
+      lock('This page was reloaded or opened again and lost its access. Start the editor again and open the new URL.');
+      return;
+    }
+    window.addEventListener('beforeunload', (event) => {
+      if (!state.dead && state.queue.length > 0) event.preventDefault();
+    });
+    $('export-btn').addEventListener('click', () => guarded(exportCsv));
     $('missing-filter').addEventListener('change', (e) => { state.missingIn = e.target.value; renderGrid(); });
     $('sections-btn').addEventListener('click', openSections);
     document.addEventListener('visibilitychange', () => { if (document.hidden) hideReveal(); });

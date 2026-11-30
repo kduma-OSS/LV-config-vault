@@ -248,7 +248,7 @@ final class Server
         try {
             $response = $guard->handle($request);
 
-            if ($guard->isAuthenticated($request)) {
+            if ($response->status < 400 && $guard->isAuthenticated($request)) {
                 $lastActivity = self::now();
             }
         } catch (\Throwable) {
