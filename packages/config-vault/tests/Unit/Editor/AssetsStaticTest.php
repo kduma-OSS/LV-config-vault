@@ -69,7 +69,7 @@ it('keeps password managers away from secret inputs', function (): void {
         ->and($js)->toContain("'data-form-type': 'other'")
         ->and($js)->toContain("name: 'vault-secret-'")
         ->and($css)->toContain('-webkit-text-security: disc')
-        ->and($css)->toMatch('/textarea\.secret-input[^\n]*resize:\s*none/');
+        ->and($css)->toMatch('/textarea\.secret-input[^{]*\{[^}]*resize:\s*none/');
 
     // one-line textarea details: no line breaks, no IME misfires, no writing assistants
     expect($editor)->toContain("rows: '1'")
@@ -79,7 +79,13 @@ it('keeps password managers away from secret inputs', function (): void {
         ->and($editor)->toContain("'data-gramm': 'false'")
         ->and($editor)->toContain("writingsuggestions: 'false'")
         ->and($editor)->toContain('/[\r\n]+/g')
-        ->and($editor)->toContain('isComposing');
+        ->and($editor)->toContain('e.isComposing || e.keyCode === 229')
+        ->and($editor)->toContain('if (e.isComposing) return;')
+        ->and($editor)->toContain('compositionend')
+        ->and($editor)->toContain('insertFromPaste')
+        ->and($editor)->toContain("'data-gramm_editor': 'false'")
+        ->and($editor)->toContain("'data-enable-grammarly': 'false'")
+        ->and($editor)->toContain('Line breaks were removed from the secret value.');
 
     // the secret editor is not a form, and its labels never mention "password"
     expect($editor)->not->toContain("el('form'")

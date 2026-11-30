@@ -798,14 +798,21 @@
     };
     const input = textSecurity ? el('textarea', { ...common, rows: '1', wrap: 'off', 'aria-multiline': 'false' }) : el('input', { ...common, type: 'password' });
     // a one-line textarea: drop line breaks (e.g. a multi-line paste), keeping the caret in place
-    input.addEventListener('input', (e) => {
-      if (e.isComposing || !/[\r\n]/.test(input.value)) return;
+    const stripBreaks = (notify) => {
+      if (!/[\r\n]/.test(input.value)) return false;
       const caret = input.selectionStart;
       const removed = (input.value.slice(0, caret).match(/[\r\n]+/g) || []).join('').length;
       input.value = input.value.replace(/[\r\n]+/g, '');
       input.setSelectionRange(caret - removed, caret - removed);
-      toast('Line breaks were removed from the secret value.');
+      if (notify) toast('Line breaks were removed from the secret value.');
+      return true;
+    };
+    input.addEventListener('input', (e) => {
+      if (e.isComposing) return;
+      stripBreaks(e.inputType === 'insertFromPaste' || e.inputType === 'insertFromDrop');
     });
+    // a line break committed by composition gets no further non-composing input event in Chrome
+    input.addEventListener('compositionend', () => { stripBreaks(false); });
     let masked = true;
     const toggle = el('button', { type: 'button', class: 'secret-toggle', text: '👁', title: 'Show the secret value', 'aria-label': 'Show secret value', 'aria-pressed': 'false' });
     toggle.addEventListener('click', () => {
@@ -820,8 +827,8 @@
     const cancel = () => { input.value = ''; state.editing = null; render(); };
     let area = null;
     const save = () => {
-      if (input.value === '') { toast('A secret cannot be empty.', true); return; }
-      const value = input.value;
+      const value = input.value.replace(/[\r\n]+/g, '');
+      if (value === '') { toast('A secret cannot be empty.', true); return; }
       input.value = '';
       queueSet(col, row, value, 'secret', area ? area.value : '');
     };
