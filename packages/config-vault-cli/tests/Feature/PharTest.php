@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
+use Symfony\Component\Process\Process;
 use Tests\CliProject;
+use Tests\EditorSession;
+use Tests\Runner;
 
 /*
  * Smoke test of the built PHAR: CONFIG_VAULT_PHAR=/path/to/config-vault vendor/bin/pest tests/Feature/PharTest.php
@@ -114,6 +117,10 @@ it('ignores a .env next to the phar (phar)', function () {
 });
 
 it('ships no tests of its dependencies and declares what it enforces (phar)', function () {
+    if (Runner::isNative(phar())) {
+        $this->markTestSkipped('a native binary is not a PHAR file that Phar can open');
+    }
+
     // Phar wants a .phar extension
     $copy = sys_get_temp_dir().'/config-vault-'.bin2hex(random_bytes(6)).'.phar';
     copy(phar(), $copy);
@@ -142,6 +149,13 @@ it('ships no tests of its dependencies and declares what it enforces (phar)', fu
     }
 });
 
+it('runs the prompt helper through the hidden argument (phar)', function () {
+    $process = new Process([...Runner::command(phar()), '--config-vault-prompt-helper', 'plugin', dirname(__DIR__).'/Fixtures/age/exit-seven.sh', 'a'], null, ['VAULT_PROMPT_SOCKET' => false, 'VAULT_PROMPT_TOKEN' => false]);
+    $process->run();
+
+    expect($process->getExitCode())->toBe(7)->and($process->getOutput())->toBe("args:a\n");
+})->skip(PHP_OS_FAMILY === 'Windows');
+
 it('serves the editor over a real socket and saves changes (phar)', function () {
     editorScenario(phar());
 });
@@ -159,3 +173,84 @@ it('has a tui command that refuses to run without a terminal (phar)', function (
 it('sets up and reports a YubiKey identity (phar)', function () {
     yubikeyScenario(phar());
 });
+
+it('asks the PIN of an age plugin in the browser (phar)', function () {
+    require_once __DIR__.'/../Fixtures/age/Bech32.php'; // not autoloadable (directory case)
+    $bech32 = 'Tests\\Fixtures\\Age\\Bech32';
+
+    $project = seededProject(phar());
+    $fixtures = dirname(__DIR__).'/Fixtures/age';
+    $tools = $project->directory.'-tools';
+    mkdir($tools, 0700, true);
+
+    try {
+        // an independent plugin behind a real `age`: the vault key is encrypted for a made up recipient of it
+        file_put_contents($tools.'/age-plugin-test', "#!/bin/sh\nPLUGIN_MSG='Hello from the test plugin' exec ".escapeshellarg(PHP_BINARY).' -n '.escapeshellarg($fixtures.'/age-plugin-test.php')." \"\$@\"\n");
+        chmod($tools.'/age-plugin-test', 0755);
+
+        $data = random_bytes(32);
+        $key = trim($project->read('vault/dev.decrypt.key'));
+        $age = new Process(['age', '-r', $bech32::encode('age1test', $data), '-o', $project->path('vault/dev.decrypt.key.age')], null, ['PATH' => $tools.':'.getenv('PATH')], $key."\n");
+        $age->run();
+
+        expect($age->getExitCode())->toBe(0, 'age -r failed: '.$age->getErrorOutput());
+
+        unlink($project->path('vault/dev.decrypt.key'));
+        mkdir($project->configHome.'/config-vault', 0700, true);
+        file_put_contents($project->configHome.'/config-vault/identities.txt', strtoupper($bech32::encode('age-plugin-test-', $data))."\n");
+
+        $editor = new EditorSession($project->path('vault'), phar(), '/', ['--reveal'], [
+            'PATH' => $tools.':'.getenv('PATH'),
+            'XDG_CONFIG_HOME' => $project->configHome,
+            'VAULT_DECRYPTION_KEY_DEV' => false,
+            'VAULT_DECRYPTION_KEY_COMMAND_DEV' => false,
+        ]);
+        $editor->login();
+        $matrix = json_decode($editor->get('/api/matrix')['body'], true);
+        $headers = ['Cookie' => $editor->cookie, 'X-Vault-Page' => $editor->pageKey, 'Content-Type' => 'application/json', 'X-Vault-CSRF' => $matrix['csrf'], 'X-Vault-Reveal' => $matrix['revealKey']];
+        $post = static function (string $path, array $payload) use ($editor, $headers): array {
+            $response = $editor->request('POST', $path, $headers, json_encode($payload));
+
+            return [$response['status'], json_decode($response['body'], true)];
+        };
+
+        [$status, $started] = $post('/api/reveal', ['column' => 'dev', 'name' => 'SECRET']);
+
+        expect($status)->toBe(202)->and($started['job'])->toBeString();
+
+        $job = $started['job'];
+        $poll = function (callable $until) use ($post, $job): array {
+            $deadline = microtime(true) + 30;
+
+            do {
+                [, $state] = $post('/api/key/status', ['job' => $job]);
+                usleep(50_000);
+            } while ($state['state'] === 'running' && ! $until($state) && microtime(true) < $deadline);
+
+            return $state;
+        };
+
+        $pin = $poll(static fn (array $s): bool => isset($s['prompt']));
+
+        expect($pin['prompt'])->toMatchArray(['kind' => 'secret', 'source' => 'test', 'text' => 'Enter the test PIN'])
+            ->and($pin['log'])->toBe(['age-plugin-test: Hello from the test plugin']);
+
+        [$answered] = $post('/api/key/answer', ['job' => $job, 'prompt' => $pin['prompt']['id'], 'value' => '123456']);
+        $final = $poll(static fn (array $s): bool => false);
+
+        expect($answered)->toBe(204)->and($final['state'])->toBe('done')->and($final)->not->toHaveKey('error');
+
+        [$status, $revealed] = $post('/api/reveal', ['column' => 'dev', 'name' => 'SECRET']);
+
+        expect($status)->toBe(200)->and($revealed['value'])->toBe('s3cret-value')
+            ->and($editor->transcript)->not->toMatch('/(?<![0-9A-Za-z])123456(?![0-9A-Za-z])/');
+
+        $editor->post('/api/quit', $matrix['csrf'], []);
+        $editor->process->wait();
+
+        expect($editor->process->getExitCode())->toBe(0);
+    } finally {
+        array_map('unlink', glob($tools.'/*') ?: []);
+        rmdir($tools);
+    }
+})->skip(fn (): bool => PHP_OS_FAMILY === 'Windows' || trim((string) shell_exec('command -v age 2>/dev/null')) === '', 'needs a POSIX shell and the age binary');

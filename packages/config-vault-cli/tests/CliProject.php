@@ -61,7 +61,7 @@ final class CliProject
         $binary = $this->binary ?? dirname(__DIR__).'/config-vault';
 
         $process = new Process(
-            [PHP_BINARY, '-d', 'error_reporting=-1', $binary, '--no-ansi', '--no-interaction', ...$arguments],
+            [...Runner::command($binary), '--no-ansi', '--no-interaction', ...$arguments],
             $cwd ?? $this->directory,
             // a vault key or variant of the machine running the tests must not leak in
             $env + ['XDG_CONFIG_HOME' => $this->configHome, 'APP_ENV' => false, 'VAULT_VARIANT' => false, 'VAULT_DECRYPTION_KEY' => false, 'VAULT_DECRYPTION_KEY_DEV' => false, 'VAULT_DECRYPTION_KEY_COMMAND_DEV' => false],

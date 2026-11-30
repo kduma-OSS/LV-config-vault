@@ -307,18 +307,20 @@ function waitExit($process): int
 }
 
 /**
- * The environment of the real plugin: without the editor's socket and token and without the shim directory in PATH (those are for the key
- * command, `age`, only).
+ * The environment of the real plugin: without the editor's socket, token and shim directory (VAULT_PROMPT_*) and without the shim
+ * directory in PATH (those are for the key command, `age`, only).
  *
  * @return array<string, string>
  */
 function pluginEnvironment(?string $shims = null): array
 {
-    $shims ??= __DIR__.'/bin';
+    // in a native binary __DIR__ is inside the phar, the editor tells where the shims are
+    $given = getenv('VAULT_PROMPT_SHIMS');
+    $shims ??= is_string($given) && $given !== '' ? $given : __DIR__.'/bin';
     $env = [];
 
     foreach (getenv() as $name => $value) {
-        if ($name !== 'VAULT_PROMPT_SOCKET' && $name !== 'VAULT_PROMPT_TOKEN') {
+        if ($name !== 'VAULT_PROMPT_SOCKET' && $name !== 'VAULT_PROMPT_TOKEN' && $name !== 'VAULT_PROMPT_SHIMS') {
             $env[$name] = $value;
         }
     }

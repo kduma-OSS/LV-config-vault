@@ -116,3 +116,18 @@ it('drops the shim directory from the plugin PATH when PATH reaches it through a
         rmdir($real);
     }
 })->skip(PHP_OS_FAMILY === 'Windows');
+
+it('takes the shim directory from VAULT_PROMPT_SHIMS and keeps it away from the plugin', function (): void {
+    $path = (string) getenv('PATH');
+    putenv('PATH=/shims/bin:/usr/bin:/bin');
+    putenv('VAULT_PROMPT_SHIMS=/shims/bin');
+
+    try {
+        $env = pluginEnvironment();
+
+        expect($env['PATH'])->toBe('/usr/bin:/bin')->and($env)->not->toHaveKey('VAULT_PROMPT_SHIMS');
+    } finally {
+        putenv('PATH='.$path);
+        putenv('VAULT_PROMPT_SHIMS');
+    }
+});

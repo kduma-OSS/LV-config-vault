@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Symfony\Component\Process\Process;
+use Tests\Runner;
 
 /** The same behaviour from the sources and, when CONFIG_VAULT_PHAR is set, from the PHAR. */
 dataset('binaries', function () {
@@ -63,7 +64,7 @@ it('stops with a readable error when the working directory is gone', function (?
     $binary ??= dirname(__DIR__, 2).'/config-vault';
     $project = project();
     $process = new Process(
-        ['sh', '-c', 'mkdir gone && cd gone && rmdir ../gone && exec "$@"', 'sh', PHP_BINARY, $binary, '--no-ansi', 'list'],
+        ['sh', '-c', 'mkdir gone && cd gone && rmdir ../gone && exec "$@"', 'sh', ...Runner::command($binary), '--no-ansi', 'list'],
         $project->path(),
         ['APP_ENV' => false],
         null,
