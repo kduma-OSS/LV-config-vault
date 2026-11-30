@@ -80,7 +80,7 @@ input, select, textarea { background: var(--panel); border: 1px solid var(--line
 }
 .actions { display: inline-flex; gap: 2px; }
 .editor { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; width: 100%; }
-.editor input[type=text], .editor input[type=password], .editor input.secret-input { flex: 1; min-width: 120px; font-family: var(--mono); font-size: 12px; }
+.editor input[type=text], .editor input[type=password], .editor input.secret-input, .editor textarea.secret-input { flex: 1; min-width: 120px; font-family: var(--mono); font-size: 12px; }
 .editor label { font-size: 11px; color: var(--muted); display: inline-flex; gap: 3px; align-items: center; }
 .hint { font-size: 11px; color: var(--muted); }
 
@@ -122,6 +122,7 @@ a.button:hover { border-color: var(--accent); }
 .reveal-note { color: var(--danger); }
 .reveal-wait { color: var(--text); font-weight: 600; }
 .secret-input { -webkit-text-security: disc; }
+.editor textarea.secret-input { resize: none; overflow: hidden; white-space: pre; box-sizing: border-box; height: calc(1.4em + 8px); line-height: 1.4; vertical-align: middle; }
 .secret-input.unmasked { -webkit-text-security: none; }
 .rm-all { opacity: .5; margin-left: 4px; }
 .grid th.name:hover .rm-all { opacity: 1; }

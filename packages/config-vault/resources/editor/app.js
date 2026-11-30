@@ -767,15 +767,14 @@
     return el('div', { class: 'editor' }, [input, exprLabel, btn('save', 'Save (Enter)', save, 'Save value of ' + label), btn('cancel', 'Cancel (Escape)', cancel, 'Cancel editing ' + label), area]);
   }
 
-  // Secrets are masked with CSS (text-security) instead of type=password, so password managers
-  // (Safari "Save Password?", "Strong Password", 1Password, Bitwarden, LastPass, Chrome) stay out.
-  // Browsers without text-security fall back to type=password: masking matters more than the prompt.
+  // Secrets are masked with CSS text-security on a one-line <textarea>: Safari treats any <input> with
+  // text-security as a password field ("Strong Password", "Save Password?") and password managers only look
+  // at inputs. Browsers without text-security fall back to type=password: masking matters more than the prompt.
   const textSecurity = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('-webkit-text-security', 'disc');
 
   function secretEditor(col, row, cell, label) {
     const rnd = Math.random().toString(36).slice(2, 10);
-    const input = el('input', {
-      type: textSecurity ? 'text' : 'password',
+    const common = {
       class: 'secret-input',
       name: 'vault-secret-' + rnd,
       autocomplete: 'off',
@@ -788,6 +787,15 @@
       'data-form-type': 'other',
       'aria-label': 'New secret value for ' + label,
       placeholder: 'secret value',
+    };
+    const input = textSecurity ? el('textarea', { ...common, rows: '1', wrap: 'off' }) : el('input', { ...common, type: 'password' });
+    // a one-line textarea: drop line breaks (e.g. a multi-line paste), keeping the caret in place
+    input.addEventListener('input', () => {
+      if (!/[\r\n]/.test(input.value)) return;
+      const caret = input.selectionStart;
+      const removed = (input.value.slice(0, caret).match(/[\r\n]+/g) || []).join('').length;
+      input.value = input.value.replace(/[\r\n]+/g, '');
+      input.setSelectionRange(caret - removed, caret - removed);
     });
     let masked = true;
     const toggle = el('button', { type: 'button', class: 'secret-toggle', text: '👁', title: 'Show the secret value', 'aria-label': 'Show secret value', 'aria-pressed': 'false' });

@@ -50,9 +50,14 @@ it('keeps password managers away from secret inputs', function (): void {
     $js = editorAsset('app.js');
     $css = editorAsset('app.css');
 
-    // type=password only as the feature-detected fallback, never as a literal default
-    expect($js)->not->toContain("type: 'password'")
-        ->and($js)->toContain("type: textSecurity ? 'text' : 'password'")
+    $start = strpos($js, 'function secretEditor(');
+    $end = strpos($js, 'function describe(');
+    $editor = substr($js, (int) $start, (int) $end - (int) $start);
+
+    // a one-line textarea when text-security works; type=password only as the fallback, once, in secretEditor
+    expect($editor)->toContain("textSecurity ? el('textarea'")
+        ->and(substr_count($js, "type: 'password'"))->toBe(1)
+        ->and($editor)->toContain("type: 'password'")
         ->and($js)->toContain("CSS.supports('-webkit-text-security', 'disc')")
         ->and($js)->toContain("autocomplete: 'off'")
         ->and($js)->toContain("'data-1p-ignore'")
@@ -63,9 +68,6 @@ it('keeps password managers away from secret inputs', function (): void {
         ->and($css)->toContain('-webkit-text-security: disc');
 
     // the secret editor is not a form, and its labels never mention "password"
-    $start = strpos($js, 'function secretEditor(');
-    $end = strpos($js, 'function describe(');
-    $editor = substr($js, (int) $start, (int) $end - (int) $start);
     expect($editor)->not->toContain("el('form'")
         ->and($editor)->not->toMatch('#(placeholder|aria-label|name)[^\n]*[Pp]ass(word|wd)?\b#');
 });
