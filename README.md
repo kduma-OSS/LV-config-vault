@@ -12,7 +12,7 @@ This monorepo holds the packages:
 | [`kduma/config-vault-cli`](packages/config-vault-cli/README.md) | Composer (PHAR only), generic (native binaries) | Standalone `config-vault` command (Laravel Zero, built into a PHAR): the day-to-day commands plus the authoring tools (`keys`, `access`, `yubikey`, the web editor `edit` and the terminal UI `tui`) in any directory with a `vault/`, no Laravel needed. The Composer package contains only the PHAR; the same version is also published as self-contained native binaries that need no PHP (generic package `kduma/config-vault-cli`). Its source lives in `packages/config-vault-cli`. |
 | [`@kduma/vite-plugin-config-vault`](packages/vite-plugin-config-vault/README.md) | npm | Vite plugin inlining the plain `VITE_*` / `MIX_*` entries of the vault. |
 
-The packages are published to a [Serverless Registry](https://opensource.duma.sh/systems/serverless-registry), not to Packagist or npmjs.com. A public mirror, `https://opensource-registry.duma.dev`, serves them without a token.
+The packages are published to a [Serverless Registry](https://opensource.duma.sh/systems/serverless-registry), not to Packagist or npmjs.com. A public mirror, `https://oss-registry.duma.dev`, serves them without a token.
 
 ## Development
 
@@ -139,13 +139,13 @@ and dispatches `release.yml` through `gh`). `bin/release-test` checks the script
 
 ## Consuming the packages
 
-Use the public mirror `https://opensource-registry.duma.dev`: it needs no token and no `auth.json`.
+Use the public mirror `https://oss-registry.duma.dev`: it needs no token and no `auth.json`.
 Composer package names are `kduma/*`, the npm package is scoped (`@kduma/*`), as the registry serves only scoped npm packages.
 
 ### Composer
 
 ```bash
-composer config repositories.kduma-oss composer https://opensource-registry.duma.dev/composer
+composer config repositories.kduma-oss composer https://oss-registry.duma.dev/composer
 composer require kduma/laravel-config-vault
 ```
 
@@ -154,7 +154,7 @@ or by hand:
 ```json
 {
     "repositories": [
-        { "type": "composer", "url": "https://opensource-registry.duma.dev/composer" }
+        { "type": "composer", "url": "https://oss-registry.duma.dev/composer" }
     ]
 }
 ```
@@ -163,7 +163,7 @@ or by hand:
 
 ```ini
 # .npmrc
-@kduma:registry=https://opensource-registry.duma.dev/npm/
+@kduma:registry=https://oss-registry.duma.dev/npm/
 ```
 
 ```bash
@@ -207,10 +207,10 @@ npm does not support credentials in the URL.
 
 ### Generic (CLI binaries)
 
-The native `config-vault` binaries are the generic package `kduma/config-vault-cli`; the public mirror `https://opensource-registry.duma.dev` serves them without a token:
+The native `config-vault` binaries are the generic package `kduma/config-vault-cli`; the public mirror `https://oss-registry.duma.dev` serves them without a token:
 
 ```bash
-curl -fL "https://opensource-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:linux&label=arch:x86_64" -o config-vault && chmod +x config-vault
+curl -fL "https://oss-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:linux&label=arch:x86_64" -o config-vault && chmod +x config-vault
 ```
 
 Other platforms, specific versions, checksums and the notes for the binaries are in the [CLI README](packages/config-vault-cli/README.md#standalone-binary-no-php).

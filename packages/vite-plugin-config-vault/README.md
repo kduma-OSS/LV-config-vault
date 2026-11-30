@@ -10,7 +10,7 @@ npm install --save-dev @kduma/vite-plugin-config-vault
 ```
 
 The package is published to a [Serverless Registry](https://opensource.duma.sh/systems/serverless-registry), not to npmjs.com; the public mirror needs no token.
-Point the `@kduma` scope at it first (`@kduma:registry=https://opensource-registry.duma.dev/npm/` in `.npmrc`), see the [repository README](../../README.md#consuming-the-packages).
+Point the `@kduma` scope at it first (`@kduma:registry=https://oss-registry.duma.dev/npm/` in `.npmrc`), see the [repository README](../../README.md#consuming-the-packages).
 Requires Node 20+, Vite 5 or newer (peer dependency) and a Laravel application with `kduma/laravel-config-vault` (the plugin runs `php artisan`).
 
 ## Where the public names are declared
