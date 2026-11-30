@@ -37,6 +37,12 @@ final class FakeTty implements Tty
 
     private int $invalidations = 0;
 
+    private int $cookeds = 0;
+
+    private int $lines = 0;
+
+    private bool $interruptedLine = false;
+
     private ?\Closure $onInterrupt = null;
 
     /** @var ?\Closure(self): void */
@@ -48,6 +54,7 @@ final class FakeTty implements Tty
         private int $columns = 80,
         private int $rows = 24,
         private readonly int $idleReads = 5,
+        private readonly bool $interruptible = true,
     ) {
         $this->script = $script;
     }
@@ -81,6 +88,12 @@ final class FakeTty implements Tty
             throw new \LogicException('FakeTty::interrupt() works only inside suspend().');
         }
 
+        if (! $this->interruptible) {
+            throw new \LogicException('FakeTty::interrupt() on a terminal without signals: Ctrl+C would have ended PHP.');
+        }
+
+        $this->interruptedLine = true;
+
         if ($this->onInterrupt !== null) {
             ($this->onInterrupt)();
         }
@@ -113,6 +126,51 @@ final class FakeTty implements Tty
             $this->onInterrupt = null;
             $this->invalidate();
         }
+    }
+
+    public function interruptible(): bool
+    {
+        return $this->interruptible;
+    }
+
+    public function cooked(): void
+    {
+        if ($this->suspended) {
+            $this->cookeds++;
+        }
+    }
+
+    /**
+     * Takes script items until a string (the line; any string counts) or the end of the script (closed input, as PosixTty does on
+     * end of file); null items are skipped, closures run (one may call interrupt(), which ends the wait like Ctrl+C).
+     */
+    public function readLine(): void
+    {
+        if (! $this->suspended) {
+            throw new \LogicException('FakeTty::readLine() works only inside suspend().');
+        }
+
+        $this->interruptedLine = false;
+
+        while ($this->script !== []) {
+            $item = array_shift($this->script);
+
+            if (is_string($item)) {
+                $this->lines++;
+
+                return;
+            }
+
+            if ($item instanceof \Closure) {
+                $item($this);
+
+                if ($this->interruptedLine) {
+                    return;
+                }
+            }
+        }
+
+        $this->closed = true;
     }
 
     public function size(): array
@@ -213,5 +271,17 @@ final class FakeTty implements Tty
     public function invalidations(): int
     {
         return $this->invalidations;
+    }
+
+    /** How many times cooked() ran inside suspend(). */
+    public function cookeds(): int
+    {
+        return $this->cookeds;
+    }
+
+    /** How many lines readLine() took. */
+    public function lines(): int
+    {
+        return $this->lines;
     }
 }

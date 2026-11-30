@@ -63,3 +63,35 @@ it('records suspends and printed text, and triggers the interrupt callback', fun
         ->and(fn () => $tty->print('on the TUI screen'))->toThrow(LogicException::class)
         ->and(fn () => $tty->interrupt())->toThrow(LogicException::class);
 });
+
+it('reads a line, re-applies the cooked mode and ends a line wait on interrupt or the end of the script, only while suspended', function (): void {
+    $tty = new FakeTty([null, "\r", fn (FakeTty $t) => $t->interrupt(), 'left']);
+    $tty->start();
+
+    $tty->suspend(function () use ($tty): void {
+        $tty->cooked();
+        $tty->readLine(); // skips the tick, takes "\r"
+        $tty->readLine(); // the closure presses Ctrl+C
+        $tty->readLine(); // takes "left"
+        expect($tty->closed())->toBeFalse();
+        $tty->readLine(); // the script is used up: the input counts as closed
+    });
+
+    expect($tty->lines())->toBe(2)
+        ->and($tty->cookeds())->toBe(1)
+        ->and($tty->closed())->toBeTrue()
+        ->and($tty->interruptible())->toBeTrue()
+        ->and(fn () => $tty->readLine())->toThrow(LogicException::class);
+
+    $tty->cooked(); // outside suspend(): nothing
+
+    expect($tty->cookeds())->toBe(1);
+});
+
+it('refuses interrupt() on a terminal without signals, as Ctrl+C would have ended PHP', function (): void {
+    $tty = new FakeTty(interruptible: false);
+    $tty->start();
+
+    expect($tty->interruptible())->toBeFalse()
+        ->and(fn () => $tty->suspend(fn () => $tty->interrupt()))->toThrow(LogicException::class);
+});

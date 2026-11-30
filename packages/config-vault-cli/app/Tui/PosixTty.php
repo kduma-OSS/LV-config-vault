@@ -131,6 +131,66 @@ final class PosixTty implements Tty
         }
     }
 
+    public function interruptible(): bool
+    {
+        return $this->pcntl;
+    }
+
+    public function cooked(): void
+    {
+        if ($this->suspended && $this->saved !== null) {
+            self::stty([$this->saved]);
+        }
+    }
+
+    public function readLine(): void
+    {
+        if (! $this->suspended) {
+            return;
+        }
+
+        $this->interrupted = false;
+
+        // complete lines typed while a child ran are not the answer to the question about to be asked
+        for ($i = 0; $i < 100 && $this->waitLine(0.0); $i++) {
+            if (! $this->takeLine()) {
+                return;
+            }
+        }
+
+        while (! $this->closed && ! $this->takeInterrupt()) {
+            if ($this->waitLine(0.1)) {
+                $this->takeLine();
+
+                return;
+            }
+        }
+    }
+
+    /** Whether STDIN has something to read within $timeout seconds (in the cooked mode: a complete line or the end of the input). */
+    private function waitLine(float $timeout): bool
+    {
+        $read = [STDIN];
+        $write = $except = null;
+        $seconds = (int) $timeout;
+
+        return @stream_select($read, $write, $except, $seconds, (int) (($timeout - $seconds) * 1e6)) === 1;
+    }
+
+    /** Reads one line; false (and closed() true) when the input is gone. */
+    private function takeLine(): bool
+    {
+        $line = @fgets(STDIN);
+
+        if ($line === false && feof(STDIN)) {
+            $this->closed = true;
+
+            return false;
+        }
+
+        return true;
+    }
+
     public function size(): array
     {
         $now = hrtime(true) / 1e9;
@@ -278,9 +338,10 @@ final class PosixTty implements Tty
                 $this->resized = true;
             },
             SIGINT => function (): void {
-                if (! $this->suspended) {
-                    $this->interrupted = true;
-                } elseif ($this->onInterrupt !== null) {
+                // while suspended the flag only ends a readLine(); suspend() clears it when it returns
+                $this->interrupted = true;
+
+                if ($this->suspended && $this->onInterrupt !== null) {
                     ($this->onInterrupt)();
                 }
             },

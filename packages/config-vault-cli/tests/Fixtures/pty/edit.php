@@ -5,7 +5,7 @@ declare(strict_types=1);
 /*
  * The full-screen editor (App\Tui\TuiEditor on PosixTty) on a real terminal, before the tui command is switched over to it:
  * php tests/Fixtures/pty/edit.php VAULT_DIR (or --sample: a throw-away copy of the sample vault, removed on exit). Saving really
- * writes the vault files. No reveal (stage 5). Exit 0 on quit, 1 when the input closed; the end messages are printed after the
+ * writes the vault files. No reveal (see reveal.php). Exit 0 on quit, 1 when the input closed; the end messages are printed after the
  * alternate screen is left, as the command will do.
  */
 

@@ -32,24 +32,32 @@ final class TuiSession
 
     /**
      * @param  ?\Closure(SavePlan, array<string, ?string>, ChangeSet): (SaveResult|list<string>)  $persist  default: SavePlan::save()
-     * @param  bool  $reveal  give the editor a reveal closure that records its calls
+     * @param  bool|\Closure(Screen): (\Closure(string, string, ?string): void)  $reveal  true: a reveal closure that only records its
+     *                                                                                    calls; a closure: makes the real one (e.g. SecretReveal::reveal(...)) for this screen; calls are recorded either way
+     * @param  bool  $interruptible  whether the FakeTty has signals (Ctrl+C inside suspend() reaches the code)
      */
     public function __construct(
         public readonly string $dir,
         ?\Closure $persist = null,
-        bool $reveal = false,
+        bool|\Closure $reveal = false,
         int $columns = 120,
         int $rows = 30,
+        bool $interruptible = true,
     ) {
-        $this->tty = new FakeTty([], $columns, $rows);
+        $this->tty = new FakeTty([], $columns, $rows, interruptible: $interruptible);
         $this->tty->start();
         $this->screen = new Screen($this->tty);
+        $real = $reveal instanceof \Closure ? $reveal($this->screen) : null;
         $this->editor = new TuiEditor(
             $this->screen,
             new Vault($dir),
             $persist ?? static fn (SavePlan $plan, array $etags, ChangeSet $set): SaveResult => $plan->save($etags, $set),
-            $reveal ? function (string $column, string $name, ?string $env): void {
+            $reveal !== false ? function (string $column, string $name, ?string $env) use ($real): void {
                 $this->reveals[] = [$column, $name, $env];
+
+                if ($real !== null) {
+                    $real($column, $name, $env);
+                }
             } : null,
         );
     }

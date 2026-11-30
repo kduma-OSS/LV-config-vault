@@ -455,7 +455,7 @@ final class TuiEditor
         $model = $this->model;
         $name = $this->screen->text('Name of the new variable', '', fn (string $v): ?string => match (true) {
             ! Vault::isValidVariableName($v) => 'Use A-Z, 0-9 and _ (not starting with a digit).',
-            array_key_exists($v, $model->queue->names($model->matrix)) => 'It exists already; use "Edit a variable".',
+            array_key_exists($v, $model->queue->names($model->matrix)) => 'It exists already; open its cell to change it.',
             default => null,
         }, 'e.g. MAIL_HOST');
 

@@ -30,6 +30,21 @@ interface Tty
      */
     public function suspend(\Closure $fn, ?\Closure $onInterrupt = null): mixed;
 
+    /** Whether Ctrl+C inside suspend() reaches $onInterrupt; false: it ends PHP (no pcntl), so the UI and its queue are gone. */
+    public function interruptible(): bool;
+
+    /**
+     * Inside suspend(): puts the terminal settings saved by start() back right away (a killed child can leave echo off), instead
+     * of only when suspend() returns. Does nothing elsewhere.
+     */
+    public function cooked(): void;
+
+    /**
+     * Inside suspend(): waits until a line is entered on the normal screen ("Press Enter to ..."). Lines typed before the call are
+     * thrown away first. Returns as well when the input is closed (closed() turns true) or Ctrl+C arrives (with interruptible()).
+     */
+    public function readLine(): void;
+
     /** @return array{0: int, 1: int} [columns, rows]; [80, 24] when unknown */
     public function size(): array;
 

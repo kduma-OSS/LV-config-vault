@@ -626,8 +626,8 @@ it('validates the new name, the section name and the value', function (): void {
     $s->run();
 
     expect($invalid)->toContain('Use A-Z, 0-9 and _ (not starting with a digit).')
-        ->and($exists)->toContain('It exists already; use "Edit a variable".')
-        ->and($queuedExists)->toContain('It exists already; use "Edit a variable".')
+        ->and($exists)->toContain('It exists already; open its cell to change it.')
+        ->and($queuedExists)->toContain('It exists already; open its cell to change it.')
         ->and($blank)->toContain('Give the section a name.')
         ->and($bad)->toContain('Invalid section name (no control characters, no "==", at most 200 bytes).')
         ->and($vault)->toContain('A plain value cannot start with "vault:" (that prefix marks encrypted values).')
