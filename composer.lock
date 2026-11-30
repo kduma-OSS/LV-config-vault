@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "2c83730b29120c391d25352375365bf9",
+    "content-hash": "352fb4412dd09141953dcfb53d375106",
     "packages": [],
     "packages-dev": [
         {
@@ -1649,13 +1649,13 @@
             "dist": {
                 "type": "path",
                 "url": "packages/laravel-config-vault",
-                "reference": "04f9c1f3f4c9decf43fbaddc8743d0c80d88cae7"
+                "reference": "66f9eab4acdc2837685130145b6edec0d70e3acc"
             },
             "require": {
                 "ext-sodium": "*",
-                "illuminate/console": "^12.0",
-                "illuminate/contracts": "^12.0",
-                "illuminate/support": "^12.0",
+                "illuminate/console": "^12.0 || ^13.0",
+                "illuminate/contracts": "^12.0 || ^13.0",
+                "illuminate/support": "^12.0 || ^13.0",
                 "kduma/config-vault": "^0.2.1",
                 "laravel/prompts": "^0.3",
                 "php": "^8.5",
@@ -1664,8 +1664,8 @@
                 "vlucas/phpdotenv": "^5.6"
             },
             "require-dev": {
-                "laravel/framework": "^12.0",
-                "orchestra/testbench": "^10.0"
+                "laravel/framework": "^12.0 || ^13.0",
+                "orchestra/testbench": "^10.0 || ^11.0"
             },
             "suggest": {
                 "laravel/framework": "Provides Illuminate\\Foundation\\Application, needed by ConfigVault::register() (a Laravel Zero foundation package works too)"
@@ -10036,5 +10036,5 @@
         "php": "^8.5"
     },
     "platform-dev": {},
-    "plugin-api-version": "2.11.0"
+    "plugin-api-version": "2.9.0"
 }

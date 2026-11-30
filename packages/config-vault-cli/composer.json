@@ -31,7 +31,7 @@
         "ext-sodium": "*",
         "kduma/config-vault": "^0.2.1",
         "kduma/laravel-config-vault": "^0.2.1",
-        "laravel-zero/framework": "^12.1"
+        "laravel-zero/framework": "^13.0"
     },
     "require-dev": {
         "pestphp/pest": "^3.8",

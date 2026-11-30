@@ -2,7 +2,7 @@
 
 Standalone command line tool for the [config vault](../../README.md): the same commands as the `vault:*` Artisan commands of
 [`kduma/laravel-config-vault`](../laravel-config-vault/README.md), for any project that has a `vault/` directory, with or without Laravel.
-It is a [Laravel Zero](https://laravel-zero.com) application shipped as one PHAR (`config-vault`).
+It is a [Laravel Zero](https://laravel-zero.com) 13 application shipped as one PHAR (`config-vault`).
 
 Requirements: PHP 8.5+ with `ext-sodium`, `ext-dom`, `ext-fileinfo`, `ext-filter`, `ext-iconv`, `ext-json`, `ext-pcre`, `ext-phar` and `ext-tokenizer`
 (all of them are in a default PHP build; the Composer package declares exactly the ones the PHAR checks at startup, so `composer require` fails up front on a PHP without them).
