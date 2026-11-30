@@ -50,9 +50,17 @@ it('keeps password managers away from secret inputs', function (): void {
     $js = editorAsset('app.js');
     $css = editorAsset('app.css');
 
-    // type=password only as the feature-detected fallback, never as a literal default
-    expect($js)->not->toContain("type: 'password'")
-        ->and($js)->toContain("type: textSecurity ? 'text' : 'password'")
+    $start = strpos($js, 'function secretEditor(');
+    $end = strpos($js, 'function describe(');
+    expect($start)->toBeInt()
+        ->and($end)->toBeInt()
+        ->and($end)->toBeGreaterThan($start);
+    $editor = substr($js, $start, $end - $start);
+
+    // a one-line textarea when text-security works; type=password only as the fallback, once, in secretEditor
+    expect($editor)->toContain("textSecurity ? el('textarea'")
+        ->and(substr_count($js, "type: 'password'"))->toBe(1)
+        ->and($editor)->toContain("type: 'password'")
         ->and($js)->toContain("CSS.supports('-webkit-text-security', 'disc')")
         ->and($js)->toContain("autocomplete: 'off'")
         ->and($js)->toContain("'data-1p-ignore'")
@@ -60,12 +68,26 @@ it('keeps password managers away from secret inputs', function (): void {
         ->and($js)->toContain("'data-bwignore'")
         ->and($js)->toContain("'data-form-type': 'other'")
         ->and($js)->toContain("name: 'vault-secret-'")
-        ->and($css)->toContain('-webkit-text-security: disc');
+        ->and($css)->toContain('-webkit-text-security: disc')
+        ->and($css)->toMatch('/textarea\.secret-input[^{]*\{[^}]*resize:\s*none/');
+
+    // one-line textarea details: no line breaks, no IME misfires, no writing assistants
+    expect($editor)->toContain("rows: '1'")
+        ->and($editor)->toContain("wrap: 'off'")
+        ->and($editor)->toContain("'aria-multiline': 'false'")
+        ->and($editor)->toContain("enterkeyhint: 'done'")
+        ->and($editor)->toContain("'data-gramm': 'false'")
+        ->and($editor)->toContain("writingsuggestions: 'false'")
+        ->and($editor)->toContain('/[\r\n]+/g')
+        ->and($editor)->toContain('e.isComposing || e.keyCode === 229')
+        ->and($editor)->toContain('if (e.isComposing) return;')
+        ->and($editor)->toContain('compositionend')
+        ->and($editor)->toContain('insertFromPaste')
+        ->and($editor)->toContain("'data-gramm_editor': 'false'")
+        ->and($editor)->toContain("'data-enable-grammarly': 'false'")
+        ->and($editor)->toContain('Line breaks were removed from the secret value.');
 
     // the secret editor is not a form, and its labels never mention "password"
-    $start = strpos($js, 'function secretEditor(');
-    $end = strpos($js, 'function describe(');
-    $editor = substr($js, (int) $start, (int) $end - (int) $start);
     expect($editor)->not->toContain("el('form'")
         ->and($editor)->not->toMatch('#(placeholder|aria-label|name)[^\n]*[Pp]ass(word|wd)?\b#');
 });
