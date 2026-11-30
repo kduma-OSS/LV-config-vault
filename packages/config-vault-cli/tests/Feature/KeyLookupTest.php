@@ -77,3 +77,59 @@ it('does not write anything next to the application', function () {
 
     expect(glob(dirname(__DIR__, 2).'/{storage,bootstrap/cache}/*', GLOB_BRACE) ?: [])->toBe($before);
 });
+
+/** Fake `age` first on PATH: logs its calls, prints the key of the project; returns the PATH for the run. */
+function envelopeProject(bool $identities = true): array
+{
+    $project = seededProject();
+    $key = trim($project->read('vault/dev.decrypt.key'));
+    unlink($project->path('vault/dev.decrypt.key'));
+    $project->write('vault/dev.decrypt.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\n");
+    $bin = $project->directory.'-bin';
+    mkdir($bin);
+    file_put_contents($bin.'/secret', $key."\n");
+    file_put_contents($bin.'/age', "#!/bin/sh\necho \"\$@\" >> {$bin}/calls\ncat {$bin}/secret\n");
+    chmod($bin.'/age', 0755);
+
+    if ($identities) {
+        mkdir($project->configHome.'/config-vault', 0700, true);
+        file_put_contents($project->configHome.'/config-vault/identities.txt', "AGE-SECRET-KEY-1TEST\n");
+    }
+
+    return [$project, ['PATH' => $bin.':'.getenv('PATH')], $bin];
+}
+
+afterEach(function () {
+    foreach (glob(sys_get_temp_dir().'/config-vault-cli-*-bin') ?: [] as $bin) {
+        array_map(unlink(...), glob($bin.'/*') ?: []);
+        rmdir($bin);
+    }
+});
+
+it('reads the private key through the age envelope and the identities of the user', function () {
+    [$project, $env, $bin] = envelopeProject();
+
+    $result = $project->run(['show', 'dev', '--reveal'], env: $env);
+
+    expect($result->exitCode)->toBe(0)
+        ->and($result->output)->toContain('s3cret-value')
+        ->and($result->output)->toContain('Resolving the private key for dev')
+        ->and(trim(file_get_contents($bin.'/calls')))->toBe('-d -i '.$project->configHome.'/config-vault/identities.txt '.$project->directory.'/vault/dev.decrypt.key.age');
+});
+
+it('does not call age when setting a value', function () {
+    [$project, $env, $bin] = envelopeProject();
+
+    expect($project->run(['set', 'dev', 'OTHER'], env: $env, input: "v\n")->exitCode)->toBe(0)
+        ->and(is_file($bin.'/calls'))->toBeFalse();
+});
+
+it('points to yubikey setup when there is an envelope but no identities', function () {
+    [$project, $env, $bin] = envelopeProject(identities: false);
+
+    $result = $project->run(['show', 'dev', '--reveal'], env: $env);
+
+    expect($result->exitCode)->not->toBe(0)
+        ->and($result->output.$result->errorOutput)->toContain('yubikey setup')
+        ->and(is_file($bin.'/calls'))->toBeFalse();
+});

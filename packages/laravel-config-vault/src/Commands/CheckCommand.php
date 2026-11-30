@@ -48,6 +48,7 @@ class CheckCommand extends VaultCommand
             $variant = $this->variantOption() ?? $this->envVariant();
             $vault = $this->vault();
             $vault->assertLoadable($env, $variant);
+            $this->noteKeyResolution($env);
             $count = count($vault->decrypt($env, $vault->entries($env, $variant), $this->resolver()));
 
             $this->components->info(sprintf('Decrypted %d entries of "%s"%s.', $count, $env, $variant !== null ? sprintf(' (variant "%s")', $variant) : ''));

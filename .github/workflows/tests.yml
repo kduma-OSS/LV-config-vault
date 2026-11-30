@@ -51,6 +51,9 @@ jobs:
         if: matrix.laravel == 13
         run: composer update --with 'laravel/framework:^13' --with 'orchestra/testbench:^11' --no-interaction --prefer-dist --no-progress
 
+      - name: Install age (tests with the real binary)
+        run: sudo apt-get update && sudo apt-get install -y age
+
       - name: Pest
         run: vendor/bin/pest --fail-on-warning --fail-on-risky --fail-on-deprecation
 
@@ -83,6 +86,9 @@ jobs:
           path: ${{ steps.composer-cache.outputs.dir }}
           key: composer-cli-${{ hashFiles('packages/config-vault-cli/composer.lock') }}
           restore-keys: composer-cli-
+
+      - name: Install age (tests with the real binary)
+        run: sudo apt-get update && sudo apt-get install -y age
 
       - name: Install
         working-directory: packages/config-vault-cli

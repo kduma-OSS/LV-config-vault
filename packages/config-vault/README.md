@@ -34,6 +34,9 @@ vault/
   production.decrypt.key.age  # private key wrapped with age (optional, may be committed)
   local.decrypt.key           # private key, git-ignored, chmod 600
   .gitignore                  # *.decrypt.key, *.bak, .vault-*
+
+~/.config/config-vault/       # per user, outside any project (XDG_CONFIG_HOME, Windows: %APPDATA%\config-vault)
+  identities.txt              # your age identities (e.g. a YubiKey), chmod 600, read by the vault commands only
 ```
 
 Layers are merged, lowest priority first: `default.env` < `{env}.env` < `{env}.{variant}.env`.
@@ -91,9 +94,17 @@ MAIL_PASSWORD=vault:v1:3fa9c1d2:5e884898:Z2VuZXJhdGVkLWNpcGhlcnRleHQ...
 2. `VAULT_DECRYPTION_KEY_COMMAND_{ENV}`: a shell command printing the base64 key (age, YubiKey, 1Password, gpg, ...), run from the project directory,
    only when something has to be decrypted, once per resolver, 120 s timeout. stderr goes to the terminal (PIN, touch),
 3. `VAULT_DECRYPTION_KEY`: used only when it matches `{env}.public.key`, otherwise ignored (`ignoredGenericKey()` tells, for error messages),
-4. `vault/{env}.decrypt.key`.
+4. `vault/{env}.decrypt.key`,
+5. `vault/{env}.decrypt.key.age`, decrypted with the identities of the user (`age -d -i identities.txt`, may ask for a PIN or touch of a YubiKey, same 120 s
+   timeout, stderr to the terminal). **Only after `$keys->useEnvelope(new AgeEnvelope($vaultDir))`**, which the `vault:*` commands and the CLI call and the
+   application boot never does: a server, queue worker or `artisan serve` must not wait for a token. Used only when the envelope exists and `identities.txt` holds an identity.
 
-Keys from 1, 2 and 4 must match `{env}.public.key` (a mismatch is an error). Variables are read through an injectable `callable(string): ?string`;
+`identities.txt` lives in `$XDG_CONFIG_HOME/config-vault/`, else `~/.config/config-vault/`, else (Windows) `%APPDATA%\config-vault\` (`UserConfig`; empty variables count as unset).
+It is a plain age identity file, each identity optionally preceded by `# name: ...` and `# recipient: ...` comments; `AgeIdentities` reads it and appends (without duplicates, mode 0600).
+`useEnvelope()` forgets memoized "no key" results, so a key not found at boot can still be found by the command that enables the envelope.
+`mayPrompt($env)` tells whether resolving would run a key command or the envelope (front ends print a note first).
+
+Keys from 1, 2, 4 and 5 must match `{env}.public.key` (a mismatch is an error). Variables are read through an injectable `callable(string): ?string`;
 the default reads `$_SERVER`, `$_ENV` and `getenv()`.
 
 ## PHP API
@@ -151,7 +162,8 @@ $path = $manager->rewrap('production', ['age1yubikey1...', 'age1backup...'], $ke
 complete recipient set, without rotating: the public key, the layers and the secrets are not touched, servers keep their `VAULT_DECRYPTION_KEY`.
 Needs an existing `{env}.public.key`, at least one valid recipient and the `age` binary; the key travels to `age` on stdin only. A plain `{env}.decrypt.key` is left in place.
 Adding a second YubiKey (backup) = rewrap with all recipients; removing one = rewrap without it, but that does not revoke it (the old `.age` stays in git history): rotate after a loss or compromise.
-Several identity files can be concatenated for `age -d -i` (one per YubiKey).
+Several identity files can be concatenated for `age -d -i` (one per YubiKey). A resolver with the envelope enabled (see "Private key sources") reads the new `.age` file
+without any `VAULT_DECRYPTION_KEY_COMMAND_*`.
 
 **`VaultWriter`**: name rules (`/^[A-Z_][A-Z0-9_]*$/`, no encrypted `VITE_*`/`MIX_*`, no plain `vault:` prefix), plain or encrypted write, overlap report.
 `prepare()` does the checks that do not need the value.
@@ -329,7 +341,7 @@ the commands pass `--reveal` / `--key-ttl=MIN` through). Without `reveal` the ro
 - Key commands (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`) run inside the reveal request. The editor is a single process, so it **blocks while the command runs** (a PIN prompt, a touch request);
   the command's stderr goes to the terminal, so prompts are visible. The command timeout is 120 s by default (`new KeyResolver($dir, null, commandTimeout: 30)`); a timeout is a 422
   ("timed out after Ns") and the server keeps serving.
-  The UI shows "Waiting for the private key… check the terminal where the editor runs (PIN / YubiKey touch)." when a reveal takes longer than 400 ms. `KeyResolver::usesCommand($env)` and `isResolved($env)` let front ends print a similar note.
+  The UI shows "Waiting for the private key… check the terminal where the editor runs (PIN / YubiKey touch)." when a reveal takes longer than 400 ms. `KeyResolver::mayPrompt($env)` and `isResolved($env)` let front ends print a similar note.
 - Secret inputs of the UI are one-line textareas masked with CSS (`-webkit-text-security`, so Safari AutoFill does not treat them as password fields); a `type=password` input is used only as a fallback, and they carry the opt-out attributes of common password managers.
 
 ### CSV export

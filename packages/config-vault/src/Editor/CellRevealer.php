@@ -53,7 +53,7 @@ final readonly class CellRevealer
         }
 
         $key = $this->keys->resolve($env)
-            ?? throw VaultException::missingKey($env, [$name], $this->keys->ignoredGenericKey($env));
+            ?? throw VaultException::missingKey($env, [$name], $this->keys->ignoredGenericKey($env), $this->keys->envelopeNeedsSetup($env));
 
         if ($this->onReveal !== null) {
             ($this->onReveal)();

@@ -87,6 +87,28 @@ afterEach(function (): void {
     exec('rm -rf '.escapeshellarg($this->base));
 });
 
+it('never runs age at boot, even with an envelope and identities in place', function (): void {
+    $bin = $this->base.'/bin';
+    mkdir($bin);
+    file_put_contents($bin.'/age', "#!/bin/sh\necho ran >> {$this->base}/age-ran\ncat {$this->base}/secret\n");
+    chmod($bin.'/age', 0755);
+    file_put_contents($this->base.'/secret', $this->pair->secretKey()."\n");
+    file_put_contents($this->base.'/vault/vaulttest.public.key', $this->pair->publicKey()."\n");
+    file_put_contents($this->base.'/vault/vaulttest.decrypt.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\n");
+    mkdir($this->base.'/config/config-vault', 0777, true);
+    file_put_contents($this->base.'/config/config-vault/identities.txt', "AGE-SECRET-KEY-1TEST\n");
+
+    $process = vaultBootstrapInSubprocess($this->base, [
+        'APP_ENV' => 'vaulttest',
+        'XDG_CONFIG_HOME' => $this->base.'/config',
+        'PATH' => $bin.':'.getenv('PATH'),
+    ]);
+
+    expect($process->getExitCode())->toBe(1)
+        ->and($process->getErrorOutput())->toContain('no decryption key')
+        ->and(is_file($this->base.'/age-ran'))->toBeFalse();
+});
+
 it('loads vault values through the application hook', function (): void {
     ($this->bootstrap)();
 
@@ -283,6 +305,12 @@ function vaultTestAutoloader(): string
     return dirname((new ReflectionClass(ClassLoader::class))->getFileName(), 2).'/autoload.php';
 }
 
+/** Neutralises a host's auto_prepend_file/auto_append_file (Herd injects a dump loader) that breaks bare subprocesses. */
+function vaultTestPhpOptions(): array
+{
+    return ['-d', 'auto_prepend_file=', '-d', 'auto_append_file='];
+}
+
 /** Runs the application bootstrap in a separate PHP process, as the vault dies with exit() on errors. */
 function vaultBootstrapInSubprocess(string $base, array $env, array $args = ['about']): Process
 {
@@ -293,7 +321,7 @@ function vaultBootstrapInSubprocess(string $base, array $env, array $args = ['ab
         .' $app->bootstrapWith([Illuminate\Foundation\Bootstrap\LoadEnvironmentVariables::class]);'
         .' echo "booted";');
 
-    $process = new Process([PHP_BINARY, $script, $base, ...$args], null, $env + [
+    $process = new Process([PHP_BINARY, ...vaultTestPhpOptions(), $script, $base, ...$args], null, $env + [
         'VAULT_DECRYPTION_KEY' => false,
         'VAULT_DECRYPTION_KEY_VAULTTEST' => false,
         'VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST' => false,
@@ -337,7 +365,7 @@ it('runs the key command once for config:cache and then boots from the cache wit
         .' exit($app->handleCommand(new Symfony\\Component\\Console\\Input\\ArgvInput));');
 
     $run = function (array $command, array $env) use ($base): Process {
-        $process = new Process([PHP_BINARY, $base.'/artisan', ...$command], $base, $env + [
+        $process = new Process([PHP_BINARY, ...vaultTestPhpOptions(), $base.'/artisan', ...$command], $base, $env + [
             'APP_ENV' => 'vaulttest',
             'VAULT_DECRYPTION_KEY' => false,
             'VAULT_DECRYPTION_KEY_VAULTTEST' => false,
@@ -376,7 +404,7 @@ it('works when registered in bootstrap/app.php after Application::configure()->c
     file_put_contents($base.'/artisan', '<?php $app = require __DIR__."/bootstrap/app.php";'
         .' exit($app->handleCommand(new Symfony\\Component\\Console\\Input\\ArgvInput));');
 
-    $process = new Process([PHP_BINARY, $base.'/artisan', 'config:show', 'vaulttest'], $base, [
+    $process = new Process([PHP_BINARY, ...vaultTestPhpOptions(), $base.'/artisan', 'config:show', 'vaulttest'], $base, [
         'APP_ENV' => 'vaulttest',
         'VAULT_DECRYPTION_KEY' => $this->pair->secretKey(),
         'VAULT_DECRYPTION_KEY_VAULTTEST' => false,

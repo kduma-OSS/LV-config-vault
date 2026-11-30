@@ -14,38 +14,49 @@ final class VaultException extends \RuntimeException
     /**
      * @param  list<string>  $keys
      * @param  bool  $genericIgnored  VAULT_DECRYPTION_KEY is set, but belongs to another key pair
+     * @param  bool  $envelopeSetup  vault/{env}.decrypt.key.age exists but the user's age identities are not available to read it
      */
-    public static function missingKey(string $env, array $keys, bool $genericIgnored = false): self
+    public static function missingKey(string $env, array $keys, bool $genericIgnored = false, bool $envelopeSetup = false): self
     {
         return new self(sprintf(
             'Vault: no decryption key for environment "%s", but these entries are encrypted: %s. '
             .'Set VAULT_DECRYPTION_KEY_%s, VAULT_DECRYPTION_KEY_COMMAND_%s or VAULT_DECRYPTION_KEY, '
-            .'or create vault/%s.decrypt.key (or set VAULT_SKIP_ENCRYPTED=1 to load plain entries only).%s',
+            .'or create vault/%s.decrypt.key (or set VAULT_SKIP_ENCRYPTED=1 to load plain entries only).%s%s',
             $env,
             implode(', ', $keys),
             KeyResolver::variableSuffix($env),
             KeyResolver::variableSuffix($env),
             $env,
             $genericIgnored ? sprintf(' VAULT_DECRYPTION_KEY is set but does not match vault/%s.public.key.', $env) : '',
+            $envelopeSetup ? self::envelopeSetupHint($env) : '',
         ));
     }
 
     /** Re-wrapping needs the current private key; unlike missingKey() no encrypted entries are involved. */
-    public static function missingKeyForRewrap(string $env, bool $genericIgnored = false): self
+    public static function missingKeyForRewrap(string $env, bool $genericIgnored = false, bool $envelopeSetup = false): self
     {
         $suffix = KeyResolver::variableSuffix($env);
 
         return new self(sprintf(
             'Vault: re-wrapping needs the current private key of environment "%s", but none was found. '
             .'Set VAULT_DECRYPTION_KEY_COMMAND_%s (e.g. "age -d -i <identity> vault/%s.decrypt.key.age"), VAULT_DECRYPTION_KEY_%s '
-            .'or VAULT_DECRYPTION_KEY, or create vault/%s.decrypt.key.%s',
+            .'or VAULT_DECRYPTION_KEY, or create vault/%s.decrypt.key.%s%s',
             $env,
             $suffix,
             $env,
             $suffix,
             $env,
             $genericIgnored ? sprintf(' VAULT_DECRYPTION_KEY is set but does not match vault/%s.public.key.', $env) : '',
+            $envelopeSetup ? self::envelopeSetupHint($env) : '',
         ));
+    }
+
+    private static function envelopeSetupHint(string $env): string
+    {
+        return sprintf(
+            ' vault/%s.decrypt.key.age exists: to read it with your age or YubiKey identity, run `vault:yubikey setup` (CLI: `config-vault yubikey setup`) and retry from a vault command (the application itself never uses it).',
+            $env,
+        );
     }
 
     public static function cannotDecrypt(string $name, string $env, string $reason): self
@@ -125,6 +136,18 @@ final class VaultException extends \RuntimeException
         return new self(sprintf(
             'Vault: %s for environment "%s" failed%s%s.',
             $source,
+            $env,
+            $exitCode !== null ? sprintf(' (exit code %d)', $exitCode) : '',
+            $reason !== null ? ': '.$reason : '',
+        ));
+    }
+
+    /** Reading {env}.decrypt.key.age with the user's identities failed (no age binary, exit code, timeout, empty output). */
+    public static function envelopeFailed(string $env, ?int $exitCode = null, ?string $reason = null): self
+    {
+        return new self(sprintf(
+            'Vault: reading %s.decrypt.key.age with your age identities for environment "%s" failed%s%s.',
+            $env,
             $env,
             $exitCode !== null ? sprintf(' (exit code %d)', $exitCode) : '',
             $reason !== null ? ': '.$reason : '',

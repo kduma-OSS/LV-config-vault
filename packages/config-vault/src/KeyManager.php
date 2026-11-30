@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace KDuma\ConfigVault;
 
-use Symfony\Component\Process\ExecutableFinder;
 use Symfony\Component\Process\Process;
 
 /**
@@ -13,8 +12,6 @@ use Symfony\Component\Process\Process;
  */
 final readonly class KeyManager
 {
-    private const string AGE_RECIPIENT_PATTERN = '/^(age1[a-z0-9]+|ssh-\S+ \S+)\z/';
-
     public function __construct(
         private Vault $vault,
         private KeyResolver $keys,
@@ -123,7 +120,7 @@ final readonly class KeyManager
         }
 
         $age = $this->requireAge($ageRecipients);
-        $pair = $keys->resolve($env) ?? throw VaultException::missingKeyForRewrap($env, $keys->ignoredGenericKey($env));
+        $pair = $keys->resolve($env) ?? throw VaultException::missingKeyForRewrap($env, $keys->ignoredGenericKey($env), $keys->envelopeNeedsSetup($env));
         $wrapped = $this->wrapWithAge($age, $ageRecipients, $pair);
 
         if (! str_contains($wrapped, '-----BEGIN AGE ENCRYPTED FILE-----')) {
@@ -144,17 +141,9 @@ final readonly class KeyManager
      */
     private function requireAge(array $ageRecipients): string
     {
-        foreach ($ageRecipients as $recipient) {
-            if (trim($recipient) === '') {
-                throw new VaultException('An age recipient is empty (age1...); is the variable it came from unset?');
-            }
+        Age::assertRecipients($ageRecipients);
 
-            if (preg_match(self::AGE_RECIPIENT_PATTERN, $recipient) !== 1) {
-                throw new VaultException('Invalid age recipient: '.$recipient);
-            }
-        }
-
-        return (new ExecutableFinder)->find('age')
+        return Age::find()
             ?? throw new VaultException('The "age" binary is not installed (https://github.com/FiloSottile/age); it is required for --wrap-age.');
     }
 
@@ -203,7 +192,7 @@ final readonly class KeyManager
             array_push($command, '-r', $recipient);
         }
 
-        $process = new Process($command);
+        $process = new Process($command, null, Age::processEnvironment());
         $process->setInput($pair->secretKey()."\n");
         $process->setTimeout(120);
         $process->run();
