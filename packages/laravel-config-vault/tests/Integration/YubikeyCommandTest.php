@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Contracts\Console\Kernel;
+use KDuma\ConfigVault\Recipients;
 use KDuma\ConfigVault\Vault;
 use KDuma\LaravelConfigVault\Commands\TuiCancelled;
 use KDuma\LaravelConfigVault\Tests\Integration\VaultTestYubikeyCommand;
@@ -110,8 +111,8 @@ it('saves the only identity without asking in non-interactive mode and prints th
     $this->artisan('vault:yubikey', ['--no-interaction' => true])
         ->expectsOutputToContain('yubikey-111-slot1: saved.')
         ->expectsOutputToContain('Identity file: '.ykIdentitiesPath())
-        ->expectsOutputToContain(YK_REC_1)
-        ->expectsOutputToContain('vault:keys <env> --rewrap --wrap-age=<recipient>')
+        ->expectsOutputToContain('vault:access <env> add yubikey-111-slot1 '.YK_REC_1)
+        ->expectsOutputToContain('(environments without vault/{env}.recipients.json: vault:keys <env> --rewrap --wrap-age=<every recipient>)')
         ->assertSuccessful();
 
     expect(file_get_contents(ykIdentitiesPath()))->toBe("# name: yubikey-111-slot1\n# recipient: ".YK_REC_1."\n".YK_ID_1."\n");
@@ -338,4 +339,61 @@ it('does not need a vault, a key or an environment (boot skips vault:* commands)
 
     $this->artisan('vault:yubikey', ['--no-interaction' => true])->assertSuccessful();
     $this->artisan('vault:yubikey', ['action' => 'status'])->assertSuccessful();
+});
+
+it('prints one vault:access example per saved recipient in the setup output', function (): void {
+    ykToken(111, 1, YK_ID_1, YK_REC_1);
+    ykToken(222, 2, YK_ID_2, YK_REC_2);
+    VaultTestYubikeyCommand::$choose = fn (array $options): array => array_keys($options);
+
+    $this->artisan('vault:yubikey')
+        ->expectsOutputToContain('vault:access <env> add yubikey-111-slot1 '.YK_REC_1)
+        ->expectsOutputToContain('vault:access <env> add yubikey-222-slot2 '.YK_REC_2)
+        ->expectsOutputToContain('(environments without vault/{env}.recipients.json: vault:keys <env> --rewrap --wrap-age=<every recipient>)')
+        ->assertSuccessful();
+});
+
+/** Stores one YubiKey identity (recipient YK_REC_1) and writes an envelope for $env, optionally with a manifest. */
+function ykStatusFixture(string $env, ?Closure $manifest): void
+{
+    mkdir(dirname(ykIdentitiesPath()), 0700, true);
+    file_put_contents(ykIdentitiesPath(), "# name: yubikey-111-slot1\n# recipient: ".YK_REC_1."\n".YK_ID_1."\n");
+    chmod(ykIdentitiesPath(), 0600);
+    file_put_contents(vaultTestDir()."/{$env}.decrypt.key.age", "envelope content\n");
+
+    if ($manifest !== null) {
+        file_put_contents(vaultTestDir()."/{$env}.recipients.json", $manifest());
+    }
+}
+
+it('shows in status whether an environment is managed and lists you', function (): void {
+    ykStatusFixture('production', fn (): string => Recipients::fromMap(['krystian' => YK_REC_1, 'backup' => YK_REC_2])->render("envelope content\n"));
+
+    $this->artisan('vault:yubikey', ['action' => 'status'])
+        ->expectsOutputToContain('production: managed, you are listed as "krystian"')
+        ->assertSuccessful();
+});
+
+it('shows in status that a managed environment does not list your identities', function (): void {
+    ykStatusFixture('production', fn (): string => Recipients::fromMap(['alice' => YK_REC_2])->render("envelope content\n"));
+
+    $this->artisan('vault:yubikey', ['action' => 'status'])
+        ->expectsOutputToContain('production: managed, none of your identities is listed (only those with a known recipient are compared)')
+        ->assertSuccessful();
+});
+
+it('shows in status an environment without a recipients manifest', function (): void {
+    ykStatusFixture('production', null);
+
+    $this->artisan('vault:yubikey', ['action' => 'status'])
+        ->expectsOutputToContain('production: no recipients manifest')
+        ->assertSuccessful();
+});
+
+it('shows in status an invalid recipients manifest without failing', function (): void {
+    ykStatusFixture('production', fn (): string => "{\"version\": 1, \"recipients\": {}}\n");
+
+    $this->artisan('vault:yubikey', ['action' => 'status'])
+        ->expectsOutputToContain('production: invalid recipients manifest (run vault:check)')
+        ->assertSuccessful();
 });

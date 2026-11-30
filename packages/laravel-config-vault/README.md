@@ -210,14 +210,18 @@ outside a project too; the CLI's `config-vault yubikey` does the same).
 - `setup` (default) needs the `age` and `age-plugin-yubikey` binaries (it prints install links when one is missing) and asks the plugin (`age-plugin-yubikey --identity`)
   for the identities on the connected YubiKeys. A multiselect lets you choose which to save (those already in the file are marked and adding them again changes nothing);
   they are appended to `identities.txt` as `# name: yubikey-<serial>-slot<slot>`, `# recipient: age1yubikey1...` and the `AGE-PLUGIN-YUBIKEY-1...` line, existing entries untouched (the file is created with mode 0600).
-  Then it prints the path of the file and your recipient(s) `age1yubikey1...` (public): send them to the vault admin, who grants access with
-  `vault:keys <env> --rewrap --wrap-age=<recipient> --wrap-age=<every other recipient>` (the complete set).
+  Then it prints the path of the file and your recipient(s) `age1yubikey1...` (public): send them to the vault admin, who grants access per environment with
+  `vault:access <env> add yubikey-<serial>-slot<slot> age1yubikey1...` (one line per saved recipient). Environments without `vault/{env}.recipients.json` are re-wrapped
+  with `vault:keys <env> --rewrap --wrap-age=<every recipient>` (the complete set).
   When the token holds no age identity, it offers to run the plugin's own setup wizard (needs a terminal), then detects again.
   Ctrl+C or an empty selection saves nothing.
 - With `--no-interaction` nothing is asked: the command saves the only identity found, or the one `--serial` / `--slot` narrow it down to; zero or several matches are an error (the message lists them).
 - `status` never touches the token and never runs `age-plugin-yubikey`: it prints the identities file (path, existence, a warning when its mode is looser than 0600 on POSIX), the stored identities
   (name, recipient when known, kind: YubiKey / age X25519 / other plugin; identity lines are never printed), whether `age` and `age-plugin-yubikey` are on `PATH` (with a warning when a
   plugin identity is stored but the plugin is missing: age then fails instead of trying your other identities) and the environments of the vault that have a `{env}.decrypt.key.age`.
+  For each of those it says whether the environment is managed (has a `vault/{env}.recipients.json`) and whether one of your stored identities is listed in it
+  (`production: managed, you are listed as "krystian"`, `managed, none of your identities is listed (only those with a known recipient are compared)`, `no recipients manifest`, or `invalid recipients manifest (run vault:check)`).
+  The manifest is read only; the envelope is never opened.
 
 ### `vault:access {action} {env} {args?*} [--force]`
 
