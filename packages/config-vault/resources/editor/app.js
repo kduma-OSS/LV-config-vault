@@ -714,6 +714,7 @@
   function commentField(label, onCommit, onCancel) {
     const area = el('textarea', { class: 'comment-input', rows: '2', maxlength: '2000', placeholder: 'comment (optional)', 'aria-label': 'Comment for ' + label, spellcheck: 'false' });
     area.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); onCommit(); }
       else if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
     });
@@ -727,6 +728,7 @@
     const save = () => queueComment(col, row, area.value);
     const cancel = () => { state.editing = null; render(); };
     area.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }
       else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
     });
@@ -760,6 +762,7 @@
     };
     if (withComment) area = commentField(label, save, cancel);
     input.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') { e.preventDefault(); save(); }
       else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
     });
@@ -768,8 +771,8 @@
   }
 
   // Secrets are masked with CSS text-security on a one-line <textarea>: Safari treats any <input> with
-  // text-security as a password field ("Strong Password", "Save Password?") and password managers only look
-  // at inputs. Browsers without text-security fall back to type=password: masking matters more than the prompt.
+  // text-security as a password field ("Strong Password", "Save Password?"), while no browser or password
+  // manager treats a textarea as one. Where text-security is unsupported, fall back to type=password.
   const textSecurity = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('-webkit-text-security', 'disc');
 
   function secretEditor(col, row, cell, label) {
@@ -787,15 +790,21 @@
       'data-form-type': 'other',
       'aria-label': 'New secret value for ' + label,
       placeholder: 'secret value',
+      'data-gramm': 'false',
+      'data-gramm_editor': 'false',
+      'data-enable-grammarly': 'false',
+      writingsuggestions: 'false',
+      enterkeyhint: 'done',
     };
-    const input = textSecurity ? el('textarea', { ...common, rows: '1', wrap: 'off' }) : el('input', { ...common, type: 'password' });
+    const input = textSecurity ? el('textarea', { ...common, rows: '1', wrap: 'off', 'aria-multiline': 'false' }) : el('input', { ...common, type: 'password' });
     // a one-line textarea: drop line breaks (e.g. a multi-line paste), keeping the caret in place
-    input.addEventListener('input', () => {
-      if (!/[\r\n]/.test(input.value)) return;
+    input.addEventListener('input', (e) => {
+      if (e.isComposing || !/[\r\n]/.test(input.value)) return;
       const caret = input.selectionStart;
       const removed = (input.value.slice(0, caret).match(/[\r\n]+/g) || []).join('').length;
       input.value = input.value.replace(/[\r\n]+/g, '');
       input.setSelectionRange(caret - removed, caret - removed);
+      toast('Line breaks were removed from the secret value.');
     });
     let masked = true;
     const toggle = el('button', { type: 'button', class: 'secret-toggle', text: '👁', title: 'Show the secret value', 'aria-label': 'Show secret value', 'aria-pressed': 'false' });
@@ -818,6 +827,7 @@
     };
     if (cell.state !== 'plain' && cell.state !== 'encrypted') area = commentField(label, save, cancel);
     input.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') { e.preventDefault(); save(); }
       else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
     });
