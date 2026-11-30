@@ -40,8 +40,8 @@ it('loads .env.{name} for --env=name even without a plain .env', function (?stri
 
 it('never reads the config or services cache of a Laravel application', function (?string $binary) {
     $project = seededProject($binary);
-    $project->write('cache/config.php', "<?php return ['app' => ['providers' => ['App\\\\Providers\\\\RouteServiceProvider']]];\n");
-    $project->write('cache/services.php', "<?php return ['providers' => ['Nope\\\\Provider'], 'eager' => ['Nope\\\\Provider'], 'deferred' => [], 'when' => []];\n");
+    $project->write('cache/config.php', "<?php throw new RuntimeException('Loaded the project config cache');\n");
+    $project->write('cache/services.php', "<?php throw new RuntimeException('Loaded the project services cache');\n");
     $env = [
         'APP_CONFIG_CACHE' => $project->path('cache/config.php'),
         'APP_SERVICES_CACHE' => $project->path('cache/services.php'),
@@ -51,7 +51,8 @@ it('never reads the config or services cache of a Laravel application', function
     ];
 
     $fromEnvironment = $project->run(['show', 'dev'], $env);
-    $project->write('.env', 'APP_CONFIG_CACHE='.$project->path('cache/config.php')."\n");
+    $project->write('.env', 'APP_CONFIG_CACHE='.$project->path('cache/config.php')."\n"
+        .'APP_SERVICES_CACHE='.$project->path('cache/services.php')."\n");
     $fromDotenv = $project->run(['show', 'dev']);
 
     expect($fromEnvironment->exitCode)->toBe(0, $fromEnvironment->text())->and($fromEnvironment->output)->toContain('FOO')
