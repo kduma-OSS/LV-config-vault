@@ -117,7 +117,7 @@ config-vault edit --reveal --key-ttl=5        # also allow revealing single secr
 config-vault yubikey setup                    # once per machine: save your YubiKey identity for reading age-wrapped keys and print your recipient (works outside a project)
 config-vault yubikey status                   # identities file, stored identities, age/age-plugin-yubikey availability, environments with an age-wrapped key
 config-vault tui                              # full-screen terminal editor on the same model as the web editor (needs an interactive POSIX terminal)
-config-vault tui --reveal --key-ttl=5         # also allow revealing single secrets (the key stays in memory 5 minutes after its last use; a PIN or touch is asked in the terminal)
+config-vault tui --reveal --key-ttl=5         # also allow revealing single secrets (the key stays in memory 5 minutes after its last use; the YubiKey PIN of the age envelope is asked in the editor)
 ```
 
 The editor sends an in-memory page key in the `X-Vault-Page` header alongside its session cookie on every API request, including CSV downloads. The idle timer resets on successful authenticated API requests. After refreshing the tab, restart `config-vault edit` and open the new URL.
@@ -305,7 +305,7 @@ VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION="age -d -i ~/.config/age/yubikey-identit
 Such a key command also runs at boot whenever an encrypted value is loaded, and with a YubiKey it blocks until the PIN or touch is given: keep it to developer machines, never unattended servers, queue workers or CI.
 
 `gpg -d vault/production.decrypt.key.gpg`, `op read 'op://Vault/production/private-key'` and `security find-generic-password -s my-vault-production -w` work the same way.
-The key command runs in the background in the web editor, which asks for the PIN and the touch in the browser; other commands keep asking in the terminal.
+The key command runs in the background in the web editor, which asks for the PIN and the touch in the browser; other commands keep asking in the terminal (`tui` leaves its screen for it).
 
 ## Web editor
 
@@ -396,7 +396,7 @@ Without `--reveal` the route `POST /api/reveal` does not exist (404, exactly lik
   messages are unchanged. The directory is removed when the job ends, is cancelled, or the editor stops.
 - Fallback: on Windows, or when `PHP_BINARY` is unusable, there are no shims: the job is still async and the log is shown, but age asks in the terminal. Commands other than age/rage with a plugin
   (gpg, op, pass) keep their prompts in the terminal (the same for the envelope when age is not Go `age`/`rage`); the browser shows the live log and the hint "the key command may be waiting for input in the terminal". The other commands resolve keys synchronously and the
-  terminal asks; `tui` asks in the terminal too, but the editor leaves its screen for it (see [Terminal UI](#terminal-ui)).
+  terminal asks; `tui` asks the age envelope's questions in its own unlock panel through the same shims, and leaves its screen for a key command (see [Terminal UI](#terminal-ui)).
 
 ### CSV export
 
@@ -479,7 +479,7 @@ a paste does nothing, so a stray paste cannot trigger an action.
 **Requirements.** An interactive terminal on a POSIX system with `stty` (Linux, macOS, WSL; the native binaries for Linux and macOS included). Without a terminal, or
 without a working `stty`, the command refuses to start; on native Windows (also the Windows binary) it refuses too ([see above](#windows)): use WSL, or
 [`config-vault edit`](#web-editor), the editor in the browser. The `pcntl` extension is optional. With it the window size is followed at once and Ctrl+C while a key prompt
-is open (below) cancels only that prompt. Without it a resize is noticed within a second, and Ctrl+C during a key prompt ends the editor and discards the pending changes (the
+is open on the normal screen (below) cancels only that prompt. Without it a resize is noticed within a second, and Ctrl+C during such a prompt ends the editor and discards the pending changes (the
 prompt says so). If the terminal is left in a bad state after the process was killed (for example with `kill -9`), run `stty sane`.
 
 ### Reveal
@@ -488,10 +488,21 @@ prompt says so). If the terminal is left in a bad state after the process was ki
 number of minutes the private key stays in memory after its last use; then it is forgotten and the next reveal looks it up again. The key is only looked up when a value is
 revealed, never when the editor starts, and without `--reveal` no private key is ever looked up. It is forgotten when the editor ends, in every case.
 
-When the key comes from a key command or from the age envelope, which may ask for a PIN or a touch, the editor leaves its screen first, prints a hint, and the prompt
-happens in the normal terminal; then the editor returns to the same cell with the queue intact. The command may run for 120 seconds, and that limit also counts while you type
+When the key comes from the age envelope (`vault/{env}.decrypt.key.age`, e.g. a YubiKey), the editor asks for it in an **unlock panel** over the matrix, without
+leaving its screen. `age` runs in the background with the prompt shims of the [web editor](#key-commands-pin-and-yubikey-in-the-browser): the PIN is typed into a masked
+field (only `•` is drawn, and the field is blanked once Enter is pressed), another question gets a plain field, and a confirmation ("Please insert YubiKey with serial N")
+two entries with the plugin's own labels. While the plugin is silent after a PIN the panel says "Touch your YubiKey…", and messages of age and the plugin are shown
+above. The 120-second limit does not count while a question waits for an answer (a single question waits at most 120 seconds). A failure shows the message, every
+detail line and the PIN tries left (e.g. `Invalid PIN (2 tries remaining before it is blocked)`, with a warning when one try is left); the tries left stay visible while
+the next PIN is typed. Then you choose Retry or Back (Back is the default); it is never retried automatically, and a locked PIN offers only Back. Esc (or Ctrl+C) cancels:
+age and the plugin are stopped, and the editor returns to the same cell with the queue intact. Ctrl+T hands the terminal over instead: the job is cancelled and the reveal
+continues on the normal screen as described next. Use it when something asks where the panel cannot see it (for example a passphrase-protected identity file).
+
+A key command (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`: gpg, op, pass, a script around age, ...) asks on the terminal itself, so for it the editor leaves its
+screen first, prints a hint, and the prompt happens in the normal terminal; then the editor returns to the same cell with the queue intact. The same happens for the
+envelope where the shims cannot work (without a usable `PHP_BINARY`). The command may run for 120 seconds, and there that limit also counts while you type
 the PIN. If it fails, its output stays readable until you press Enter, then you choose Retry or Back; it is never retried automatically. A key that is already in memory,
-or comes from a variable or a key file, is used without leaving the screen.
+or comes from a variable or a key file, is used without asking.
 
 The value is shown in a view of its own, one at a time, and is removed from the screen when the view is closed with Enter or Esc (it also closes when the key's time to live runs out).
 It is never queued and never printed: it is drawn only on the editor's own screen, so it does not end up in the scrollback. Values are shown for display only: control characters
