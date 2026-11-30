@@ -147,6 +147,30 @@ it('exchanges the token for a session cookie exactly once', function (): void {
     expectSecureHeaders($again);
 });
 
+it('inserts one page key before the closing head while preserving the HTML', function (): void {
+    $token = Guard::randomToken();
+    $html = '<!doctype html><head><title>Vault</title></head><body><!-- </head> --></body>';
+    $guard = new Guard(GUARD_PORT, $token, fn () => new Response(200, ['Content-Type' => 'text/html'], $html));
+
+    $response = $guard->handle(guardRequest('GET', '/', [], ['token' => $token]));
+
+    expect(substr_count($response->body, '<meta name="vault-page"'))->toBe(1)
+        ->and(preg_match('/(<meta name="vault-page" content="[A-Za-z0-9_-]{43}">)<\/head><body>/', $response->body, $matches))->toBe(1)
+        ->and(str_replace($matches[1], '', $response->body))->toBe($html);
+});
+
+it('fails the token exchange when the page has no closing head', function (): void {
+    $token = Guard::randomToken();
+    $guard = new Guard(GUARD_PORT, $token, fn () => new Response(200, ['Content-Type' => 'text/html'], '<!doctype html><body>Vault</body>'));
+
+    $response = $guard->handle(guardRequest('GET', '/', [], ['token' => $token]));
+
+    expect($response->status)->toBe(500)
+        ->and($response->body)->toBe('')
+        ->and($response->header('Set-Cookie'))->toBeNull();
+    expectSecureHeaders($response);
+});
+
 it('redirects the start URL opened again with a valid session instead of refusing it', function (): void {
     [$guard, $cookie] = loggedIn();
 
@@ -276,7 +300,7 @@ it('passes valid requests to the application with the CSRF token and secures its
 
 it('does not let the application override the security headers', function (): void {
     $token = Guard::randomToken();
-    $guard = new Guard(GUARD_PORT, $token, fn () => new Response(200, ['cache-control' => 'public', 'X-Frame-Options' => 'ALLOWALL'], 'x'));
+    $guard = new Guard(GUARD_PORT, $token, fn () => new Response(200, ['cache-control' => 'public', 'X-Frame-Options' => 'ALLOWALL'], '<!doctype html><head></head>'));
     $cookie = explode(';', $guard->handle(guardRequest('GET', '/', [], ['token' => $token]))->header('Set-Cookie'))[0];
     $response = $guard->handle(guardRequest('GET', '/', ['cookie' => $cookie]));
 

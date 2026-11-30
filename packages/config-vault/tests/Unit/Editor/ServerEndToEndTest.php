@@ -321,6 +321,18 @@ it('does not count page loads and API requests without a valid page key as activ
         ->and($this->process->getExitCode())->toBe(0);
 });
 
+it('does not extend the idle timeout for unsuccessful authenticated API requests', function (): void {
+    [$this->process, $port, $token] = startEditorServer($this->dir, 3);
+    [$cookie, , $pageKey] = editorSession($port, $token);
+    $headers = ['Cookie' => $cookie, 'X-Vault-Page' => $pageKey];
+
+    usleep(1_600_000);
+    expect(httpRequest($port, 'GET', '/api/unknown', $headers)[0])->toBe(404)
+        ->and(httpRequest($port, 'POST', '/api/echo', $headers + ['Content-Type' => 'application/json'], '{}')[0])->toBe(403)
+        ->and(waitForExit($this->process, 2.2))->toBeTrue()
+        ->and($this->process->getOutput())->toContain('Vault editor stopped (idle timeout).');
+});
+
 it('treats the authenticated keep-alive ping as activity', function (): void {
     file_put_contents($this->dir.'/default.env', "A=1\n");
     [$this->process, $port, $token] = startEditorServer($this->dir, 3, ['app=real']);

@@ -108,14 +108,25 @@ final class Guard
         }
 
         $this->token = null; // single use
+        $csrf = self::randomToken();
+        $page = ($this->app)(new Request('GET', '/', '/', [], $request->headers), $csrf);
+
+        if ($page->status >= 400) {
+            return $page;
+        }
+
+        $pageKey = self::randomToken();
+        $meta = '<meta name="vault-page" content="'.$pageKey.'">';
+        $html = preg_replace('~</head>~i', $meta.'$0', $page->body, 1, $count);
+        if ($html === null || $count !== 1) {
+            return Response::empty(500);
+        }
+
         $this->session = self::randomToken();
-        $this->csrf = self::randomToken();
-        $this->pageKey = self::randomToken();
+        $this->csrf = $csrf;
+        $this->pageKey = $pageKey;
 
-        $page = ($this->app)(new Request('GET', '/', '/', [], $request->headers), $this->csrf);
-
-        $meta = '<meta name="vault-page" content="'.$this->pageKey.'">';
-        $page = new Response($page->status, $page->headers, str_replace('</head>', $meta."\n</head>", $page->body));
+        $page = new Response($page->status, $page->headers, $html);
 
         return $page->withHeader('Set-Cookie', $this->cookieName().'='.$this->session.'; HttpOnly; SameSite=Strict; Path=/');
     }

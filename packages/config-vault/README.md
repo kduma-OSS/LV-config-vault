@@ -297,8 +297,8 @@ cell edits its comment; a new variable or a cell without its own value can take 
 - Listens on `127.0.0.1` only (never `0.0.0.0` or `::`), one process, `Connection: close`, at most 16 connections.
 - The `Host` header must be exactly `127.0.0.1:<port>` or `localhost:<port>` (421 otherwise: DNS rebinding). A present `Origin` must equal `http://<Host>` (403 otherwise; `null` too).
 - The start URL carries a one-time token (32 random bytes). `GET /?token=...` exchanges it for an `HttpOnly; SameSite=Strict` session cookie and invalidates it; the answer is the editor page itself (200) rather than a redirect, because browsers withhold `SameSite=Strict` cookies from a redirect that follows a cross-site navigation (e.g. the `--open` launcher file), and the page removes the token from the address bar. A wrong or used token gets 403 (a redirect to `/` if the browser already has the session).
-  Everything else needs the cookie (401).
-- Only the exchange HTML contains an independent 32-byte page key in `<meta name="vault-page" content="...">`. JavaScript removes the element and keeps the key in memory. Every API request, including GET, must send the key as `X-Vault-Page` alongside the session cookie (401 if either credential is missing or invalid). Reloading loses the key, so restart the editor to get a fresh one.
+  Subsequent requests for the editor page, JavaScript and stylesheet require the session cookie (401 if missing or invalid).
+- Only the exchange HTML contains an independent 32-byte page key in `<meta name="vault-page" content="...">`. JavaScript removes the element and keeps the key in memory. Every `/api/*` request requires both the session cookie and the `X-Vault-Page` header (401 if either credential is missing or invalid). Browsers send cookies to other services on the same host across ports. The page key prevents those services from using the cookie to access the API. Reloading loses the key, so restart the editor to get a fresh one.
 - `POST` needs `Content-Type: application/json` (415) and the `X-Vault-CSRF` header with the session's CSRF token (403).
 - Every response carries `Cache-Control: no-store`, a strict `Content-Security-Policy` (`default-src 'self'; frame-ancestors 'none'; ...`), `X-Content-Type-Options`, `Referrer-Policy: no-referrer`,
   `X-Frame-Options: DENY` and the `Cross-Origin-*` policies. Only `GET` and `POST`; no `Transfer-Encoding`.
@@ -333,6 +333,8 @@ the commands pass `--reveal` / `--key-ttl=MIN` through). Without `reveal` the ro
 
 ### CSV export
 
+The editor downloads the CSV through `fetch` so it can send the `X-Vault-Page` header with the session cookie.
+
 `GET /api/export.csv` (always available, read-only) downloads the matrix as `vault.csv` (`text/csv; charset=utf-8`, RFC 4180 quoting, CRLF, UTF-8 without BOM): the header is
 `section,name,` followed, for every column, by `<id>,<id> comment`; a cell is the plain value, `not UTF-8 fp=<fp>` (a plain value that is not valid UTF-8), `encrypted kid=<kid> fp=<fp>`, `inherited from <column>` or empty.
 The comment column holds the comment of the column's own entry (lines above and inline, joined by `\n`); inherited and missing cells are empty there. Fields starting with `=`, `+`, `-`, `@`, TAB or CR get a
@@ -340,7 +342,7 @@ leading `'` (spreadsheet formula injection). Secrets are never included, not eve
 
 ### API
 
-All JSON is UTF-8. `GET /`, `/app.js`, `/app.css` are the UI; anything else unknown is 404.
+All routes in the table require the session cookie and the `X-Vault-Page` header. All JSON is UTF-8. `GET /`, `/app.js`, `/app.css` are the UI; anything else unknown is 404.
 
 | Route | Description |
 | --- | --- |
