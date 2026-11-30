@@ -123,3 +123,46 @@ function revealScenario(?string $binary): void
     expect($editor->process->getExitCode())->toBe(0)
         ->and($editor->process->getOutput().$editor->process->getErrorOutput())->not->toContain($secret);
 }
+
+/**
+ * `yubikey setup` and `status` with fake age and age-plugin-yubikey binaries first on PATH, in a directory that holds no vault.
+ */
+function yubikeyScenario(?string $binary = null): void
+{
+    $project = new CliProject($binary);
+    $bin = $project->directory.'-bin';
+    mkdir($bin, 0700, true);
+    $block = "#       Serial: 4242, Slot: 1\n#         Name: age identity 1a2b3c4d\n#      Created: Mon, 01 Jan 2024 00:00:00 +0000\n#   PIN policy: Once   (A PIN is required once per session, if set)\n# Touch policy: Always (A physical touch is required for every decryption)\n#    Recipient: age1yubikey1qtest\nAGE-PLUGIN-YUBIKEY-1TEST\n\n";
+    file_put_contents($bin.'/block', $block);
+    file_put_contents($bin.'/age-plugin-yubikey', "#!/bin/sh\ncat {$bin}/block\n");
+    file_put_contents($bin.'/age', "#!/bin/sh\nexit 0\n");
+    chmod($bin.'/age-plugin-yubikey', 0755);
+    chmod($bin.'/age', 0755);
+    $env = ['PATH' => $bin.':'.getenv('PATH')];
+
+    try {
+        $status = $project->run(['yubikey', 'status'], $env);
+        expect($status->exitCode)->toBe(0)->and($status->output)->toContain('Stored identities: none');
+
+        $setup = $project->run(['yubikey', 'setup'], $env);
+        expect($setup->exitCode)->toBe(0)
+            ->and($setup->output)->toContain('yubikey-4242-slot1: saved.')
+            ->and($setup->output)->toContain('age1yubikey1qtest')
+            ->and($project->read('../'.basename($project->configHome).'/config-vault/identities.txt'))->toBe("# name: yubikey-4242-slot1\n# recipient: age1yubikey1qtest\nAGE-PLUGIN-YUBIKEY-1TEST\n");
+
+        $status = $project->run(['yubikey', 'status'], $env);
+        expect($status->output)->toContain('yubikey-4242-slot1 [YubiKey]')->and($status->output)->not->toContain('AGE-PLUGIN-YUBIKEY-1TEST');
+
+        // Not a project: no vault directory exists next to the working directory, and it is not needed
+        expect(is_dir($project->path('vault')))->toBeFalse();
+
+        $bad = $project->run(['yubikey', 'nope'], $env);
+        expect($bad->exitCode)->toBe(1)->and($bad->text())->toContain('Valid actions: setup, status.');
+    } finally {
+        foreach (glob($bin.'/*') ?: [] as $file) {
+            unlink($file);
+        }
+
+        rmdir($bin);
+    }
+}

@@ -145,13 +145,17 @@ from `~/.config/config-vault/identities.txt` (`$XDG_CONFIG_HOME/config-vault/`, 
 earlier in the list (variable, key command, generic key, `.decrypt.key`) provides the key, the envelope is not touched.
 
 ```bash
-# once per machine: put the identity of your YubiKey into the file (`vault:yubikey setup` will do this for you)
+php artisan vault:yubikey setup      # once per machine: saves the identity of your YubiKey into the identities file and prints your recipient
+php artisan vault:keys production --wrap-age=age1yubikey1... --wrap-age=age1backup...   # once, by whoever creates the key
+php artisan vault:list production --reveal                                              # asks for the PIN and a touch
+```
+
+The manual way to fill the identities file (same result as `vault:yubikey setup`):
+
+```bash
 mkdir -p ~/.config/config-vault
 age-plugin-yubikey --identity >> ~/.config/config-vault/identities.txt
 chmod 600 ~/.config/config-vault/identities.txt
-
-php artisan vault:keys production --wrap-age=age1yubikey1... --wrap-age=age1backup...   # once, by whoever creates the key
-php artisan vault:list production --reveal                                              # asks for the PIN and a touch
 ```
 
 `age` tries the identities in file order; an `AGE-PLUGIN-YUBIKEY-1...` line needs `age-plugin-yubikey` installed even when another identity would match.
@@ -197,6 +201,23 @@ Generates the key pair of an environment.
 - Rotation needs the old key (via the usual sources). Everything is computed in memory first, so an error before writing changes nothing.
   Writes are sequential, not atomic: private key, layers, public key. The old private key is copied to `{env}.decrypt.key.bak` and removed on success. If a write fails midway the command tells
   how to recover (`git checkout -- vault/` and restore the key from `.bak`).
+
+### `vault:yubikey {action=setup} [--serial=] [--slot=]`
+
+Sets up the identities file of the age envelope and shows what is set up. It is a per-user command: it needs no vault, no key and no environment (it works
+outside a project too; the CLI's `config-vault yubikey` does the same).
+
+- `setup` (default) needs the `age` and `age-plugin-yubikey` binaries (it prints install links when one is missing) and asks the plugin (`age-plugin-yubikey --identity`)
+  for the identities on the connected YubiKeys. A multiselect lets you choose which to save (those already in the file are marked and adding them again changes nothing);
+  they are appended to `identities.txt` as `# name: yubikey-<serial>-slot<slot>`, `# recipient: age1yubikey1...` and the `AGE-PLUGIN-YUBIKEY-1...` line, existing entries untouched (the file is created with mode 0600).
+  Then it prints the path of the file and your recipient(s) `age1yubikey1...` (public): send them to the vault admin, who grants access with
+  `vault:keys <env> --rewrap --wrap-age=<recipient> --wrap-age=<every other recipient>` (the complete set).
+  When the token holds no age identity, it offers to run the plugin's own setup wizard (needs a terminal), then detects again.
+  Ctrl+C or an empty selection saves nothing.
+- With `--no-interaction` nothing is asked: the command saves the only identity found, or the one `--serial` / `--slot` narrow it down to; zero or several matches are an error (the message lists them).
+- `status` never touches the token and never runs `age-plugin-yubikey`: it prints the identities file (path, existence, a warning when its mode is looser than 0600 on POSIX), the stored identities
+  (name, recipient when known, kind: YubiKey / age X25519 / other plugin; identity lines are never printed), whether `age` and `age-plugin-yubikey` are on `PATH` (with a warning when a
+  plugin identity is stored but the plugin is missing: age then fails instead of trying your other identities) and the environments of the vault that have a `{env}.decrypt.key.age`.
 
 ### `vault:set {env} {KEY} [{value}] [--variant=] [--plain] [--create] [--allow-empty] [--comment=]`
 

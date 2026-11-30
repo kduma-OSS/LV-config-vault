@@ -14,6 +14,7 @@ use KDuma\LaravelConfigVault\Commands\ListCommand;
 use KDuma\LaravelConfigVault\Commands\RemoveCommand;
 use KDuma\LaravelConfigVault\Commands\SetCommand;
 use KDuma\LaravelConfigVault\Commands\TuiCommand;
+use KDuma\LaravelConfigVault\Commands\YubikeyCommand;
 
 class ConfigVaultServiceProvider extends ServiceProvider
 {
@@ -36,6 +37,7 @@ class ConfigVaultServiceProvider extends ServiceProvider
                 CheckCommand::class,
                 EditCommand::class,
                 TuiCommand::class,
+                YubikeyCommand::class,
             ]);
         }
     }

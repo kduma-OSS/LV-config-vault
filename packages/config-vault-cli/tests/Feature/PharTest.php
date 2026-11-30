@@ -28,7 +28,7 @@ it('lists exactly the vault commands (phar)', function () {
     );
 
     expect($result->exitCode)->toBe(0)
-        ->and($names)->toBe(['check', 'comment', 'completion', 'edit', 'export', 'help', 'keys', 'list', 'remove', 'set', 'show', 'tui']);
+        ->and($names)->toBe(['check', 'comment', 'completion', 'edit', 'export', 'help', 'keys', 'list', 'remove', 'set', 'show', 'tui', 'yubikey']);
 });
 
 it('rejects unknown commands and lists commands without arguments (phar)', function () {
@@ -154,4 +154,8 @@ it('has a tui command that refuses to run without a terminal (phar)', function (
     $result = (new CliProject(phar()))->run(['tui']);
 
     expect($result->exitCode)->toBe(1)->and($result->text())->toContain('The terminal UI needs an interactive terminal (TTY).');
+});
+
+it('sets up and reports a YubiKey identity (phar)', function () {
+    yubikeyScenario(phar());
 });
