@@ -88,6 +88,85 @@ it('does not undo a rotation made after the key was read: unmanaged re-wrap', fu
     expect(($this->read)('signing.key.age'))->toBe("rotated envelope\n");
 });
 
+it('refuses an unmanaged signing re-wrap when a manifest matching the envelope appears before the lock', function (): void {
+    $key = SigningKey::generate();
+    file_put_contents($this->dir.'/signing.key', $key->seed()."\n");
+    $resolver = ($this->signingResolver)();
+    $stored = $resolver->resolveStoredForOverwrite();
+    $fingerprint = $resolver->storedFingerprint();
+    // the checkout brings a manifest in: the key files themselves are unchanged
+    $manager = new KeyManager($this->vault, $this->resolver, beforeLock: fn () => file_put_contents($this->dir.'/signing.key.recipients.json', '{}'));
+
+    expect(fn () => $manager->rewrapSigning($stored, ['age1aaa'], $fingerprint))->toThrow(VaultException::class, 'changed by another process');
+    expect(is_file($this->dir.'/signing.key.age'))->toBeFalse();
+});
+
+it('refuses an environment re-wrap when a manifest appears after the key was read', function (): void {
+    $pair = KeyPair::generate();
+    file_put_contents($this->dir.'/staging.public.key', $pair->publicKey()."\n");
+    $keys = new KeyResolver($this->dir, function (string $name) use ($pair): ?string {
+        if ($name === 'VAULT_DECRYPTION_KEY_STAGING') {
+            file_put_contents($this->dir.'/staging.recipients.json', '{}');
+
+            return $pair->secretKey();
+        }
+
+        return null;
+    });
+
+    expect(fn () => (new KeyManager($this->vault, $keys))->rewrap('staging', ['age1aaa'], $keys))->toThrow(VaultException::class, 'changed by another process');
+    expect(is_file($this->dir.'/staging.decrypt.key.age'))->toBeFalse();
+});
+
+it('keeps restoring the other files when one cannot be put back, and names it', function (): void {
+    file_put_contents($this->dir.'/a', 'old a');
+    file_put_contents($this->dir.'/b', 'old b');
+    file_put_contents($this->dir.'/c', 'old c');
+    $transaction = new FileTransaction(restoreFile: function (string $path, string $old, ?int $mode): void {
+        if (basename($path) === 'b') {
+            throw new VaultException('read-only');
+        }
+
+        file_put_contents($path, $old);
+    });
+    $transaction->add($this->dir.'/a', 'new a');
+    $transaction->add($this->dir.'/b', 'new b');
+    $transaction->add($this->dir.'/c', 'new c');
+    mkdir($this->dir.'/d'); // the fourth rename fails
+    $transaction->add($this->dir.'/d', 'new d');
+
+    expect(fn () => $transaction->commit())->toThrow(VaultException::class, 'Could not put back: b (');
+    $transaction->discard();
+
+    expect(($this->read)('a'))->toBe('old a')
+        ->and(($this->read)('c'))->toBe('old c')
+        ->and(($this->read)('b'))->toBe('new b');
+    rmdir($this->dir.'/d');
+});
+
+it('restores the other files when the removal of a plain file fails, without touching the file it could not remove', function (): void {
+    file_put_contents($this->dir.'/a', 'old a');
+    file_put_contents($this->dir.'/plain', 'plain');
+    $restored = [];
+    $transaction = new FileTransaction(
+        unlink: static fn (string $path): bool => basename($path) !== 'plain' && unlink($path),
+        restoreFile: function (string $path, string $old, ?int $mode) use (&$restored): void {
+            $restored[] = basename($path);
+            file_put_contents($path, $old);
+        },
+    );
+    $transaction->add($this->dir.'/a', 'new a');
+    $transaction->add($this->dir.'/b', 'new b');
+    $transaction->remove($this->dir.'/plain');
+
+    expect(fn () => $transaction->commit())->toThrow(VaultException::class, 'plain: cannot remove file');
+
+    expect($restored)->toBe(['a'])
+        ->and(($this->read)('a'))->toBe('old a')
+        ->and(is_file($this->dir.'/b'))->toBeFalse()
+        ->and(($this->read)('plain'))->toBe('plain');
+});
+
 it('does not undo a rotation made after the key was read: environment re-wrap', function (): void {
     $pair = KeyPair::generate();
     file_put_contents($this->dir.'/staging.public.key', $pair->publicKey()."\n");

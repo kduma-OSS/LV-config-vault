@@ -58,6 +58,7 @@ class SignCommand extends AuthoringCommand
         try {
             $this->noteSigningKeyResolution();
             $key = $resolver->resolve() ?? throw SigningKeyResolver::missingKey($resolver->envelopeHint());
+            $this->warnSigningSourceOverrides($resolver->plainKeyId(), false);
 
             return $this->signAll($envs, $key, $trusted);
         } finally {

@@ -220,6 +220,36 @@ abstract class AuthoringCommand extends VaultCommand
         }
     }
 
+    /**
+     * The environment still names a signing key: it takes precedence over the stored one, so `sign` would not use the key on disk.
+     *
+     * @param  string|null  $storedKeyId  key id of the stored key when it is known
+     */
+    protected function warnSigningSourceOverrides(?string $storedKeyId, bool $afterGeneration): void
+    {
+        $resolver = $this->signingResolver();
+        $variable = $resolver->overrideVariable();
+
+        if ($variable === null) {
+            return;
+        }
+
+        $envId = $resolver->overrideKeyId();
+
+        if (! $afterGeneration && ($envId === null || $storedKeyId === null || $envId === $storedKeyId)) {
+            return;
+        }
+
+        $this->components->warn(sprintf(
+            'VAULT_SIGNING_KEY(_COMMAND) is set (%s) and takes precedence: `sign` would use that key%s, not %s%s; unset it or point it at %s before signing.',
+            $variable,
+            $envId !== null ? ' (kid '.$envId.')' : '',
+            $afterGeneration ? 'the new one' : 'the stored one',
+            $storedKeyId !== null ? ' (kid '.$storedKeyId.')' : '',
+            $afterGeneration ? 'the new key' : 'the stored key',
+        ));
+    }
+
     protected function noteSigningKeyResolution(bool $toStderr = false): void
     {
         $resolver = $this->signingResolver();

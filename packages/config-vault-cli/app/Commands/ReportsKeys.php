@@ -61,7 +61,8 @@ trait ReportsKeys
     protected function warnNoRevocation(?KeyTarget $target = null): void
     {
         if ($target?->isSigning() === true) {
-            $this->components->warn('Removing a recipient does not revoke it: the old .age file stays in git history. After a lost or compromised signing key, generate a new one (`keys signing.key --force`), replace the old public key in VAULT_SIGNING_PUBLIC_KEYS and run `config-vault sign --all`.');
+            $this->components->warn('Removing a recipient does not revoke it: the old .age file stays in git history. After a lost or compromised signing key, replace the key. In this order (no downtime): 1. `keys signing.key --force`, then add the new public key (`keys signing.key --public`) to VAULT_SIGNING_PUBLIC_KEYS next to the old one; 2. `config-vault sign --all`, commit and deploy; 3. only then remove the old public key from VAULT_SIGNING_PUBLIC_KEYS.');
+            $this->components->warn('To revoke a compromised key at once, remove its public key from VAULT_SIGNING_PUBLIC_KEYS first: servers in enforce mode then refuse to boot until a release signed with the new key is deployed (downtime).');
 
             return;
         }

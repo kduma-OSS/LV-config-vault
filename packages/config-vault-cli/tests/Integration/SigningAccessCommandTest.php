@@ -120,6 +120,7 @@ it('removes a recipient and warns that this does not revoke it', function (): vo
         ->expectsOutputToContain('Only one recipient is left')
         ->expectsConfirmation('Re-wrap the signing key for exactly these 1 recipient(s)?', 'yes')
         ->expectsOutputToContain('--force')
+        ->expectsOutputToContain('refuse to boot')
         ->assertSuccessful();
 
     expect(array_keys(Recipients::read($this->dir.'/signing.key.recipients.json')->all()))->toBe(['alice'])

@@ -78,6 +78,40 @@ final class SigningKeyResolver
             || $this->envelopeUsable();
     }
 
+    /** The variable that takes precedence over the stored key (VAULT_SIGNING_KEY, then VAULT_SIGNING_KEY_COMMAND), null when neither is set. Runs nothing. */
+    public function overrideVariable(): ?string
+    {
+        return match (true) {
+            $this->read(self::KEY_VARIABLE) !== null => self::KEY_VARIABLE,
+            $this->read(self::COMMAND_VARIABLE) !== null => self::COMMAND_VARIABLE,
+            default => null,
+        };
+    }
+
+    /** Key id of the key in VAULT_SIGNING_KEY; null when it is not set, not a key, or comes from a command (which may prompt: never run here). */
+    public function overrideKeyId(): ?string
+    {
+        $seed = $this->read(self::KEY_VARIABLE);
+
+        try {
+            return $seed !== null ? $this->parse($seed, self::KEY_VARIABLE)->keyId() : null;
+        } catch (VaultException) {
+            return null;
+        }
+    }
+
+    /** Key id of the plain vault/signing.key, null when it does not exist or is not a key. Never prompts. */
+    public function plainKeyId(): ?string
+    {
+        $content = $this->fileContent();
+
+        try {
+            return $content !== '' ? $this->parse($content, KeyTarget::SIGNING)->keyId() : null;
+        } catch (VaultException) {
+            return null;
+        }
+    }
+
     /**
      * For the "no signing key" message: why vault/signing.key.age cannot be used, null when there is no envelope or it can be used.
      */

@@ -366,3 +366,49 @@ it('tells to keep the old public key in the anchor until the re-signed release i
         ->and(strpos($output, 'sign --all'))->toBeGreaterThan(strpos($output, 'keep the old one'))
         ->and(strpos($output, 'only then remove the old public key from VAULT_SIGNING_PUBLIC_KEYS'))->toBeGreaterThan(strpos($output, 'sign --all'));
 });
+
+it('warns after --force that VAULT_SIGNING_KEY takes precedence over the new key', function (): void {
+    $old = SigningKey::generate();
+    file_put_contents($this->dir.'/signing.key', $old->seed()."\n");
+    ($this->setEnv)('VAULT_SIGNING_KEY', $old->seed());
+
+    $this->artisan('keys', ['env' => 'signing.key', '--force' => true])
+        ->expectsConfirmation('Replacing the signing key invalidates every vault/*.sig for servers that trust only the new public key, and the old key can no longer sign. Continue?', 'yes')
+        ->expectsOutputToContain('VAULT_SIGNING_KEY(_COMMAND) is set (VAULT_SIGNING_KEY) and takes precedence: `sign` would use that key (kid '.$old->keyId().'), not the new one (kid ')
+        ->assertSuccessful();
+});
+
+it('names the command variable without running it when --force leaves it set', function (): void {
+    file_put_contents($this->dir.'/signing.key', SigningKey::generate()->seed()."\n");
+    ($this->setEnv)('VAULT_SIGNING_KEY_COMMAND', 'touch '.$this->dir.'/ran');
+
+    $this->artisan('keys', ['env' => 'signing.key', '--force' => true])
+        ->expectsConfirmation('Replacing the signing key invalidates every vault/*.sig for servers that trust only the new public key, and the old key can no longer sign. Continue?', 'yes')
+        ->expectsOutputToContain('VAULT_SIGNING_KEY(_COMMAND) is set (VAULT_SIGNING_KEY_COMMAND) and takes precedence: `sign` would use that key, not the new one')
+        ->assertSuccessful();
+
+    expect(is_file($this->dir.'/ran'))->toBeFalse();
+});
+
+it('does not warn after --force when no signing variable is set', function (): void {
+    file_put_contents($this->dir.'/signing.key', SigningKey::generate()->seed()."\n");
+
+    $this->artisan('keys', ['env' => 'signing.key', '--force' => true])
+        ->expectsConfirmation('Replacing the signing key invalidates every vault/*.sig for servers that trust only the new public key, and the old key can no longer sign. Continue?', 'yes')
+        ->doesntExpectOutputToContain('takes precedence')
+        ->assertSuccessful();
+});
+
+it('warns in sign when VAULT_SIGNING_KEY is not the key stored on disk', function (): void {
+    $stored = SigningKey::generate();
+    $other = SigningKey::generate();
+    file_put_contents($this->dir.'/signing.key', $stored->seed()."\n");
+    file_put_contents($this->dir.'/dev.env', "APP_NAME=Dev\n");
+    (new Vault($this->dir))->ensureGitignore([Vault::SIGNING_KEY_PATTERN]);
+    ($this->setEnv)('VAULT_SIGNING_KEY', $other->seed());
+    ($this->setEnv)('VAULT_SIGNING_PUBLIC_KEYS', $other->publicKey());
+
+    $this->artisan('sign', ['env' => 'dev'])
+        ->expectsOutputToContain('would use that key (kid '.$other->keyId().'), not the stored one (kid '.$stored->keyId().')')
+        ->assertSuccessful();
+});

@@ -233,9 +233,9 @@ final readonly class KeyManager
      */
     public function rewrap(string $env, array $ageRecipients, KeyResolver $keys): WrappedKey
     {
-        $this->assertUnmanaged($env, is_file($this->vault->recipientsPath($env)));
         $target = KeyTarget::env($this->vault, $env);
         $prepared = $target->state(); // before the key is read: a rotation by another process in between must not be undone
+        $this->assertUnmanaged($env, is_file($this->vault->recipientsPath($env))); // after the state: a manifest that appears later changes the state, which is checked under the lock
         $pair = $this->resolveKey($env, $ageRecipients, $keys); // may wait for a PIN or touch: not under the lock
         $this->vault->ensureGitignore();
         $lock = VaultLock::acquire($this->vault->directory());
@@ -429,6 +429,10 @@ final readonly class KeyManager
         try {
             if (SigningKeyResolver::fingerprint($this->vault->directory()) !== $preparedFingerprint) {
                 throw new VaultException('Vault: the signing key files were changed by another process (a rotation or a re-wrap) after this command read the key; nothing was written, run it again.');
+            }
+
+            if (is_file($target->recipientsPath())) { // a checkout can bring the manifest in while the key was being read
+                throw new VaultException(sprintf('Vault: vault/%s appeared (changed by another process) after this command read the key, so the recipients of the signing key are managed now; nothing was written. Use `config-vault access ... signing.key`.', $target->recipientsFile()));
             }
 
             return $this->writeEnvelope($target, $wrapped);

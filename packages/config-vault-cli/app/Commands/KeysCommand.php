@@ -203,7 +203,7 @@ class KeysCommand extends AuthoringCommand
             $this->components->error('1. `config-vault keys signing.key --force` (with --wrap-age=<recipient> again to keep it wrapped); --public prints the new public key;');
             $this->components->error('2. add the new public key to VAULT_SIGNING_PUBLIC_KEYS next to the old one (keep the old one) and deploy that setting;');
             $this->components->error('3. run `config-vault sign --all`, commit and deploy the vault files everywhere (the old key stays in the anchor until then);');
-            $this->components->error('4. only then remove the old public key from VAULT_SIGNING_PUBLIC_KEYS.');
+            $this->components->error('4. only then remove the old public key from VAULT_SIGNING_PUBLIC_KEYS (a compromised key can be removed first to revoke it at once, but enforce servers then refuse to boot until a release signed with the new key is deployed).');
 
             return self::FAILURE;
         }
@@ -274,6 +274,7 @@ class KeysCommand extends AuthoringCommand
 
         $this->components->info(sprintf('Generated the signing key, written to %s.', $this->vault()->directory().'/'.($wrapped ? $target->envelopeFile() : KeyTarget::SIGNING)));
         $this->printSigningInstructions($key, $wrapped);
+        $this->warnSigningSourceOverrides($key->keyId(), true);
 
         if ($managed !== null) {
             $this->line(sprintf('vault/signing.key.recipients.json was updated for the new envelope (%d recipient(s)); commit it together with vault/signing.key.age and vault/%s, or the next checkout gets the new list with the old signature.', $managed->count(), RecipientsSignature::FILE));

@@ -24,6 +24,12 @@ final class FileTransaction
     /** @var array<string, array{old: string|null, mode: int|null}> */
     private array $previous = [];
 
+    /**
+     * @param  (\Closure(string): bool)|null  $unlink  replaces unlink() (tests)
+     * @param  (\Closure(string, string, int|null): void)|null  $restoreFile  replaces AtomicFile::write() when a file is put back (tests)
+     */
+    public function __construct(private readonly ?\Closure $unlink = null, private readonly ?\Closure $restoreFile = null) {}
+
     /** @throws VaultException when the file cannot be staged (everything staged so far is discarded) */
     public function add(string $path, #[\SensitiveParameter] string $contents, ?int $mode = null): void
     {
@@ -67,18 +73,12 @@ final class FileTransaction
             }
 
             foreach ($this->removals as $path) {
-                $done[] = $path; // restored too when the removal itself half-worked
-                set_error_handler(static fn (): bool => true);
-
-                try {
-                    $removed = unlink($path);
-                } finally {
-                    restore_error_handler();
-                }
-
-                if (! $removed) {
+                if (! $this->unlink($path)) {
+                    // not done: the file is still there as it was, restoring it could only fail again and hide the rest
                     throw VaultException::invalidFile(basename($path), 'cannot remove file');
                 }
+
+                $done[] = $path;
             }
         } catch (VaultException $e) {
             $this->discard();
@@ -106,20 +106,44 @@ final class FileTransaction
      */
     public function restore(?array $paths = null): void
     {
+        $failed = [];
+
+        // a file that cannot be put back must not stop the others from being restored
         foreach (array_reverse($paths ?? array_keys($this->previous)) as $path) {
             ['old' => $old, 'mode' => $mode] = $this->previous[$path];
 
             try {
                 if ($old === null) {
-                    if (is_file($path) && ! @unlink($path)) {
+                    if (is_file($path) && ! $this->unlink($path)) {
                         throw VaultException::invalidFile(basename($path), 'cannot remove file');
                     }
+                } elseif ($this->restoreFile !== null) {
+                    ($this->restoreFile)($path, $old, $mode);
                 } else {
                     AtomicFile::write($path, $old, $mode);
                 }
             } catch (VaultException $e) {
-                throw VaultException::writeFailed($e->getMessage(), null);
+                $failed[] = basename($path).' ('.$e->getMessage().')';
             }
+        }
+
+        if ($failed !== []) {
+            throw VaultException::writeFailed('Could not put back: '.implode(', ', $failed).'.', null);
+        }
+    }
+
+    private function unlink(string $path): bool
+    {
+        if ($this->unlink !== null) {
+            return ($this->unlink)($path);
+        }
+
+        set_error_handler(static fn (): bool => true);
+
+        try {
+            return unlink($path);
+        } finally {
+            restore_error_handler();
         }
     }
 }

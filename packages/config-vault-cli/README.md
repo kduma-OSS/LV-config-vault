@@ -236,6 +236,9 @@ It resolves the key through the usual sources (a YubiKey may ask for a PIN or to
   2. Add the new public key to `VAULT_SIGNING_PUBLIC_KEYS` **next to the old one** and deploy that setting.
   3. `config-vault sign --all`, commit the `vault/*.sig` files (and, for a wrapped key, `signing.key.age`, `signing.key.recipients.json` and `signing.key.recipients.signature`) and deploy the release everywhere.
   4. Only when every server runs the re-signed release, remove the old public key from `VAULT_SIGNING_PUBLIC_KEYS`.
+
+  If `VAULT_SIGNING_KEY` or `VAULT_SIGNING_KEY_COMMAND` is set, it takes precedence over the key on disk: after `--force` the command warns, and `sign` would still sign with the old key until you unset it or point it at the new one.
+  To revoke a **compromised** key immediately, remove its public key from `VAULT_SIGNING_PUBLIC_KEYS` first: servers in `enforce` mode then refuse to boot until a release signed with the new key is deployed, so expect downtime. Removing a recipient from `signing.key.age` does not revoke anything: the old file stays in git history.
 - Two copies of a key (a plain `signing.key` next to `signing.key.age`) are compared by their full public keys. A re-wrap refuses to overwrite the envelope when it cannot read it here to confirm that the plain copy is the same key: set up the age identity, or delete the stale copy deliberately.
 - Two processes that start the same change cannot both win: the key files are checked again under the lock and a change made in between aborts the command with nothing written (run it again). The files of one change (envelope, manifest, recipients signature, plain key) are written together and put back when one of them cannot be written.
 
