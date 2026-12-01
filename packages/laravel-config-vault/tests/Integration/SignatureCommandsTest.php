@@ -201,6 +201,13 @@ describe('vault:verify', function (): void {
         $this->artisan('vault:verify', ['env' => 'staging', '--public-key' => [$this->key->publicKey()]])->assertSuccessful();
     });
 
+    it('an empty --public-key falls back to the environment anchor', function (): void {
+        ($this->trust)($this->key);
+
+        $this->artisan('vault:verify', ['env' => 'staging', '--public-key' => ['']])->expectsOutputToContain('OK staging')->assertSuccessful();
+        $this->artisan('vault:verify', ['env' => 'staging', '--public-key' => ['', ' ']])->assertSuccessful();
+    });
+
     it('fails without any trusted key', function (): void {
         vaultTestSetEnv('VAULT_SIGNING_PUBLIC_KEYS');
 

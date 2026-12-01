@@ -10,7 +10,9 @@ use Dotenv\Parser\Value;
 use Dotenv\Repository\RepositoryInterface;
 
 /**
- * Loads vault entries into a dotenv repository. Names already present in the repository always win.
+ * Loads vault entries into a dotenv repository. Names already present in the repository always win, and reserved names
+ * ({@see Vault::isReservedName()}: the signature mode and trust anchor, the signing and decryption keys, the loaded marker) are never loaded:
+ * a pusher must not plant them into the environment that child processes inherit.
  * Without a KeyResolver only plain entries are loaded (encrypted ones are skipped silently).
  */
 final readonly class VaultLoader
@@ -28,7 +30,7 @@ final readonly class VaultLoader
     {
         $entries = array_filter(
             $this->vault->entries($env, $variant),
-            fn (VaultEntry $entry): bool => ! $this->repository->has($entry->name),
+            fn (VaultEntry $entry): bool => ! $this->repository->has($entry->name) && ! Vault::isReservedName($entry->name),
         );
 
         $secrets = $this->keys === null ? [] : $this->vault->decrypt($env, array_filter($entries, static fn (VaultEntry $entry): bool => $entry->encrypted), $this->keys);

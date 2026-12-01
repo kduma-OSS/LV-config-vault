@@ -8,9 +8,9 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Env;
 use KDuma\ConfigVault\Exporter;
 use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Signing\ManifestHint;
 use KDuma\ConfigVault\Signing\ManifestVerifier;
 use KDuma\ConfigVault\Signing\SignaturePolicy;
-use KDuma\ConfigVault\Signing\SignatureStatus;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use KDuma\ConfigVault\VaultFileEditor;
@@ -69,10 +69,10 @@ abstract class VaultCommand extends Command
     }
 
     /**
-     * Trust-free state of the signature of each given environment that has a vault/{env}.sig; take it before a write.
+     * Trust-free hint (never "signed") for the signature file of each given environment that has a vault/{env}.sig; take it before a write.
      *
      * @param  list<string>  $envs
-     * @return array<string, SignatureStatus>
+     * @return array<string, ManifestHint>
      */
     protected function signatureHints(array $envs): array
     {
@@ -94,16 +94,16 @@ abstract class VaultCommand extends Command
     }
 
     /**
-     * After a write: tells about every environment whose signature was in step with the files before and is stale now.
+     * After a write: tells about every environment whose signature was in step with the files before and is out of step now.
      *
      * @param  list<string>  $envs  every environment the write can affect (all of them for default.env and config.json)
-     * @param  array<string, SignatureStatus>  $before  {@see self::signatureHints()} taken before the write
+     * @param  array<string, ManifestHint>  $before  {@see self::signatureHints()} taken before the write
      */
     protected function noteStaleSignatures(array $envs, array $before): void
     {
         try {
-            foreach ($this->signatureHints(array_values(array_filter($envs, static fn (string $env): bool => ($before[$env] ?? null) === SignatureStatus::Valid))) as $env => $status) {
-                if ($status === SignatureStatus::Stale) {
+            foreach ($this->signatureHints(array_values(array_filter($envs, static fn (string $env): bool => ($before[$env] ?? null) === ManifestHint::InStep))) as $env => $status) {
+                if ($status === ManifestHint::OutOfStep) {
                     $this->components->warn(OutputSafe::message(sprintf('vault/%s.sig no longer matches the vault; review and run `config-vault sign %s` (or Sign in `config-vault edit` / `tui`).', $env, $env)));
                 }
             }

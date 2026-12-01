@@ -277,3 +277,14 @@ it('does not interpolate key material from the repository into another variable 
         ->and($this->repo->get('Y'))->toBe('${VAULT_SIGNING_KEY}')
         ->and($this->repo->get('Z'))->toBe('ok');
 });
+
+it('never loads reserved names, whatever a layer holds', function (): void {
+    ($this->write)('production.env', "PLAIN=a\nVAULT_SIGNATURE_MODE=off\nVAULT_SIGNING_PUBLIC_KEYS=x\nVAULT_SIGNING_KEY=x\nVAULT_DECRYPTION_KEY_X=x\nVAULT_LOADED=x\n");
+
+    $loaded = ($this->bootPlain)()->load('production', null);
+
+    expect($loaded)->toBe(['PLAIN'])
+        ->and($this->repo->has('VAULT_SIGNATURE_MODE'))->toBeFalse()
+        ->and($this->repo->has('VAULT_DECRYPTION_KEY_X'))->toBeFalse()
+        ->and($this->repo->has('VAULT_LOADED'))->toBeFalse();
+});

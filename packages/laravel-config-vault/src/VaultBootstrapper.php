@@ -9,6 +9,7 @@ use Dotenv\Exception\InvalidFileException;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Env;
 use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Signing\SignaturePolicy;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use KDuma\ConfigVault\VaultLoader;
@@ -139,7 +140,7 @@ final class VaultBootstrapper
                 $vault->assertLoadable($env, $variant);
             }
 
-            if (! self::signatureAllowsLoad($vault, $env, $soft, $console)) {
+            if (! self::signatureAllowsLoad($app->make(SignaturePolicy::class), $env, $soft, $console)) {
                 return;
             }
 
@@ -165,20 +166,15 @@ final class VaultBootstrapper
      *
      * @throws VaultException
      */
-    private static function signatureAllowsLoad(Vault $vault, string $env, bool $soft, bool $console): bool
+    private static function signatureAllowsLoad(SignaturePolicy $policy, string $env, bool $soft, bool $console): bool
     {
-        $policy = ConfigVault::policy($vault);
-        $warn = static fn (string $message) => self::warn($message, $console);
-
-        if (! $soft) {
-            $policy->check($env, $warn);
-
-            return true;
-        }
-
         try {
-            $policy->check($env, $warn);
+            $policy->check($env, static fn (string $message) => self::warn($message, $console));
         } catch (VaultException $e) {
+            if (! $soft) {
+                throw $e;
+            }
+
             self::warn($e->getMessage().' The vault is not loaded.', $console);
 
             return false;
@@ -273,7 +269,8 @@ final class VaultBootstrapper
         $output = (new ConsoleOutput)->getErrorOutput();
 
         $output->writeln('The config vault cannot be loaded!');
-        $output->writeln($e->getMessage());
+        // raw: the message can carry repository-controlled text, so no console tags and no control characters
+        $output->writeln(OutputSafe::clean($e->getMessage()), OutputInterface::OUTPUT_RAW);
 
         http_response_code(500);
 

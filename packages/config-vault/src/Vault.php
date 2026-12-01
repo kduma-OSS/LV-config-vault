@@ -207,7 +207,7 @@ final readonly class Vault
     /** Names that belong to the real environment; a layer must not define them (the trust anchor and keys cannot come from the vault). */
     private const array RESERVED_NAMES = ['VAULT_SIGNATURE_MODE', 'VAULT_SIGNING_PUBLIC_KEYS', 'VAULT_LOADED'];
 
-    /** Names a layer can never provide and an export never prints: the trust anchor, the loaded marker and every key variable. */
+    /** VAULT_SIGNATURE_MODE, VAULT_SIGNING_PUBLIC_KEYS, VAULT_SIGNING_KEY*, VAULT_DECRYPTION_KEY* and VAULT_LOADED: the real environment's, never the vault's. */
     public static function isReservedName(string $name): bool
     {
         return in_array($name, self::RESERVED_NAMES, true) || KeyResolver::isKeyVariable($name);

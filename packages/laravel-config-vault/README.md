@@ -201,7 +201,7 @@ Removes an entry from a layer keeping the rest of the file, together with the co
 
 With `--reveal`, when the key comes from a key command (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`) and is not resolved yet, one line "Resolving the private key for {env}… the terminal or YubiKey may ask for a PIN or touch." is printed first.
 
-Shows the effective keys, their value fingerprint (see Value format), their source layer, an "Overridden by env" column (already defined in the environment or `.env`, so the vault will not override it) and a "Comment" column (the comment of that layer, lines joined by ⏎, truncated). `--reveal` decrypts (needs the key).
+Shows the effective keys, their value fingerprint (see Value format), their source layer, an "Overridden by env" column (already defined in the environment or `.env`, so the vault will not override it) and a "Comment" column (the comment of that layer, lines joined by ⏎, truncated). `--reveal` decrypts (needs the key). It does **not** verify signatures (use `vault:verify`, or `vault:check --decrypt` which applies `VAULT_SIGNATURE_MODE`).
 
 ### `vault:comment {env} {KEY} [{comment}] [--variant=] [--layer=]`
 
@@ -279,7 +279,7 @@ Names listed in `public.references` of `vault/config.json` (and `--allow-ref=NAM
 
 With `--decrypt` (and no `{env}` it uses the application's `APP_ENV`) it also finds the private key (`--variant` or `VAULT_VARIANT` selects the layers) and decrypts every effective entry and each parked ciphertext in the selected layers.
 It writes nothing and does not touch the config cache; a missing/wrong key or missing variant file exits with 1. This is the deploy preflight.
-`--decrypt` also applies `VAULT_SIGNATURE_MODE` to the environment (after the structural checks, before the key is resolved): `enforce` fails, `warn` prints the warning to stderr. Plain `vault:check` never verifies (it needs no key and no trust anchor, so it stays safe for CI), but it reports a malformed `vault/{env}.sig`, reserved names inside layers and a missing `signing.key` git-ignore pattern.
+`--decrypt` also applies `VAULT_SIGNATURE_MODE` to the environment (after the structural checks, before the key is resolved): `enforce` fails, `warn` prints the warning to stderr. Plain `vault:check` never verifies (it needs no key and no trust anchor, so it stays safe for CI), but it reports a malformed `vault/{env}.sig`, reserved names inside layers (`VAULT_SIGNATURE_MODE`, `VAULT_SIGNING_*`, `VAULT_DECRYPTION_KEY*` and `VAULT_LOADED` must be set in the real environment, not in the vault) and a missing `signing.key` git-ignore pattern.
 
 ## Signed vaults
 
@@ -289,6 +289,7 @@ The manifest covers every parsed entry of `default.env`, `{env}.env` and the var
 Servers and CI only hold the **public** keys (`VAULT_SIGNING_PUBLIC_KEYS`) and check the signature before the vault is loaded. This package verifies only; signing is done by the CLI.
 
 - Off by default: with `VAULT_SIGNATURE_MODE` unset nothing is read or checked, and a vault without signing files keeps working.
+- Verification costs a parse of every layer of the environment and one Ed25519 verification per boot. With cached config nothing is verified at request time, so run `config:cache` in production (the check then runs once, when the cache is built).
 - `enforce` with an empty or invalid `VAULT_SIGNING_PUBLIC_KEYS` fails closed (`no trusted signing keys`).
 - The `kid` in the file is only a label for people: every signature is tried under every trusted key, so rotating signers means adding the new key to the anchor, re-signing, then removing the old key.
 
@@ -421,6 +422,11 @@ Order matters:
 - The application boot and this package's commands never read the age envelope or run `age` on their own; only a key command you configure (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`) runs a process, and one that uses a YubiKey can block until the PIN or touch is given.
 - The sealed box gives confidentiality for anyone with the public key, not authenticity: whoever can push to the repository can replace a value. Review changes of `vault/` like code.
   With signed manifests and `VAULT_SIGNATURE_MODE=enforce` authenticity is covered too, **but only where the mode and `VAULT_SIGNING_PUBLIC_KEYS` are set in the real environment**: servers, `config:cache`, CI preflights and the Vite build. Anywhere else (a laptop, a build without them, cached config built elsewhere) nothing is checked. The trust anchor must never be readable from, or writable through, the repository. See [Signed vaults](#signed-vaults) for what is not covered.
+
+## Upgrading to 0.6.0
+
+- `vault:check` now flags `VAULT_DECRYPTION_KEY*`, `VAULT_SIGNING_*`, `VAULT_SIGNATURE_MODE` and `VAULT_LOADED` defined inside a layer, and the boot never loads these names from the vault into the environment (they belong to the real environment). Move them out of `vault/*.env`.
+- Signed vaults: the signed manifest hashes the public key (`public_key_sha256`) and only valid layer file names are part of it. A `.sig` made by a pre-release build has to be signed again.
 
 ## Upgrading to 0.4.0
 
