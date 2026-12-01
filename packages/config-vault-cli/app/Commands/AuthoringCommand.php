@@ -38,7 +38,7 @@ abstract class AuthoringCommand extends VaultCommand
      * never skipped: --force and --no-interaction do not apply, and unless $problemOverridable (only a `sync`, the repair
      * path) the re-wrap is refused outright. Otherwise the question names the problem and defaults to no.
      */
-    protected function confirmRecipients(KeyTarget $target, Recipients $recipients, bool $force = false, bool $fromManifest = false, bool $canForce = true, ?string $problem = null, bool $problemOverridable = false): bool
+    protected function confirmRecipients(KeyTarget $target, Recipients $recipients, bool $force = false, bool $fromManifest = false, bool $canForce = true, ?string $problem = null, bool $problemOverridable = false, bool $replacingKey = false): bool
     {
         // The recipient list of the signing key is unauthenticated unless its signature verifies: --force never skips this question for it.
         $authenticity = null;
@@ -50,7 +50,7 @@ abstract class AuthoringCommand extends VaultCommand
 
             $force = false;
             $canForce = false;
-            $authenticity = $fromManifest ? $this->signingAuthenticity($target) : null;
+            $authenticity = $fromManifest ? $this->signingAuthenticity($target, $replacingKey) : null;
         }
 
         $changes = $this->access()->changesFromCommitted($target, $recipients);
@@ -139,7 +139,7 @@ abstract class AuthoringCommand extends VaultCommand
     }
 
     /** What is wrong with the authenticity of the signing key's recipient list (null: nothing); resolving the stored key may ask for a PIN or touch. */
-    protected function signingAuthenticity(KeyTarget $target): ?string
+    protected function signingAuthenticity(KeyTarget $target, bool $replacingKey = false): ?string
     {
         if (! is_file($target->recipientsPath()) || ! $target->exists()) {
             return null;
@@ -147,7 +147,16 @@ abstract class AuthoringCommand extends VaultCommand
 
         $this->noteStoredSigningKeyResolution();
 
-        return $this->access()->recipientsWarning($target, $this->localAnchor());
+        try {
+            return $this->access()->recipientsWarning($target, $this->localAnchor());
+        } catch (VaultException $e) {
+            // Replacing a lost key must stay possible: it is exactly when the stored key cannot be read. Re-wraps still need it.
+            if (! $replacingKey) {
+                throw $e;
+            }
+
+            return 'the recipient list is NOT authenticated (the current signing key cannot be read here: '.strtok($e->getMessage(), "\n").'); review every recipient.';
+        }
     }
 
     /** The problem of an existing manifest of the environment (null: none, or no manifest). */

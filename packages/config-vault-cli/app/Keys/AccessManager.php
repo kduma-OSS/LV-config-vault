@@ -257,9 +257,11 @@ final readonly class AccessManager
         }
 
         $key = $this->signingKey();
+        $envelopeRead = is_file($target->envelopePath()) && $this->signing?->envelopeHint() === null;
+        $source = 'vault/'.($envelopeRead ? $target->envelopeFile() : KeyTarget::SIGNING);
 
         if ($anchor !== null && ! in_array($key->keyId(), $anchor->keyIds(), true)) {
-            return sprintf('the stored signing key %s is not in VAULT_SIGNING_PUBLIC_KEYS here: vault/signing.key.age may have been replaced; review every recipient and the key itself.', $key->keyId());
+            return sprintf('the stored signing key %s is not in VAULT_SIGNING_PUBLIC_KEYS here: %s may have been replaced; review every recipient and the key itself.', $key->keyId(), $source);
         }
 
         return match (RecipientsSignature::status($target, $key)) {

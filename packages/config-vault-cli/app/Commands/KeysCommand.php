@@ -247,7 +247,7 @@ class KeysCommand extends AuthoringCommand
         $force = (bool) $this->option('force');
         $problem = $managed !== null && $target->exists() && is_file($target->envelopePath()) ? $this->manifestProblem($target) : null;
 
-        if ($managed !== null && ($force || ! $target->exists()) && ! $this->confirmRecipients($target, $managed, false, true, false, $problem)) {
+        if ($managed !== null && ($force || ! $target->exists()) && ! $this->confirmRecipients($target, $managed, false, true, false, $problem, false, true)) {
             return self::FAILURE;
         }
 

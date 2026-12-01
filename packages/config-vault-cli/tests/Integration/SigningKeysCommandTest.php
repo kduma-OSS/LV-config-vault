@@ -287,3 +287,58 @@ it('names the signing key when age fails to encrypt it', function (): void {
         ->expectsOutputToContain('age failed to encrypt the signing key')
         ->assertFailed();
 });
+
+describe('replacing a signing key that cannot be read here', function (): void {
+    beforeEach(function (): void {
+        $key = SigningKey::generate();
+        vaultTestSigningAge($key->seed());
+        $envelope = "-----BEGIN AGE ENCRYPTED FILE-----\nseed\n";
+        file_put_contents($this->dir.'/signing.key.age', $envelope);
+        file_put_contents($this->dir.'/signing.key.recipients.json', RecipientsEditor::render(Recipients::fromMap(['alice' => 'age1aaa']), $envelope));
+        file_put_contents($this->dir.'/'.RecipientsSignature::FILE, RecipientsSignature::sign($key, ($this->read)('signing.key.recipients.json')));
+        // age can no longer decrypt (a lost YubiKey, a missing identity)
+        $bin = $this->dir.'-bin';
+        file_put_contents($bin.'/age', "#!/bin/sh\nif [ \"\$1\" = \"-d\" ]; then echo 'no identity matched' >&2; exit 1; fi\ncat > {$bin}/stdin\necho '-----BEGIN AGE ENCRYPTED FILE-----'\necho \"\$@\"\n");
+    });
+
+    it('asks the strong confirmation, then generates a new key', function (): void {
+        $this->artisan('keys', ['env' => 'signing.key', '--force' => true])
+            ->expectsOutputToContain('the recipient list is NOT authenticated (the current signing key cannot be read here')
+            ->expectsConfirmation('The recipient list is NOT authenticated. I reviewed every recipient above and want to re-wrap the signing key for exactly these 1 recipient(s)?', 'yes')
+            ->expectsConfirmation('Replacing the signing key invalidates every vault/*.sig for servers that trust only the new public key, and the old key can no longer sign. Continue?', 'yes')
+            ->assertSuccessful();
+
+        expect(trim((string) file_get_contents($this->dir.'-bin/stdin')))->toHaveLength(44);
+    });
+
+    it('refuses without a terminal', function (): void {
+        $before = ($this->read)('signing.key.age');
+
+        $this->artisan('keys', ['env' => 'signing.key', '--force' => true, '--no-interaction' => true])
+            ->expectsOutputToContain('Cannot ask for confirmation')
+            ->assertFailed();
+
+        expect(($this->read)('signing.key.age'))->toBe($before);
+    });
+
+    it('still fails a re-wrap, which needs the stored key', function (): void {
+        $this->artisan('keys', ['env' => 'signing.key', '--rewrap' => true])->assertFailed();
+    });
+});
+
+it('names vault/signing.key, not the envelope, when the plain key is the stored one', function (): void {
+    $key = SigningKey::generate();
+    vaultTestSigningAge($key->seed());
+    unlink($GLOBALS['vault_test_isolation']['config'].'/config-vault/identities.txt'); // the envelope cannot be tried here
+    $envelope = "-----BEGIN AGE ENCRYPTED FILE-----\nseed\n";
+    file_put_contents($this->dir.'/signing.key.age', $envelope);
+    file_put_contents($this->dir.'/signing.key', $key->seed()."\n");
+    file_put_contents($this->dir.'/signing.key.recipients.json', RecipientsEditor::render(Recipients::fromMap(['alice' => 'age1aaa']), $envelope));
+    file_put_contents($this->dir.'/'.RecipientsSignature::FILE, RecipientsSignature::sign($key, ($this->read)('signing.key.recipients.json')));
+    ($this->setEnv)('VAULT_SIGNING_PUBLIC_KEYS', SigningKey::generate()->publicKey());
+
+    $this->artisan('keys', ['env' => 'signing.key', '--rewrap' => true])
+        ->expectsOutputToContain('vault/signing.key may have been replaced')
+        ->expectsConfirmation('The recipient list is NOT authenticated. I reviewed every recipient above and want to re-wrap the signing key for exactly these 1 recipient(s)?', 'no')
+        ->assertFailed();
+});
