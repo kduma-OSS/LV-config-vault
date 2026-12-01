@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace KDuma\LaravelConfigVault\Commands;
 
+use Illuminate\Console\OutputStyle;
+use Illuminate\Console\View\Components\Factory;
 use KDuma\ConfigVault\Exporter;
+use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
+use KDuma\LaravelConfigVault\ConfigVault;
 use Symfony\Component\Console\Output\OutputInterface;
 
 class ExportCommand extends VaultCommand
@@ -18,6 +22,7 @@ class ExportCommand extends VaultCommand
         {--public : For a public JS bundle: never decrypts, fails when a selected entry is encrypted or references anything that is neither exported nor allowed with --allow-ref, warns on stderr about values the environment overrides}
         {--strict : Assert strict public mode (only valid with --public, which is always strict in this version); lets a caller fail closed against an older version that does not know the option}
         {--allow-ref=* : With --public: a name a public entry may reference without exporting it (repeatable, e.g. --allow-ref=APP_NAME); adds to public.references of vault/config.json}
+        {--require-signature : Verify the signature whatever VAULT_SIGNATURE_MODE says (like enforce): fail unless it is valid and VAULT_SIGNING_PUBLIC_KEYS holds a trusted key; for callers (the Vite plugin) that must not depend on the mode}
         {--output= : Write to this file (0600) instead of stdout}';
 
     #[\Override]
@@ -27,7 +32,8 @@ class ExportCommand extends VaultCommand
     protected function perform(): int
     {
         $env = $this->envArgument();
-        $this->verifySignature($env);
+        $vault = $this->vault()->frozen(); // verified and exported from the same bytes
+        $this->requireOrVerifySignature($env, $vault);
         $format = (string) $this->option('format');
         $allowed = array_values(array_filter((array) $this->option('allow-ref'), static fn (mixed $name): bool => is_string($name) && $name !== ''));
 
@@ -40,7 +46,7 @@ class ExportCommand extends VaultCommand
         }
 
         if (! in_array($format, Exporter::FORMATS, true)) {
-            $this->components->error('Unknown --format, expected dotenv or json.');
+            $this->writeError('Unknown --format, expected dotenv or json.');
 
             return self::FAILURE;
         }
@@ -50,7 +56,7 @@ class ExportCommand extends VaultCommand
         $output = $this->option('output');
         $target = is_string($output) && $output !== '' ? Exporter::resolveOutputPath($output, $this->forbiddenOutputDirectories()) : null;
 
-        $exporter = $this->exporter();
+        $exporter = $this->exporter($vault);
         $variant = $this->variantOption();
         $public = (bool) $this->option('public');
 
@@ -88,6 +94,28 @@ class ExportCommand extends VaultCommand
         $this->components->info('Exported to '.$target.' (mode 0600).');
 
         return self::SUCCESS;
+    }
+
+    /** stdout is the export (it may be redirected to a file): every error goes to stderr and stdout stays empty. */
+    #[\Override]
+    protected function writeError(string $line): void
+    {
+        (new Factory(new OutputStyle($this->input, $this->output->getErrorOutput())))->error($line);
+    }
+
+    private function requireOrVerifySignature(string $env, Vault $vault): void
+    {
+        if (! $this->option('require-signature')) {
+            $this->verifySignature($env, $vault);
+
+            return;
+        }
+
+        $result = ConfigVault::policy($vault)->verify($env); // throws without a trust anchor
+
+        if (! $result->valid()) {
+            throw VaultException::signatureRejected($result);
+        }
     }
 
     /**

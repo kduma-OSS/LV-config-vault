@@ -2,14 +2,19 @@
 
 declare(strict_types=1);
 
+use Dotenv\Repository\Adapter\ArrayAdapter;
+use Dotenv\Repository\RepositoryBuilder;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Env;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\Signing\SignatureMode;
 use KDuma\ConfigVault\Signing\SignaturePolicy;
 use KDuma\ConfigVault\Signing\SigningKey;
+use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
+use KDuma\ConfigVault\VaultLoader;
 use KDuma\LaravelConfigVault\Commands\VaultCommand;
+use KDuma\LaravelConfigVault\ConfigVault;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
 
@@ -146,6 +151,47 @@ describe('vault:export', function (): void {
         [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging']);
 
         expect($code)->toBe(1)->and($stdout)->not->toContain('hunter')->and($stdout.$stderr)->toContain('changed after it was signed');
+    });
+
+    it('reports a rejected export on stderr only: stdout stays empty, also when redirected to a file', function (): void {
+        vaultTestSetEnv('VAULT_SIGNATURE_MODE', 'enforce');
+        ($this->trust)(SigningKey::generate());
+
+        [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging']);
+
+        expect($code)->toBe(1)->and($stdout)->toBe('')->and($stderr)->toContain('not signed');
+
+        vaultTestSetEnv('VAULT_SIGNATURE_MODE');
+        [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--format' => 'xml']);
+
+        expect($code)->toBe(1)->and($stdout)->toBe('')->and($stderr)->toContain('Unknown --format');
+    });
+
+    it('--require-signature fails an unsigned vault although the mode is off', function (): void {
+        ($this->trust)(SigningKey::generate());
+
+        [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--require-signature' => true]);
+
+        expect($code)->toBe(1)->and($stdout)->toBe('')->and($stderr)->toContain('not signed');
+    });
+
+    it('--require-signature fails without a trust anchor and on a tampered vault, passes a valid one', function (): void {
+        $key = vaultTestSign('staging');
+
+        [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--require-signature' => true]);
+
+        expect($code)->toBe(1)->and($stdout)->toBe('')->and($stderr)->toContain('VAULT_SIGNING_PUBLIC_KEYS');
+
+        ($this->trust)($key);
+        [$code, $stdout] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--require-signature' => true]);
+
+        expect($code)->toBe(0)->and($stdout)->toContain('hunter 2');
+
+        vaultTestSetEnv('VAULT_SIGNATURE_MODE', 'warn'); // the flag wins over a lax mode
+        ($this->tamper)();
+        [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--require-signature' => true]);
+
+        expect($code)->toBe(1)->and($stdout)->toBe('')->and($stderr)->toContain('changed after it was signed');
     });
 
     it('an invalid mode fails the export in every format', function (string $format): void {
@@ -311,4 +357,22 @@ it('reads the mode raw: the policy sees "true" and "null" as strings', function 
 
     vaultTestSetEnv('VAULT_SIGNATURE_MODE', ' Enforce ');
     expect(app(SignaturePolicy::class)->mode())->toBe(SignatureMode::Enforce);
+});
+
+it('verifies and loads the same frozen bytes, whatever happens to a layer in between', function (): void {
+    $key = vaultTestSign('staging');
+    ($this->trust)($key);
+    vaultTestSetEnv('VAULT_SIGNATURE_MODE', 'enforce');
+
+    $frozen = app(Vault::class)->frozen();
+    ConfigVault::policy($frozen)->check('staging'); // verified
+
+    ($this->tamper)(); // the layer is swapped after the verification
+    expect(fn () => ConfigVault::policy(app(Vault::class))->check('staging'))->toThrow(VaultException::class);
+
+    $repository = RepositoryBuilder::createWithNoAdapters()->addAdapter(ArrayAdapter::class)->make();
+    (new VaultLoader($frozen, $repository))->load('staging', null);
+
+    expect($repository->get('APP_NAME'))->toBe('Staging')
+        ->and($repository->has('EVIL'))->toBeFalse();
 });

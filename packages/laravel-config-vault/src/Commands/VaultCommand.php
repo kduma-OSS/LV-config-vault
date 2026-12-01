@@ -16,6 +16,7 @@ use KDuma\ConfigVault\VaultException;
 use KDuma\ConfigVault\VaultFileEditor;
 use KDuma\ConfigVault\VaultLister;
 use KDuma\ConfigVault\VaultWriter;
+use KDuma\LaravelConfigVault\ConfigVault;
 use KDuma\LaravelConfigVault\VaultBootstrapper;
 use Symfony\Component\Console\Output\OutputInterface;
 
@@ -30,16 +31,22 @@ abstract class VaultCommand extends Command
         } catch (VaultException $e) {
             // one error block per line: Laravel's error component would join a multi-line message into one run-on line
             foreach (explode("\n", $e->getMessage()) as $line) {
-                $this->components->error(OutputSafe::message($line));
+                $this->writeError(OutputSafe::message($line));
             }
 
             return self::FAILURE;
         } catch (\Throwable $e) {
             // I/O failures (ErrorException etc.): class and location only, the message could carry anything
-            $this->components->error(sprintf('Vault: unexpected error (%s at %s:%d), nothing else is known.', $e::class, basename($e->getFile()), $e->getLine()));
+            $this->writeError(sprintf('Vault: unexpected error (%s at %s:%d), nothing else is known.', $e::class, basename($e->getFile()), $e->getLine()));
 
             return self::FAILURE;
         }
+    }
+
+    /** One error block of handle(); a command whose stdout is data (vault:export) writes it to stderr instead. */
+    protected function writeError(string $line): void
+    {
+        $this->components->error($line);
     }
 
     protected function vault(): Vault
@@ -61,9 +68,12 @@ abstract class VaultCommand extends Command
      * Applies VAULT_SIGNATURE_MODE to the environment before it is decrypted or exported. Warn mode prints to stderr
      * (stdout stays the pure export); Enforce throws a VaultException, which handle() turns into an error.
      */
-    protected function verifySignature(string $env): void
+    protected function verifySignature(string $env, ?Vault $vault = null): void
     {
-        $this->policy()->check($env, function (string $message): void {
+        // with a (frozen) vault: the policy reads exactly the bytes the caller goes on to load
+        $policy = $vault instanceof Vault ? ConfigVault::policy($vault) : $this->policy();
+
+        $policy->check($env, function (string $message): void {
             $this->output->getErrorStyle()->writeln('[config-vault] '.OutputSafe::clean($message), OutputInterface::OUTPUT_RAW);
         });
     }
@@ -122,9 +132,9 @@ abstract class VaultCommand extends Command
         }
     }
 
-    protected function exporter(): Exporter
+    protected function exporter(?Vault $vault = null): Exporter
     {
-        return new Exporter($this->vault(), $this->resolver(), $this->editor(), Env::getRepository(), VaultBootstrapper::loadedNames());
+        return new Exporter($vault ?? $this->vault(), $this->resolver(), $this->editor(), Env::getRepository(), VaultBootstrapper::loadedNames());
     }
 
     protected function lister(): VaultLister

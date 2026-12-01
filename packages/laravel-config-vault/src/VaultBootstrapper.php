@@ -111,6 +111,10 @@ final class VaultBootstrapper
             return;
         }
 
+        // One snapshot for the whole boot: the signature is verified over, and the values are loaded from, the same bytes
+        // (a deploy replacing a layer in between must not get an unverified version loaded, or cached by config:cache).
+        $vault = $vault->frozen();
+
         // Exact command names only (abbreviations are not resolved). Bare artisan, --help and -h only describe.
         $soft = $input !== null && ($command === null || in_array($command, self::SOFT_COMMANDS, true) || self::wantsHelp($_SERVER['argv'] ?? []));
         $variant = self::string('VAULT_VARIANT');
@@ -140,7 +144,7 @@ final class VaultBootstrapper
                 $vault->assertLoadable($env, $variant);
             }
 
-            if (! self::signatureAllowsLoad($app->make(SignaturePolicy::class), $env, $soft, $console)) {
+            if (! self::signatureAllowsLoad(ConfigVault::policy($vault), $env, $soft, $console)) {
                 return;
             }
 
