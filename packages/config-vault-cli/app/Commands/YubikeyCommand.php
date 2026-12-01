@@ -7,6 +7,7 @@ namespace App\Commands;
 use App\Keys\Age;
 use App\Keys\AgeIdentities;
 use App\Keys\AgeIdentity;
+use App\Keys\KeyTarget;
 use App\Keys\UserConfig;
 use App\Keys\YubikeyIdentity;
 use App\Keys\YubikeyPlugin;
@@ -230,7 +231,7 @@ class YubikeyCommand extends AuthoringCommand
     private function manifestStatus(string $env, array $own): string
     {
         try {
-            $manifest = $this->access()->find($env);
+            $manifest = $this->access()->find(KeyTarget::env($this->vault(), $env));
         } catch (VaultException) {
             return 'invalid recipients manifest (run `config-vault check`)';
         }

@@ -11,7 +11,7 @@ use KDuma\ConfigVault\VaultException;
 use Symfony\Component\Process\ExecutableFinder;
 
 /**
- * Reads the age-wrapped private key vault/{env}.decrypt.key.age with the user's identities (`age -d -i identities.txt`).
+ * Reads the age-wrapped private key vault/{env}.decrypt.key.age (for the label "signing.key": vault/signing.key.age) with the user's identities (`age -d -i identities.txt`).
  * It may ask for a PIN or a touch (a YubiKey), so only the CLI enables it in the KeyResolver, never the app boot.
  */
 final readonly class AgeEnvelope implements KeyEnvelope
@@ -25,9 +25,10 @@ final readonly class AgeEnvelope implements KeyEnvelope
         private int $timeout = self::TIMEOUT,
     ) {}
 
+    /** @param  string  $env  an environment, or {@see KeyTarget::SIGNING} */
     public function path(string $env): string
     {
-        return $this->vaultDirectory.'/'.$env.'.decrypt.key.age';
+        return $this->vaultDirectory.'/'.KeyTarget::envelopeFileFor($env);
     }
 
     public function exists(string $env): bool
@@ -49,7 +50,7 @@ final readonly class AgeEnvelope implements KeyEnvelope
     /** usable() is false for an existing envelope only when there are no identities (a missing `age` binary fails later, in start()). */
     public function setupHint(string $env): string
     {
-        return sprintf(' vault/%s.decrypt.key.age exists but cannot be read here: no age identity is set up. Run `config-vault yubikey setup` (or add your age identity to identities.txt) and retry.', $env);
+        return sprintf(' vault/%s exists but cannot be read here: no age identity is set up. Run `config-vault yubikey setup` (or add your age identity to identities.txt) and retry.', KeyTarget::envelopeFileFor($env));
     }
 
     /**
@@ -75,23 +76,38 @@ final readonly class AgeEnvelope implements KeyEnvelope
      */
     public function start(string $env, array $extraEnv = [], bool $passStderr = true): KeyCommand
     {
-        $age = Age::find() ?? throw VaultException::envelopeFailed($env, null, 'the "age" binary is not installed (https://github.com/FiloSottile/age)');
+        $age = Age::find() ?? throw $this->failed($env, null, 'the "age" binary is not installed (https://github.com/FiloSottile/age)');
         $identities = $this->identities->path();
 
         if ($identities === null || ! $this->exists($env)) {
-            throw VaultException::envelopeFailed($env, null, 'no envelope or identities file');
+            throw $this->failed($env, null, 'no envelope or identities file');
         }
 
         return KeyCommand::start(
             $env,
             [$age, '-d', '-i', $identities, $this->path($env)],
-            $env.'.decrypt.key.age',
+            KeyTarget::envelopeFileFor($env),
             dirname($this->vaultDirectory),
             $this->timeout,
             $extraEnv + Age::processEnvironment(), // the broker's PATH etc. win; no VAULT_DECRYPTION_KEY* reaches age, locale workaround kept
             $passStderr,
-            failure: fn (?int $exitCode, ?string $reason): VaultException => VaultException::envelopeFailed($env, $exitCode, $exitCode !== null && $exitCode !== 0 ? $this->pluginHint() : $reason),
+            failure: fn (?int $exitCode, ?string $reason): VaultException => $this->failed($env, $exitCode, $exitCode !== null && $exitCode !== 0 ? $this->pluginHint() : $reason),
         );
+    }
+
+    /** The failure of reading the envelope; the message of an environment is VaultException::envelopeFailed()'s. */
+    private function failed(string $label, ?int $exitCode, ?string $reason): VaultException
+    {
+        if ($label !== KeyTarget::SIGNING) {
+            return VaultException::envelopeFailed($label, $exitCode, $reason);
+        }
+
+        return new VaultException(sprintf(
+            'Vault: reading %s with your age identities for the signing key failed%s%s.',
+            KeyTarget::envelopeFileFor($label),
+            $exitCode !== null ? sprintf(' (exit code %d)', $exitCode) : '',
+            $reason !== null ? ': '.$reason : '',
+        ));
     }
 
     /** age fails on an AGE-PLUGIN-YUBIKEY identity without its plugin, even when a later identity would match. */

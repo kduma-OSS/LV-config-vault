@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Commands;
 
+use App\Keys\KeyTarget;
 use KDuma\ConfigVault\Recipients;
 use KDuma\LaravelConfigVault\Commands\OutputSafe;
 
@@ -32,7 +33,8 @@ class KeysCommand extends AuthoringCommand
         }
 
         // An environment with a recipients manifest takes its recipients from it; --wrap-age may only repeat that set.
-        $managed = $this->access()->find($env);
+        $target = KeyTarget::env($this->vault(), $env);
+        $managed = $this->access()->find($target);
 
         if ($managed !== null && $recipients !== [] && ! $managed->sameSet($recipients)) {
             $this->components->error(sprintf('The --wrap-age recipients differ from vault/%s.recipients.json.', $env));
@@ -42,16 +44,16 @@ class KeysCommand extends AuthoringCommand
         }
 
         if ($this->option('rewrap')) {
-            return $this->rewrap($env, $recipients, $managed);
+            return $this->rewrap($target, $recipients, $managed);
         }
 
         $wrapsManaged = $managed !== null && ($rotate || $this->option('force') || ! is_file($this->vault()->publicKeyPath($env)));
 
         // A manifest that disagrees with its envelope is not replaced by a new key pair; only `sync` / --rewrap repairs it.
         // (Without a key pair there is no envelope to disagree with.)
-        $problem = $managed !== null && is_file($this->vault()->publicKeyPath($env)) ? $this->manifestProblem($env) : null;
+        $problem = $managed !== null && is_file($this->vault()->publicKeyPath($env)) ? $this->manifestProblem($target) : null;
 
-        if ($managed !== null && $wrapsManaged && ! $this->confirmRecipients($env, $managed, false, true, false, $problem)) {
+        if ($managed !== null && $wrapsManaged && ! $this->confirmRecipients($target, $managed, false, true, false, $problem)) {
             return self::FAILURE;
         }
 
@@ -91,8 +93,10 @@ class KeysCommand extends AuthoringCommand
     /**
      * @param  list<string>  $recipients
      */
-    private function rewrap(string $env, array $recipients, ?Recipients $managed): int
+    private function rewrap(KeyTarget $target, array $recipients, ?Recipients $managed): int
     {
+        $env = $target->label;
+
         foreach (['rotate', 'force', 'show'] as $option) {
             if ($this->option($option)) {
                 $this->components->error('--rewrap cannot be combined with --'.$option.'.');
@@ -102,7 +106,7 @@ class KeysCommand extends AuthoringCommand
         }
 
         if ($managed !== null) {
-            return $this->rewrapManaged($env, $managed);
+            return $this->rewrapManaged($target, $managed);
         }
 
         if ($recipients === []) {
@@ -126,16 +130,17 @@ class KeysCommand extends AuthoringCommand
         return self::SUCCESS;
     }
 
-    private function rewrapManaged(string $env, Recipients $managed): int
+    private function rewrapManaged(KeyTarget $target, Recipients $managed): int
     {
-        $problem = $this->manifestProblem($env);
+        $env = $target->label;
+        $problem = $this->manifestProblem($target);
 
-        if (! $this->confirmRecipients($env, $managed, false, true, false, $problem, true)) {
+        if (! $this->confirmRecipients($target, $managed, false, true, false, $problem, true)) {
             return self::FAILURE;
         }
 
         $this->noteKeyResolution($env);
-        $this->access()->apply($env, $managed, $managed->fileSha256(), $problem);
+        $this->access()->apply($target, $managed, $managed->fileSha256(), $problem);
 
         $this->components->info(sprintf('Re-wrapped the private key of "%s" for the %d recipient(s) of vault/%s.recipients.json (manifest hash updated). The key pair, the secrets and the servers\' VAULT_DECRYPTION_KEY are unchanged.', $env, $managed->count(), $env));
         $this->warnPlainKeyRemains($env);

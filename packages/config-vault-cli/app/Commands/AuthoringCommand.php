@@ -6,6 +6,7 @@ namespace App\Commands;
 
 use App\Keys\AccessManager;
 use App\Keys\KeyManager;
+use App\Keys\KeyTarget;
 use KDuma\ConfigVault\Recipients;
 use KDuma\LaravelConfigVault\Commands\OutputSafe;
 use KDuma\LaravelConfigVault\Commands\VaultCommand;
@@ -33,9 +34,10 @@ abstract class AuthoringCommand extends VaultCommand
      * never skipped: --force and --no-interaction do not apply, and unless $problemOverridable (only a `sync`, the repair
      * path) the re-wrap is refused outright. Otherwise the question names the problem and defaults to no.
      */
-    protected function confirmRecipients(string $env, Recipients $recipients, bool $force = false, bool $fromManifest = false, bool $canForce = true, ?string $problem = null, bool $problemOverridable = false): bool
+    protected function confirmRecipients(KeyTarget $target, Recipients $recipients, bool $force = false, bool $fromManifest = false, bool $canForce = true, ?string $problem = null, bool $problemOverridable = false): bool
     {
-        $changes = $this->access()->changesFromCommitted($env, $recipients);
+        $env = $target->label;
+        $changes = $this->access()->changesFromCommitted($target, $recipients);
 
         $this->newLine();
         $this->line(sprintf('Recipients that will be able to read the private key of "%s" (%d):', $env, $recipients->count()));
@@ -109,8 +111,8 @@ abstract class AuthoringCommand extends VaultCommand
     }
 
     /** The problem of an existing manifest of the environment (null: none, or no manifest). */
-    protected function manifestProblem(string $env): ?string
+    protected function manifestProblem(KeyTarget $target): ?string
     {
-        return $this->access()->problem($env);
+        return $this->access()->problem($target);
     }
 }

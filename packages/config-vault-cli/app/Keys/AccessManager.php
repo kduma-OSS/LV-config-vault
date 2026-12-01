@@ -28,33 +28,35 @@ final readonly class AccessManager
         private KeyResolver $resolver,
     ) {}
 
-    /** The manifest of the environment, null when it has none. @throws VaultException when the file is invalid */
-    public function find(string $env): ?Recipients
+    /** The manifest of the key, null when it has none. @throws VaultException when the file is invalid */
+    public function find(KeyTarget $target): ?Recipients
     {
-        $path = $this->vault->recipientsPath($env);
+        $path = $target->recipientsPath();
 
         return is_file($path) ? Recipients::read($path) : null;
     }
 
-    /** @throws VaultException when the environment has no manifest or it is invalid */
-    public function current(string $env): Recipients
+    /** @throws VaultException when the key has no manifest or it is invalid */
+    public function current(KeyTarget $target): Recipients
     {
-        return $this->find($env) ?? throw new VaultException(sprintf('Vault: %s has no recipients manifest (vault/%s.recipients.json). Create it with `config-vault access init %s <name>=<recipient>...`.', $env, $env, $env));
+        return $this->find($target) ?? throw new VaultException(sprintf('Vault: %s has no recipients manifest (vault/%s). Create it with `config-vault access init %s <name>=<recipient>...`.', $target->label, $target->recipientsFile(), $target->label));
     }
 
     /** What `init` has to do for an environment. @throws VaultException when it cannot */
-    public function initMode(string $env): InitMode
+    public function initMode(KeyTarget $target): InitMode
     {
-        if (is_file($this->vault->recipientsPath($env))) {
-            throw new VaultException(sprintf('Vault: vault/%s.recipients.json already exists; change it with `config-vault access add|remove` (or repair it with `sync`).', $env));
+        $env = $this->env($target);
+
+        if (is_file($target->recipientsPath())) {
+            throw new VaultException(sprintf('Vault: vault/%s already exists; change it with `config-vault access add|remove` (or repair it with `sync`).', $target->recipientsFile()));
         }
 
         if (is_file($this->vault->publicKeyPath($env))) {
             return InitMode::Rewrap;
         }
 
-        if (is_file($this->envelopePath($env))) {
-            throw new VaultException(sprintf('Vault: vault/%s.decrypt.key.age exists but %s.public.key does not; refusing to overwrite the envelope.', $env, $env));
+        if (is_file($target->envelopePath())) {
+            throw new VaultException(sprintf('Vault: vault/%s exists but %s.public.key does not; refusing to overwrite the envelope.', $target->envelopeFile(), $env));
         }
 
         $this->keys->assertNoShadowingKey($env);
@@ -76,11 +78,12 @@ final readonly class AccessManager
      *
      * @throws VaultException
      */
-    public function apply(string $env, Recipients $recipients, ?string $plannedFileSha256, ?string $acknowledgedProblem = null): string
+    public function apply(KeyTarget $target, Recipients $recipients, ?string $plannedFileSha256, ?string $acknowledgedProblem = null): string
     {
+        $env = $this->env($target); // PR 5: the signing key resolves its seed here, and wraps it with KeyManager::wrapSecret()
         $pair = $this->keys->resolveKey($env, $recipients->values(), $this->resolver);
-        $manifestPath = $this->vault->recipientsPath($env);
-        $envelopePath = $this->envelopePath($env);
+        $manifestPath = $target->recipientsPath();
+        $envelopePath = $target->envelopePath();
         $this->vault->ensureGitignore();
         $lock = VaultLock::acquire($this->vault->directory());
         $staged = [];
@@ -89,11 +92,11 @@ final readonly class AccessManager
             $now = is_file($manifestPath) ? hash('sha256', (string) file_get_contents($manifestPath)) : null;
 
             if ($now !== $plannedFileSha256) {
-                throw new VaultException(sprintf('Vault: vault/%s.recipients.json changed while you were confirming; nothing was written, run the command again.', $env));
+                throw new VaultException(sprintf('Vault: vault/%s changed while you were confirming; nothing was written, run the command again.', $target->recipientsFile()));
             }
 
-            if ($this->problem($env) !== $acknowledgedProblem) {
-                throw new VaultException(sprintf('Vault: the state of %s.decrypt.key.age and %s.recipients.json differs from what you confirmed; nothing was written, run the command again.', $env, $env));
+            if ($this->problem($target) !== $acknowledgedProblem) {
+                throw new VaultException(sprintf('Vault: the state of %s and %s differs from what you confirmed; nothing was written, run the command again.', $target->envelopeFile(), $target->recipientsFile()));
             }
 
             $wrapped = $this->keys->wrapCurrent($env, $recipients->values(), $this->resolver, $pair);
@@ -131,17 +134,17 @@ final readonly class AccessManager
      *
      * @param  string|null  $acknowledgedProblem  see {@see self::apply()}
      */
-    public function sync(string $env, ?string $acknowledgedProblem = null): string
+    public function sync(KeyTarget $target, ?string $acknowledgedProblem = null): string
     {
-        $current = $this->current($env);
+        $current = $this->current($target);
 
-        return $this->apply($env, $current, $current->fileSha256(), $acknowledgedProblem);
+        return $this->apply($target, $current, $current->fileSha256(), $acknowledgedProblem);
     }
 
     /** The manifest as committed in git HEAD; null outside a git repository, when it is not committed yet, or when git fails. */
-    public function committed(string $env): ?Recipients
+    public function committed(KeyTarget $target): ?Recipients
     {
-        $file = basename($this->vault->recipientsPath($env));
+        $file = $target->recipientsFile();
 
         try {
             $process = new Process(['git', '-C', $this->vault->directory(), 'show', 'HEAD:./'.$file], null, ['GIT_OPTIONAL_LOCKS' => '0']);
@@ -160,9 +163,9 @@ final readonly class AccessManager
      *
      * @return array<string, array{status: 'new'|'changed'|'removed', was: string|null}>
      */
-    public function changesFromCommitted(string $env, Recipients $new): array
+    public function changesFromCommitted(KeyTarget $target, Recipients $new): array
     {
-        $old = $this->committed($env);
+        $old = $this->committed($target);
 
         if ($old === null) {
             return [];
@@ -188,9 +191,9 @@ final readonly class AccessManager
     }
 
     /** What is wrong between manifest and envelope (null: consistent or no manifest). Needs no key. */
-    public function problem(string $env): ?string
+    public function problem(KeyTarget $target): ?string
     {
-        $path = $this->vault->recipientsPath($env);
+        $path = $target->recipientsPath();
 
         if (! is_file($path)) {
             return null;
@@ -202,11 +205,17 @@ final readonly class AccessManager
             return $e->getMessage();
         }
 
-        return Recipients::consistencyProblem($env, $recipients, $this->envelopePath($env));
+        return Recipients::consistencyProblem($target->label, $recipients, $target->envelopePath(), $target->envelopeFile(), $target->recipientsFile(), $target->label);
     }
 
-    private function envelopePath(string $env): string
+    /**
+     * The environment of a target for the parts that are inherently env-specific (resolving the decryption key,
+     * {env}.public.key, shadowing keys). PR 5 replaces the call sites with a signing counterpart.
+     *
+     * @throws \LogicException for the signing key: not supported yet
+     */
+    private function env(KeyTarget $target): string
     {
-        return $this->vault->directory().'/'.$env.'.decrypt.key.age';
+        return $target->isSigning() ? throw new \LogicException('Managing the recipients of the signing key is not supported yet.') : $target->label;
     }
 }

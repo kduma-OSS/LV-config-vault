@@ -202,3 +202,42 @@ it('times out and reports empty output of an async envelope', function (): void 
     $command->wait();
     expect(fn () => $resolver->complete('local', $command))->toThrow(VaultException::class, 'empty output');
 });
+
+it('reads the signing key envelope signing.key.age for the label signing.key', function (): void {
+    ($this->fakeAge)();
+    file_put_contents($this->dir.'/signing.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\n");
+    $envelope = ($this->envelope)();
+
+    expect($envelope->path('signing.key'))->toBe($this->dir.'/signing.key.age')
+        ->and($envelope->path('local'))->toBe($this->dir.'/local.decrypt.key.age')
+        ->and($envelope->usable('signing.key'))->toBeTrue()
+        ->and($envelope->decrypt('signing.key'))->toBe($this->pair->secretKey());
+
+    $command = $envelope->start('signing.key');
+    $command->wait();
+
+    expect($command->source())->toBe('signing.key.age')
+        ->and(trim(file_get_contents($this->bin.'/calls')))->toContain($this->dir.'/signing.key.age');
+});
+
+it('words the failures for the signing key without an environment', function (): void {
+    file_put_contents($this->dir.'/signing.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\n");
+    ($this->fakeAge)('exit 4');
+    $envelope = ($this->envelope)();
+
+    expect(fn () => $envelope->decrypt('signing.key'))
+        ->toThrow(VaultException::class, 'Vault: reading signing.key.age with your age identities for the signing key failed (exit code 4).')
+        ->and($envelope->setupHint('signing.key'))->toContain('vault/signing.key.age exists but cannot be read here');
+
+    putenv('PATH='.$this->dir);
+
+    expect(fn () => ($this->envelope)()->decrypt('signing.key'))->toThrow(VaultException::class, 'the signing key failed: the "age" binary is not installed');
+});
+
+it('keeps the failure message of an environment byte-identical', function (): void {
+    ($this->fakeAge)('exit 4');
+
+    expect(fn () => ($this->envelope)()->decrypt('local'))
+        ->toThrow(VaultException::class, 'Vault: reading local.decrypt.key.age with your age identities for environment "local" failed (exit code 4).')
+        ->and(($this->envelope)()->setupHint('local'))->toBe(' vault/local.decrypt.key.age exists but cannot be read here: no age identity is set up. Run `config-vault yubikey setup` (or add your age identity to identities.txt) and retry.');
+});

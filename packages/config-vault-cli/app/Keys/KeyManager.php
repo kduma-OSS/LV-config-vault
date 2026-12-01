@@ -104,12 +104,12 @@ final readonly class KeyManager
     private function keyState(string $env): array
     {
         $vault = $this->vault;
-        $decryptPath = $vault->directory().'/'.$env.'.decrypt.key';
+        $target = KeyTarget::env($vault, $env);
 
         return [
             'public' => $this->fileSha256($vault->publicKeyPath($env)),
-            'private' => $this->fileSha256($decryptPath),
-            'envelope' => $this->fileSha256($decryptPath.'.age'),
+            'private' => $this->fileSha256($target->plainKeyPath()),
+            'envelope' => $this->fileSha256($target->envelopePath()),
             'manifest' => $this->fileSha256($vault->recipientsPath($env)),
         ];
     }
@@ -136,7 +136,7 @@ final readonly class KeyManager
      */
     public function assertNoShadowingKey(string $env): void
     {
-        $this->assertNoPlainKey($env, is_file($this->vault->directory().'/'.$env.'.decrypt.key'));
+        $this->assertNoPlainKey($env, is_file(KeyTarget::env($this->vault, $env)->plainKeyPath()));
     }
 
     private function assertNoPlainKey(string $env, bool $exists): void
@@ -159,7 +159,7 @@ final readonly class KeyManager
             throw new VaultException(sprintf('Vault: vault/%s.recipients.json changed while the command was running; nothing was written, run it again.', $env));
         }
 
-        if ($exists && $manifestSha256 !== null && ($problem = Recipients::consistencyProblem($env, Recipients::read($this->vault->recipientsPath($env)), $this->vault->directory().'/'.$env.'.decrypt.key.age')) !== null) {
+        if ($exists && $manifestSha256 !== null && ($problem = Recipients::consistencyProblem($env, Recipients::read($this->vault->recipientsPath($env)), KeyTarget::env($this->vault, $env)->envelopePath())) !== null) {
             throw new VaultException($problem.' Nothing was written.');
         }
     }
@@ -172,8 +172,9 @@ final readonly class KeyManager
         $vault = $this->vault;
         $publicPath = $vault->publicKeyPath($env);
         $pair = KeyPair::generate();
-        $decryptPath = $vault->directory().'/'.$env.'.decrypt.key';
-        $agePath = $decryptPath.'.age';
+        $target = KeyTarget::env($vault, $env);
+        $decryptPath = $target->plainKeyPath();
+        $agePath = $target->envelopePath();
 
         // Everything is computed first; the files are then written one by one: private key, layers, public key.
         $layers = $rotate ? $this->reencrypt($env, $pair) : [];
@@ -237,7 +238,7 @@ final readonly class KeyManager
         $lock = VaultLock::acquire($this->vault->directory());
 
         try {
-            return $this->writeEnvelope($env, $this->wrapCurrent($env, $ageRecipients, $keys, $pair));
+            return $this->writeEnvelope(KeyTarget::env($this->vault, $env), $this->wrapCurrent($env, $ageRecipients, $keys, $pair));
         } finally {
             $lock->release();
         }
@@ -280,7 +281,25 @@ final readonly class KeyManager
     public function wrapCurrent(string $env, array $ageRecipients, KeyResolver $keys, ?KeyPair $pair = null): string
     {
         $pair ??= $this->resolveKey($env, $ageRecipients, $keys);
-        $wrapped = $this->wrapWithAge($this->requireAge($ageRecipients), $ageRecipients, $pair);
+
+        return $this->wrapSecret($pair->secretKey(), $ageRecipients);
+    }
+
+    /**
+     * Encrypts a secret (one line, a newline is appended) for exactly these age recipients and returns the armored output.
+     * Nothing is written. Used for the private key of an environment and, later, for the signing seed.
+     *
+     * @param  list<string>  $recipients  the complete recipient set (at least one)
+     *
+     * @throws VaultException when a recipient is invalid, age is missing or fails
+     */
+    public function wrapSecret(#[\SensitiveParameter] string $secret, array $recipients): string
+    {
+        if ($recipients === []) {
+            throw new VaultException('Re-wrapping needs at least one age recipient (age1...).');
+        }
+
+        $wrapped = $this->encrypt($this->requireAge($recipients), $recipients, $secret);
 
         if (! str_contains($wrapped, '-----BEGIN AGE ENCRYPTED FILE-----')) {
             throw new VaultException('Vault: age did not produce an armored encrypted file.');
@@ -296,10 +315,10 @@ final readonly class KeyManager
         }
     }
 
-    /** Writes {env}.decrypt.key.age; the caller holds the {@see VaultLock}. */
-    public function writeEnvelope(string $env, string $wrapped): WrappedKey
+    /** Writes the envelope of the target ({env}.decrypt.key.age); the caller holds the {@see VaultLock}. */
+    public function writeEnvelope(KeyTarget $target, string $wrapped): WrappedKey
     {
-        $path = $this->vault->directory().'/'.$env.'.decrypt.key.age';
+        $path = $target->envelopePath();
         $this->vault->ensureGitignore();
         AtomicFile::write($path, $wrapped, 0644);
 
@@ -367,6 +386,14 @@ final readonly class KeyManager
      */
     private function wrapWithAge(string $age, array $recipients, KeyPair $pair): string
     {
+        return $this->encrypt($age, $recipients, $pair->secretKey());
+    }
+
+    /**
+     * @param  list<string>  $recipients
+     */
+    private function encrypt(string $age, array $recipients, #[\SensitiveParameter] string $secret): string
+    {
         $command = [$age, '-e', '-a'];
 
         foreach ($recipients as $recipient) {
@@ -374,7 +401,7 @@ final readonly class KeyManager
         }
 
         $process = new Process($command, null, Age::processEnvironment());
-        $process->setInput($pair->secretKey()."\n");
+        $process->setInput($secret."\n");
         $process->setTimeout(120);
         $process->run();
 

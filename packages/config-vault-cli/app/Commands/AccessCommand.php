@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Commands;
 
 use App\Keys\InitMode;
+use App\Keys\KeyTarget;
 use App\Keys\RecipientsEditor;
 use KDuma\ConfigVault\Recipients;
 use KDuma\ConfigVault\Vault;
@@ -31,14 +32,15 @@ class AccessCommand extends AuthoringCommand
             throw VaultException::invalidName('environment', $env);
         }
 
+        $target = KeyTarget::env($this->vault(), $env);
         $args = array_map(strval(...), (array) $this->argument('args'));
 
         return match ($action) {
-            'list' => $this->expect($args, 0, 'list <env>') ?? $this->list($env),
-            'add' => $this->expect($args, 2, 'add <env> <name> <recipient>') ?? $this->add($env, $args[0], $args[1]),
-            'remove' => $this->expect($args, 1, 'remove <env> <name>') ?? $this->remove($env, $args[0]),
-            'init' => $this->init($env, $args),
-            'sync' => $this->expect($args, 0, 'sync <env>') ?? $this->sync($env),
+            'list' => $this->expect($args, 0, 'list <env>') ?? $this->list($target),
+            'add' => $this->expect($args, 2, 'add <env> <name> <recipient>') ?? $this->add($target, $args[0], $args[1]),
+            'remove' => $this->expect($args, 1, 'remove <env> <name>') ?? $this->remove($target, $args[0]),
+            'init' => $this->init($target, $args),
+            'sync' => $this->expect($args, 0, 'sync <env>') ?? $this->sync($target),
             default => $this->refuse(sprintf('Unknown action "%s"; use list, add, remove, init or sync.', $action)),
         };
     }
@@ -56,40 +58,43 @@ class AccessCommand extends AuthoringCommand
         return self::FAILURE;
     }
 
-    private function list(string $env): int
+    private function list(KeyTarget $target): int
     {
+        $env = $target->label;
         $access = $this->access();
-        $recipients = $access->current($env);
+        $recipients = $access->current($target);
         $width = max(array_map(strlen(...), array_map(strval(...), array_keys($recipients->all()))));
 
         foreach ($recipients->all() as $name => $recipient) {
             $this->line(OutputSafe::message(str_pad((string) $name, $width).'  '.$recipient));
         }
 
-        if (($problem = $access->problem($env)) !== null) {
+        if (($problem = $access->problem($target)) !== null) {
             $this->components->warn(OutputSafe::message($problem));
         }
 
         return self::SUCCESS;
     }
 
-    private function add(string $env, string $name, string $recipient): int
+    private function add(KeyTarget $target, string $name, string $recipient): int
     {
-        $current = $this->access()->current($env);
+        $env = $target->label;
+        $current = $this->access()->current($target);
 
-        return $this->rewrap($env, RecipientsEditor::with($current, $name, $recipient), sprintf('Added "%s".', $name), $current->fileSha256(), fromManifest: true, problem: $this->manifestProblem($env));
+        return $this->rewrap($target, RecipientsEditor::with($current, $name, $recipient), sprintf('Added "%s".', $name), $current->fileSha256(), fromManifest: true, problem: $this->manifestProblem($target));
     }
 
-    private function remove(string $env, string $name): int
+    private function remove(KeyTarget $target, string $name): int
     {
-        $current = $this->access()->current($env);
+        $env = $target->label;
+        $current = $this->access()->current($target);
         $new = RecipientsEditor::without($current, $name);
 
         if ($new->count() === 1) {
             $this->components->warn('Only one recipient is left: if that identity (token) is lost, nobody can read the private key. Keep a backup recipient.');
         }
 
-        $result = $this->rewrap($env, $new, sprintf('Removed "%s".', $name), $current->fileSha256(), fromManifest: true, problem: $this->manifestProblem($env));
+        $result = $this->rewrap($target, $new, sprintf('Removed "%s".', $name), $current->fileSha256(), fromManifest: true, problem: $this->manifestProblem($target));
 
         if ($result === self::SUCCESS) {
             $this->warnNoRevocation();
@@ -98,16 +103,18 @@ class AccessCommand extends AuthoringCommand
         return $result;
     }
 
-    private function sync(string $env): int
+    private function sync(KeyTarget $target): int
     {
-        $current = $this->access()->current($env);
+        $env = $target->label;
+        $current = $this->access()->current($target);
 
-        return $this->rewrap($env, $current, 'Synchronised the envelope with the manifest.', $current->fileSha256(), fromManifest: true, problem: $this->manifestProblem($env), problemOverridable: true);
+        return $this->rewrap($target, $current, 'Synchronised the envelope with the manifest.', $current->fileSha256(), fromManifest: true, problem: $this->manifestProblem($target), problemOverridable: true);
     }
 
     /** @param  list<string>  $pairs  name=recipient */
-    private function init(string $env, array $pairs): int
+    private function init(KeyTarget $target, array $pairs): int
     {
+        $env = $target->label;
         if ($pairs === []) {
             return $this->refuse('Usage: config-vault access init <env> <name=recipient>...');
         }
@@ -130,15 +137,15 @@ class AccessCommand extends AuthoringCommand
 
         $recipients = Recipients::fromMap($map);
         $access = $this->access();
-        $mode = $access->initMode($env);
+        $mode = $access->initMode($target);
 
-        if (! $this->confirmRecipients($env, $recipients, (bool) $this->option('force'))) {
+        if (! $this->confirmRecipients($target, $recipients, (bool) $this->option('force'))) {
             return self::FAILURE;
         }
 
         if ($mode === InitMode::Rewrap) {
-            $plainKey = is_file($this->vault()->directory().'/'.$env.'.decrypt.key');
-            $result = $this->rewrap($env, $recipients, sprintf('"%s" is now managed through vault/%s.recipients.json.', $env, $env), null, confirmed: true);
+            $plainKey = is_file($target->plainKeyPath());
+            $result = $this->rewrap($target, $recipients, sprintf('"%s" is now managed through vault/%s.recipients.json.', $env, $env), null, confirmed: true);
 
             if ($result === self::SUCCESS && $plainKey) {
                 $this->warnPlainKeyRemains($env);
@@ -157,14 +164,15 @@ class AccessCommand extends AuthoringCommand
     }
 
     /** Confirms (unless done), re-wraps the current key for the set and writes the envelope, then the manifest. */
-    private function rewrap(string $env, Recipients $new, string $done, ?string $plannedFileSha256, bool $confirmed = false, bool $fromManifest = false, ?string $problem = null, bool $problemOverridable = false): int
+    private function rewrap(KeyTarget $target, Recipients $new, string $done, ?string $plannedFileSha256, bool $confirmed = false, bool $fromManifest = false, ?string $problem = null, bool $problemOverridable = false): int
     {
-        if (! $confirmed && ! $this->confirmRecipients($env, $new, (bool) $this->option('force'), $fromManifest, true, $problem, $problemOverridable)) {
+        $env = $target->label;
+        if (! $confirmed && ! $this->confirmRecipients($target, $new, (bool) $this->option('force'), $fromManifest, true, $problem, $problemOverridable)) {
             return self::FAILURE;
         }
 
         $this->noteKeyResolution($env);
-        $this->access()->apply($env, $new, $plannedFileSha256, $problem);
+        $this->access()->apply($target, $new, $plannedFileSha256, $problem);
 
         $this->components->info(sprintf('%s The private key of "%s" is wrapped for %d recipient(s) in vault/%s.decrypt.key.age; vault/%s.recipients.json is updated (commit both). The key pair, the secrets and the servers\' VAULT_DECRYPTION_KEY are unchanged.', $done, $env, $new->count(), $env, $env));
 

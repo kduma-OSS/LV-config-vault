@@ -1,0 +1,88 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Keys;
+
+use KDuma\ConfigVault\Vault;
+use KDuma\ConfigVault\VaultException;
+
+/**
+ * Whose key is managed: the decryption key of an environment, or the signing key. It knows the file names of both, so the
+ * code that wraps, lists and repairs a key for named recipients ({@see AccessManager}, {@see AgeEnvelope}) is the same.
+ *
+ * The label of the signing key is "signing.key": environment names cannot contain a dot, so it never collides with one.
+ */
+final readonly class KeyTarget
+{
+    public const string SIGNING = 'signing.key';
+
+    private function __construct(
+        private Vault $vault,
+        public string $label,
+    ) {}
+
+    /** @throws VaultException on an invalid environment name (the signing key's label is not one) */
+    public static function env(Vault $vault, string $env): self
+    {
+        if (! Vault::isValidName($env)) {
+            throw VaultException::invalidName('environment', $env);
+        }
+
+        return new self($vault, $env);
+    }
+
+    public static function signing(Vault $vault): self
+    {
+        return new self($vault, self::SIGNING);
+    }
+
+    /** vault/{env}.decrypt.key.age, or vault/signing.key.age for the label of the signing key. */
+    public static function envelopeFileFor(string $label): string
+    {
+        return $label === self::SIGNING ? 'signing.key.age' : $label.'.decrypt.key.age';
+    }
+
+    public function isSigning(): bool
+    {
+        return $this->label === self::SIGNING;
+    }
+
+    /** For messages: `environment "dev"` or `the signing key`. */
+    public function displayName(): string
+    {
+        return $this->isSigning() ? 'the signing key' : sprintf('environment "%s"', $this->label);
+    }
+
+    public function recipientsFile(): string
+    {
+        return $this->label.'.recipients.json';
+    }
+
+    public function recipientsPath(): string
+    {
+        return $this->vault->directory().'/'.$this->recipientsFile();
+    }
+
+    public function envelopeFile(): string
+    {
+        return self::envelopeFileFor($this->label);
+    }
+
+    public function envelopePath(): string
+    {
+        return $this->vault->directory().'/'.$this->envelopeFile();
+    }
+
+    /** The unwrapped private key file: {env}.decrypt.key, or signing.key. */
+    public function plainKeyPath(): string
+    {
+        return $this->vault->directory().'/'.($this->isSigning() ? self::SIGNING : $this->label.'.decrypt.key');
+    }
+
+    /** The command that repairs an envelope that disagrees with its manifest. */
+    public function syncHint(): string
+    {
+        return 'config-vault access sync '.$this->label;
+    }
+}

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Keys\AccessManager;
 use App\Keys\InitMode;
 use App\Keys\KeyManager;
+use App\Keys\KeyTarget;
 use App\Keys\RecipientsEditor;
 use App\Keys\VaultLock;
 use KDuma\ConfigVault\KeyPair;
@@ -29,13 +30,14 @@ beforeEach(function (): void {
         putenv('PATH='.$this->bin.':'.$this->path);
     };
     $this->vault = new Vault($this->dir);
+    $this->target = KeyTarget::env($this->vault, 'staging');
     $this->vault->ensureGitignore();
     $this->keys = new KeyResolver($this->dir, fn (string $k): ?string => $k === 'VAULT_DECRYPTION_KEY_STAGING' ? $this->pair->secretKey() : null);
     $this->access = fn (): AccessManager => new AccessManager($this->vault, new KeyManager($this->vault, $this->keys), $this->keys);
     $this->apply = function (AccessManager $access, Recipients $new): string {
         $path = $this->dir.'/staging.recipients.json';
 
-        return $access->apply('staging', $new, is_file($path) ? hash('sha256', (string) file_get_contents($path)) : null);
+        return $access->apply($this->target, $new, is_file($path) ? hash('sha256', (string) file_get_contents($path)) : null);
     };
     $this->snapshot = fn (): array => array_map(fn (string $f): string => (string) file_get_contents($f), glob($this->dir.'/{staging.public.key,staging.env}', GLOB_BRACE) ?: []);
 });
@@ -54,17 +56,17 @@ it('migrates an existing envelope: init mode, apply writes envelope, then manife
     $before = ($this->snapshot)();
     $access = ($this->access)();
 
-    expect($access->initMode('staging'))->toBe(InitMode::Rewrap);
+    expect($access->initMode($this->target))->toBe(InitMode::Rewrap);
 
     $wrapped = ($this->apply)($access, Recipients::fromMap(['alice' => 'age1aaa', 'bob' => 'age1bbb']));
 
     expect(file_get_contents($this->dir.'/staging.decrypt.key.age'))->toBe($wrapped)
         ->and($wrapped)->toContain('-r age1aaa -r age1bbb')
         ->and(Recipients::read($this->dir.'/staging.recipients.json')->envelopeSha256())->toBe(Recipients::hashOf($wrapped))
-        ->and($access->problem('staging'))->toBeNull()
+        ->and($access->problem($this->target))->toBeNull()
         ->and(($this->snapshot)())->toBe($before)
         ->and($this->vault->check())->toBe([])
-        ->and(fn () => $access->initMode('staging'))->toThrow(VaultException::class, 'already exists');
+        ->and(fn () => $access->initMode($this->target))->toThrow(VaultException::class, 'already exists');
 });
 
 it('keeps a plain decrypt.key when initialising from it', function (): void {
@@ -80,10 +82,10 @@ it('generates for init when there is no key pair, refuses to overwrite an orphan
     unlink($this->dir.'/staging.public.key');
     $access = ($this->access)();
 
-    expect($access->initMode('staging'))->toBe(InitMode::Generate);
+    expect($access->initMode($this->target))->toBe(InitMode::Generate);
 
     file_put_contents($this->dir.'/staging.decrypt.key.age', 'x');
-    expect(fn () => $access->initMode('staging'))->toThrow(VaultException::class, 'refusing to overwrite');
+    expect(fn () => $access->initMode($this->target))->toThrow(VaultException::class, 'refusing to overwrite');
 });
 
 it('adds and removes a recipient through apply and sync repairs the envelope', function (): void {
@@ -91,11 +93,11 @@ it('adds and removes a recipient through apply and sync repairs the envelope', f
     $access = ($this->access)();
     ($this->apply)($access, Recipients::fromMap(['alice' => 'age1aaa']));
 
-    ($this->apply)($access, RecipientsEditor::with($access->current('staging'), 'bob', 'age1bbb'));
-    expect(array_keys($access->current('staging')->all()))->toBe(['alice', 'bob']);
+    ($this->apply)($access, RecipientsEditor::with($access->current($this->target), 'bob', 'age1bbb'));
+    expect(array_keys($access->current($this->target)->all()))->toBe(['alice', 'bob']);
 
-    ($this->apply)($access, RecipientsEditor::without($access->current('staging'), 'alice'));
-    expect(array_keys($access->current('staging')->all()))->toBe(['bob'])
+    ($this->apply)($access, RecipientsEditor::without($access->current($this->target), 'alice'));
+    expect(array_keys($access->current($this->target)->all()))->toBe(['bob'])
         ->and(file_get_contents($this->dir.'/staging.decrypt.key.age'))->toContain('-r age1bbb')->not->toContain('age1aaa');
 });
 
@@ -108,7 +110,7 @@ it('changes nothing when age fails midway', function (): void {
 
     ($this->fakeAge)("echo boom >&2\nexit 1\n");
 
-    expect(fn () => ($this->apply)($access, RecipientsEditor::with($access->current('staging'), 'bob', 'age1bbb')))->toThrow(VaultException::class, 'age failed to encrypt')
+    expect(fn () => ($this->apply)($access, RecipientsEditor::with($access->current($this->target), 'bob', 'age1bbb')))->toThrow(VaultException::class, 'age failed to encrypt')
         ->and($files())->toBe($before);
 });
 
@@ -118,15 +120,15 @@ it('reports an interrupted write (envelope only) in check and sync repairs it', 
     ($this->apply)($access, Recipients::fromMap(['alice' => 'age1aaa']));
     file_put_contents($this->dir.'/staging.decrypt.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\nsomething else\n");
 
-    expect($access->problem('staging'))->toContain('changed outside config-vault access')
+    expect($access->problem($this->target))->toContain('changed outside config-vault access')
         ->and($this->vault->check())->toHaveCount(1)->and($this->vault->check()[0])->toContain('hash mismatch')
         ->and($this->vault->check('staging'))->toHaveCount(1);
 
-    expect(fn () => $access->sync('staging'))->toThrow(VaultException::class, 'differs from what you confirmed');
+    expect(fn () => $access->sync($this->target))->toThrow(VaultException::class, 'differs from what you confirmed');
 
-    $access->sync('staging', $access->problem('staging'));
+    $access->sync($this->target, $access->problem($this->target));
 
-    expect($access->problem('staging'))->toBeNull()->and($this->vault->check())->toBe([])
+    expect($access->problem($this->target))->toBeNull()->and($this->vault->check())->toBe([])
         ->and(file_get_contents($this->dir.'/staging.decrypt.key.age'))->toContain('-r age1aaa');
 });
 
@@ -175,8 +177,8 @@ it('rewrap returns the written envelope and generate writes a manifest that matc
 });
 
 it('has no problem without a manifest', function (): void {
-    expect(($this->access)()->problem('staging'))->toBeNull()
-        ->and(fn () => ($this->access)()->current('staging'))->toThrow(VaultException::class, 'config-vault access init');
+    expect(($this->access)()->problem($this->target))->toBeNull()
+        ->and(fn () => ($this->access)()->current($this->target))->toThrow(VaultException::class, 'config-vault access init');
 });
 
 it('keeps the old envelope and writes no manifest when the manifest cannot be committed', function (): void {
@@ -185,7 +187,7 @@ it('keeps the old envelope and writes no manifest when the manifest cannot be co
     mkdir($this->dir.'/staging.recipients.json'); // a directory in the way: the rename fails
     $before = ($this->snapshot)();
 
-    expect(fn () => ($this->access)()->apply('staging', Recipients::fromMap(['alice' => 'age1aaa']), null))->toThrow(VaultException::class)
+    expect(fn () => ($this->access)()->apply($this->target, Recipients::fromMap(['alice' => 'age1aaa']), null))->toThrow(VaultException::class)
         ->and(file_get_contents($this->dir.'/staging.decrypt.key.age'))->toBe("old envelope\n")
         ->and(is_dir($this->dir.'/staging.recipients.json'))->toBeTrue()
         ->and(glob($this->dir.'/.vault-*'))->toBe([$this->dir.'/.vault-lock'])
@@ -198,7 +200,7 @@ it('removes a new envelope again when the manifest cannot be committed', functio
     ($this->fakeAge)();
     mkdir($this->dir.'/staging.recipients.json');
 
-    expect(fn () => ($this->access)()->apply('staging', Recipients::fromMap(['alice' => 'age1aaa']), null))->toThrow(VaultException::class)
+    expect(fn () => ($this->access)()->apply($this->target, Recipients::fromMap(['alice' => 'age1aaa']), null))->toThrow(VaultException::class)
         ->and(is_file($this->dir.'/staging.decrypt.key.age'))->toBeFalse();
 
     rmdir($this->dir.'/staging.recipients.json');
@@ -208,18 +210,18 @@ it('aborts when the manifest changed after it was planned', function (): void {
     ($this->fakeAge)();
     $access = ($this->access)();
     ($this->apply)($access, Recipients::fromMap(['alice' => 'age1aaa']));
-    $planned = $access->current('staging');
+    $planned = $access->current($this->target);
     $plan = RecipientsEditor::with($planned, 'bob', 'age1bbb');
 
     // someone edits the manifest while the user is confirming
     file_put_contents($this->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['mallory' => 'age1mmm']), 'x'));
     $files = [file_get_contents($this->dir.'/staging.decrypt.key.age'), file_get_contents($this->dir.'/staging.recipients.json')];
 
-    expect(fn () => $access->apply('staging', $plan, $planned->fileSha256()))->toThrow(VaultException::class, 'changed while you were confirming')
+    expect(fn () => $access->apply($this->target, $plan, $planned->fileSha256()))->toThrow(VaultException::class, 'changed while you were confirming')
         ->and([file_get_contents($this->dir.'/staging.decrypt.key.age'), file_get_contents($this->dir.'/staging.recipients.json')])->toBe($files);
 
     // init expects no manifest at all
-    expect(fn () => $access->apply('staging', $plan, null))->toThrow(VaultException::class, 'changed while you were confirming');
+    expect(fn () => $access->apply($this->target, $plan, null))->toThrow(VaultException::class, 'changed while you were confirming');
 });
 
 it('does not take the lock while the private key is looked up', function (): void {
@@ -237,7 +239,7 @@ it('does not take the lock while the private key is looked up', function (): voi
         return null;
     });
     $access = new AccessManager($this->vault, new KeyManager($this->vault, $keys), $keys);
-    $access->apply('staging', Recipients::fromMap(['alice' => 'age1aaa']), null);
+    $access->apply($this->target, Recipients::fromMap(['alice' => 'age1aaa']), null);
 
     expect($lockFree)->toBeTrue();
 });
@@ -305,11 +307,11 @@ it('counts the recipient stanzas of a real envelope without any key and flags a 
     file_put_contents($this->dir.'/staging.decrypt.key.age', $envelope);
     file_put_contents($this->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['a' => $one, 'b' => $two, 'mallory' => 'age1mmm']), $envelope));
 
-    expect(($this->access)()->problem('staging'))->toContain('wrapped for 2 recipient(s), but staging.recipients.json lists 3')->not->toContain('config-vault access sync')
+    expect(($this->access)()->problem($this->target))->toContain('wrapped for 2 recipient(s), but staging.recipients.json lists 3')->not->toContain('config-vault access sync')
         ->and($this->vault->check()[0])->toContain('wrapped for 2 recipient(s)');
 
     file_put_contents($this->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['a' => $one, 'b' => $two]), $envelope));
-    expect(($this->access)()->problem('staging'))->toBeNull();
+    expect(($this->access)()->problem($this->target))->toBeNull();
 });
 
 it('reports the count mismatch together with the hash mismatch and never recommends sync for it', function (): void {
@@ -329,7 +331,7 @@ it('reports the count mismatch together with the hash mismatch and never recomme
     file_put_contents($this->dir.'/staging.decrypt.key.age', $envelope."\n");
     file_put_contents($this->dir.'/staging.recipients.json', preg_replace('/"b":/', '"mallory": "age1mmm", "b":', (string) file_get_contents($this->dir.'/staging.recipients.json')));
 
-    $problem = ($this->access)()->problem('staging');
+    $problem = ($this->access)()->problem($this->target);
 
     expect($problem)->toContain('hash mismatch')->toContain('wrapped for 2 recipient(s), but staging.recipients.json lists 3')
         ->not->toContain('config-vault access sync')->toContain('Review');
@@ -337,5 +339,23 @@ it('reports the count mismatch together with the hash mismatch and never recomme
     // the hash alone (the usual interrupted write) still points to sync
     file_put_contents($this->dir.'/staging.recipients.json', RecipientsEditor::render(Recipients::fromMap(['a' => $one, 'b' => $two]), $envelope));
 
-    expect(($this->access)()->problem('staging'))->toContain('hash mismatch')->toContain('config-vault access sync')->not->toContain('lists 3');
+    expect(($this->access)()->problem($this->target))->toContain('hash mismatch')->toContain('config-vault access sync')->not->toContain('lists 3');
+});
+
+it('leaves the signing key to a later change: its recipients cannot be managed yet', function (): void {
+    $access = ($this->access)();
+    $signing = KeyTarget::signing($this->vault);
+
+    expect($access->find($signing))->toBeNull()
+        ->and($access->problem($signing))->toBeNull()
+        ->and(fn () => $access->current($signing))->toThrow(VaultException::class, 'Vault: signing.key has no recipients manifest (vault/signing.key.recipients.json). Create it with `config-vault access init signing.key <name>=<recipient>...`.')
+        ->and(fn () => $access->initMode($signing))->toThrow(LogicException::class, 'not supported yet')
+        ->and(fn () => $access->apply($signing, Recipients::fromMap(['alice' => 'age1aaa']), null))->toThrow(LogicException::class, 'not supported yet');
+});
+
+it('reports an inconsistent signing manifest with the signing file names', function (): void {
+    file_put_contents($this->dir.'/signing.key.recipients.json', RecipientsEditor::render(Recipients::fromMap(['alice' => 'age1aaa']), 'x'));
+
+    expect(($this->access)()->problem(KeyTarget::signing($this->vault)))
+        ->toBe('Vault: signing.key.recipients.json exists but signing.key.age does not (run `config-vault access sync signing.key`, or init again after deleting the manifest).');
 });
