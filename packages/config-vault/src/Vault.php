@@ -9,6 +9,7 @@ use Dotenv\Parser\Entry;
 use Dotenv\Parser\Parser;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\LineKind;
+use KDuma\ConfigVault\Signing\SignatureFile;
 use KDuma\ConfigVault\Structure\VaultStructure;
 
 final readonly class Vault
@@ -65,6 +66,12 @@ final readonly class Vault
     /** Patterns the vault's own .gitignore must contain: private keys, their backups and temporary write files. */
     public const array GITIGNORE_PATTERNS = ['*.decrypt.key', '*.bak', '.vault-*'];
 
+    /** Gitignore pattern of the plaintext signing key (vault/signing.key); signing.key.age may be committed. */
+    public const string SIGNING_KEY_PATTERN = 'signing.key';
+
+    /** Names that only the real environment can set; inside a layer they can never take effect. */
+    private const array RESERVED_NAMES = ['VAULT_SIGNATURE_MODE', 'VAULT_SIGNING_PUBLIC_KEYS'];
+
     public function directory(): string
     {
         return $this->directory;
@@ -99,19 +106,26 @@ final readonly class Vault
         return $this->directory.'/.gitignore';
     }
 
-    /** @return list<string> required patterns missing from vault/.gitignore (all of them when the file does not exist) */
-    public function missingGitignorePatterns(): array
+    /**
+     * @param  list<string>  $extraPatterns  required in addition to GITIGNORE_PATTERNS
+     * @return list<string> required patterns missing from vault/.gitignore (all of them when the file does not exist)
+     */
+    public function missingGitignorePatterns(array $extraPatterns = []): array
     {
         $content = is_file($this->gitignorePath()) ? (string) file_get_contents($this->gitignorePath()) : '';
         $lines = array_map(trim(...), preg_split('/\R/', $content) ?: []);
 
-        return array_values(array_diff(self::GITIGNORE_PATTERNS, $lines));
+        return array_values(array_diff([...self::GITIGNORE_PATTERNS, ...$extraPatterns], $lines));
     }
 
-    /** Creates vault/.gitignore or appends the missing patterns (user content is kept). Call before any private key is written. */
-    public function ensureGitignore(): void
+    /**
+     * Creates vault/.gitignore or appends the missing patterns (user content is kept). Call before any private key is written.
+     *
+     * @param  list<string>  $extraPatterns  patterns to require in addition to GITIGNORE_PATTERNS (e.g. SIGNING_KEY_PATTERN)
+     */
+    public function ensureGitignore(array $extraPatterns = []): void
     {
-        $missing = $this->missingGitignorePatterns();
+        $missing = $this->missingGitignorePatterns($extraPatterns);
 
         if ($missing === []) {
             return;
@@ -151,6 +165,12 @@ final readonly class Vault
         }
 
         return $this->path($env.'.'.$variant.'.env', $env, $variant);
+    }
+
+    /** The committed signature file of the environment (see {@see SignatureFile}); may not exist. */
+    public function signaturePath(string $env): string
+    {
+        return $this->path($env.'.sig', $env);
     }
 
     public function publicKeyPath(string $env): string
@@ -206,7 +226,7 @@ final readonly class Vault
     {
         $entries = [];
 
-        foreach ($this->parse($path) as $entry) {
+        foreach ($this->parseLayer($path) as $entry) {
             $entries[$entry->getName()] = $this->toVaultEntry($entry, basename($path));
         }
 
@@ -279,8 +299,17 @@ final readonly class Vault
         return new VaultEntry($entry->getName(), $raw, $encrypted, $file, $entry);
     }
 
-    /** @return list<Entry> */
-    private function parse(string $path): array
+    /**
+     * Every dotenv entry of a layer file in file order (duplicates included): the one parse readLayer() and the
+     * signed manifest share, so both see exactly the same entries.
+     *
+     * @internal
+     *
+     * @return list<Entry>
+     *
+     * @throws VaultException when the file is unreadable or not valid dotenv
+     */
+    public function parseLayer(string $path): array
     {
         $content = is_file($path) ? file_get_contents($path) : false;
 
@@ -370,6 +399,11 @@ final readonly class Vault
         if ($this->exists() && ($missing = $this->missingGitignorePatterns()) !== []) {
             $problems[] = sprintf('Vault: vault/.gitignore is missing or lacks %s; private keys could be committed (generating the keys of the environment creates it).', implode(', ', $missing));
         }
+
+        if ((is_file($this->directory.'/signing.key') || is_file($this->directory.'/signing.key.age')) && $this->missingGitignorePatterns([self::SIGNING_KEY_PATTERN]) === [self::SIGNING_KEY_PATTERN]) {
+            $problems[] = 'Vault: vault/.gitignore lacks signing.key although the vault has a signing key; the plaintext key could be committed.';
+        }
+
         $keyIds = [];
         $sets = []; // effective layer sets to lint: "env" or "env/variant" => [env, variant]
 
@@ -406,7 +440,13 @@ final readonly class Vault
                 continue;
             }
 
-            $counts = array_count_values(array_map(static fn (Entry $e): string => $e->getName(), $this->parse($path)));
+            foreach (array_keys($entries) as $name) {
+                if (in_array((string) $name, self::RESERVED_NAMES, true) || KeyResolver::isKeyVariable((string) $name)) {
+                    $problems[] = sprintf('Vault: %s is defined in %s, but it can never take effect from the vault; set it in the real environment.', $name, $file);
+                }
+            }
+
+            $counts = array_count_values(array_map(static fn (Entry $e): string => $e->getName(), $this->parseLayer($path)));
 
             foreach (array_keys(array_filter($counts, static fn (int $n): bool => $n > 1)) as $name) {
                 $problems[] = sprintf('Vault: %s is defined more than once in %s (the last one wins).', $name, $file);
@@ -448,9 +488,43 @@ final readonly class Vault
             }
         }
 
-        $problems = [...$problems, ...$this->recipientsProblems($env)];
+        $problems = [...$problems, ...$this->recipientsProblems($env), ...$this->signatureProblems($env)];
 
         return [...$problems, ...$this->publicChainProblems(array_values($sets), $config->prefixes, $allowedReferences)];
+    }
+
+    /**
+     * Signature files that cannot be parsed (a verifier would call them Invalid).
+     *
+     * @return list<string>
+     */
+    private function signatureProblems(?string $only): array
+    {
+        $paths = glob($this->directory.'/*.sig') ?: [];
+        sort($paths);
+        $problems = [];
+
+        foreach ($paths as $path) {
+            $env = substr(basename($path), 0, -strlen('.sig'));
+
+            if (! self::isValidName($env) || $env === 'default') {
+                $problems[] = sprintf('Vault: %s is not a valid signature file name ({env}.sig).', basename($path));
+
+                continue;
+            }
+
+            if ($only !== null && $env !== $only) {
+                continue;
+            }
+
+            try {
+                SignatureFile::read($path);
+            } catch (VaultException $e) {
+                $problems[] = $e->getMessage();
+            }
+        }
+
+        return $problems;
     }
 
     /**
@@ -466,6 +540,10 @@ final readonly class Vault
 
         foreach ($paths as $path) {
             $env = substr(basename($path), 0, -strlen('.recipients.json'));
+
+            if ($env === 'signing.key') {
+                continue; // the recipients of the signing key, not of an environment (dots cannot be in env names)
+            }
 
             if (! self::isValidName($env) || $env === 'default') {
                 $problems[] = sprintf('Vault: %s is not a valid recipients manifest name ({env}.recipients.json).', basename($path));

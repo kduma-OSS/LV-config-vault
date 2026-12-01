@@ -7,6 +7,7 @@ use KDuma\ConfigVault\KeyCommand;
 use KDuma\ConfigVault\KeyEnvelope;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\PublicReferences;
 use KDuma\ConfigVault\VaultException;
 
 beforeEach(function (): void {
@@ -767,4 +768,13 @@ it('hands the stderr switch of startAsync() to the envelope', function (): void 
 
     $resolver->startAsync('local', [], false)->wait();
     expect($envelope->passStderr)->toBeFalse();
+});
+
+it('treats the signing key variables as key variables, but not the public key list', function (): void {
+    expect(KeyResolver::isKeyVariable('VAULT_SIGNING_KEY'))->toBeTrue()
+        ->and(KeyResolver::isKeyVariable('VAULT_SIGNING_KEY_COMMAND'))->toBeTrue()
+        ->and(KeyResolver::isKeyVariable('VAULT_DECRYPTION_KEY_WEB'))->toBeTrue()
+        ->and(KeyResolver::isKeyVariable('VAULT_SIGNING_PUBLIC_KEYS'))->toBeFalse()
+        ->and(KeyResolver::isKeyVariable('VAULT_SIGNATURE_MODE'))->toBeFalse()
+        ->and(PublicReferences::isKeyName('VAULT_SIGNING_KEY'))->toBeTrue();
 });

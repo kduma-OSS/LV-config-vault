@@ -50,10 +50,14 @@ final class KeyResolver
         return is_string($value) ? $value : null;
     }
 
-    /** True for the names this resolver reads keys or key commands from: VAULT_DECRYPTION_KEY and VAULT_DECRYPTION_KEY_*. */
+    /**
+     * True for the names that hold or point to a private key: VAULT_DECRYPTION_KEY, VAULT_DECRYPTION_KEY_* and the
+     * signing key's VAULT_SIGNING_KEY, VAULT_SIGNING_KEY_* (VAULT_SIGNING_PUBLIC_KEYS is public and not matched).
+     */
     public static function isKeyVariable(string $name): bool
     {
-        return $name === 'VAULT_DECRYPTION_KEY' || str_starts_with($name, 'VAULT_DECRYPTION_KEY_');
+        return $name === 'VAULT_DECRYPTION_KEY' || str_starts_with($name, 'VAULT_DECRYPTION_KEY_')
+            || $name === 'VAULT_SIGNING_KEY' || str_starts_with($name, 'VAULT_SIGNING_KEY_');
     }
 
     /** Suffix of the per-environment variables, e.g. "web-1" becomes "WEB_1". */

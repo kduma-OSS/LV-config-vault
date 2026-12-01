@@ -1,0 +1,98 @@
+<?php
+
+declare(strict_types=1);
+
+use KDuma\ConfigVault\Signing\ManifestSigner;
+use KDuma\ConfigVault\Signing\SigningKey;
+use KDuma\ConfigVault\Vault;
+use KDuma\ConfigVault\VaultException;
+
+beforeEach(function (): void {
+    $this->dir = sys_get_temp_dir().'/vault-signing-'.bin2hex(random_bytes(4));
+    mkdir($this->dir);
+    file_put_contents($this->dir.'/dev.env', "A=1\n");
+    $this->vault = new Vault($this->dir);
+    $this->vault->ensureGitignore();
+});
+
+afterEach(function (): void {
+    array_map(unlink(...), glob($this->dir.'/{,.}[!.]*', GLOB_BRACE) ?: []);
+    rmdir($this->dir);
+});
+
+it('passes an old vault without any signing file', function (): void {
+    expect($this->vault->check())->toBe([])
+        ->and($this->vault->signaturePath('dev'))->toBe($this->dir.'/dev.sig');
+});
+
+it('validates the environment of a signature path', function (): void {
+    expect(fn () => $this->vault->signaturePath('../x'))->toThrow(VaultException::class);
+});
+
+it('passes a signed vault and flags an unparseable signature file', function (): void {
+    (new ManifestSigner($this->vault))->sign('dev', SigningKey::generate());
+
+    expect($this->vault->check())->toBe([]);
+
+    file_put_contents($this->dir.'/dev.sig', '{"version":1}');
+    $problems = $this->vault->check();
+
+    expect($problems)->toHaveCount(1)->and($problems[0])->toContain('dev.sig');
+
+    file_put_contents($this->dir.'/prod.sig', 'x');
+
+    expect($this->vault->check('dev'))->toHaveCount(1)->and($this->vault->check())->toHaveCount(2);
+});
+
+it('flags reserved names defined in a layer', function (string $name): void {
+    file_put_contents($this->dir.'/default.env', "$name=x\n");
+    $problems = $this->vault->check();
+
+    expect($problems)->toHaveCount(1)->and($problems[0])->toContain($name)->toContain('default.env')->toContain('real environment');
+})->with(['VAULT_SIGNATURE_MODE', 'VAULT_SIGNING_PUBLIC_KEYS', 'VAULT_SIGNING_KEY', 'VAULT_SIGNING_KEY_COMMAND', 'VAULT_SIGNING_KEY_X']);
+
+it('requires the signing.key gitignore pattern only when a signing key exists', function (string $file): void {
+    file_put_contents($this->dir.'/'.$file, 'x');
+
+    expect($this->vault->check())->toHaveCount(1)->and($this->vault->check()[0])->toContain('signing.key');
+
+    $this->vault->ensureGitignore([Vault::SIGNING_KEY_PATTERN]);
+
+    expect($this->vault->check())->toBe([])
+        ->and(file_get_contents($this->dir.'/.gitignore'))->toContain("\nsigning.key\n");
+
+    $this->vault->ensureGitignore([Vault::SIGNING_KEY_PATTERN]);
+
+    expect(substr_count((string) file_get_contents($this->dir.'/.gitignore'), "signing.key\n"))->toBe(1);
+})->with(['signing.key', 'signing.key.age']);
+
+it('does not report signing.key.recipients.json as a bad recipients manifest', function (): void {
+    file_put_contents($this->dir.'/signing.key.recipients.json', '{"version":1}');
+    file_put_contents($this->dir.'/signing.key.age', 'x');
+    $this->vault->ensureGitignore(['signing.key']);
+
+    expect($this->vault->check())->toBe([]);
+});
+
+it('keeps an env named signing apart from the signing key files', function (): void {
+    file_put_contents($this->dir.'/signing.env', "A=1\n");
+    file_put_contents($this->dir.'/signing.key', 'x');
+    file_put_contents($this->dir.'/signing.key.age', 'x');
+    file_put_contents($this->dir.'/signing.key.recipients.json', '{}');
+    $this->vault->ensureGitignore(['signing.key']);
+    $key = SigningKey::generate();
+
+    (new ManifestSigner($this->vault))->sign('signing', $key);
+
+    expect($this->vault->environments())->toBe(['dev', 'signing'])
+        ->and($this->vault->check())->toBe([])
+        ->and($this->vault->check('signing'))->toBe([])
+        ->and(file_exists($this->dir.'/signing.sig'))->toBeTrue()
+        ->and($this->vault->variants('signing'))->toBe([]);
+});
+
+it('does not take signature files for environments', function (): void {
+    file_put_contents($this->dir.'/ghost.sig', 'x');
+
+    expect($this->vault->environments())->toBe(['dev']);
+});
