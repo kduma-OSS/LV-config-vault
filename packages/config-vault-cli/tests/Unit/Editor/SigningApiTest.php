@@ -204,6 +204,32 @@ it('answers 409 conflict when the vault changed since it was shown', function ()
         ->and($resolver->isResolved())->toBeFalse();
 });
 
+it('names the environments that were already signed when a later one changes half way through a multi-environment sign', function (): void {
+    $resolver = new SigningKeyResolver($this->dir, null, fn (string $name): ?string => $this->env[$name] ?? null);
+    $changed = false;
+    $session = new SigningSession($this->vault, TrustedKeys::fromString($this->key->publicKey()), $resolver, null, function (string $env) use (&$changed): void {
+        if ($env === 'dev' && ! $changed) {
+            $changed = true;
+            file_put_contents($this->dir.'/prod.env', "A=changed\n");
+        }
+    });
+    $api = new EditorApi($this->vault, unlock: new KeyUnlock, signing: $session);
+    [, $matrix] = sgnCall($api, '/api/matrix', null, null, 'GET');
+    [$status, $data] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev', 'prod'], ['confirmReview' => true]), $matrix['revealKey']);
+
+    expect($status)->toBe(409)
+        ->and($data['error'])->toBe('conflict')
+        ->and($data['files'])->toBe(['prod.sig'])
+        ->and($data['signed'])->toBe(['dev'])
+        ->and($data['commit'])->toBe('Commit vault/dev.sig')
+        ->and(is_file($this->dir.'/dev.sig'))->toBeTrue()
+        ->and(is_file($this->dir.'/prod.sig'))->toBeFalse();
+
+    // a plain conflict carries no such fields
+    [$status, $data] = sgnCall($api, '/api/sign', sgnBody($matrix, ['prod'], ['confirmReview' => true]), $matrix['revealKey']);
+    expect($status)->toBe(409)->and($data)->not->toHaveKey('signed');
+});
+
 it('refuses pre-existing environments without confirmation', function (): void {
     [$api, $token, , $matrix] = sgnApi($this, $this->env);
     [$status, $data] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev']), $token);

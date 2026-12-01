@@ -63,7 +63,15 @@ final class EditorApi
         } catch (SaveConflict $e) {
             return Response::json(409, ['error' => 'conflict', 'files' => $e->files]);
         } catch (SignConflict $e) {
-            return Response::json(409, ['error' => 'conflict', 'files' => array_map(static fn (string $env): string => $env.'.sig', $e->envs)]);
+            $body = ['error' => 'conflict', 'files' => array_map(static fn (string $env): string => $env.'.sig', $e->envs)];
+
+            if ($e->signed !== []) {
+                // the change was found half way: these are signed already and their .sig files need committing
+                $body['signed'] = $e->signed;
+                $body['commit'] = $this->signing?->commitHint($e->signed);
+            }
+
+            return Response::json(409, $body);
         } catch (SaveRejected $e) {
             return Response::json(422, ['error' => 'invalid', 'messages' => $e->messages]);
         } catch (VaultException $e) {

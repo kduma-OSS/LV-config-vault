@@ -48,6 +48,8 @@ final class SigningSession
         private readonly ?TrustedKeys $trusted,
         private readonly ?SigningKeyResolver $keys,
         private readonly ?SignaturePolicy $policy = null,
+        /** @var ?\Closure(string): void called after each environment is signed, still under the lock (a seam for tests: a change that lands half way through a sign) */
+        private readonly ?\Closure $afterSigned = null,
     ) {}
 
     /** The local anchor (null when unset or unusable) and the key source come from the container, as the CLI commands get them. */
@@ -304,6 +306,10 @@ final class SigningSession
                     }
 
                     unset($this->savedStale[$env]);
+
+                    if ($this->afterSigned !== null) {
+                        ($this->afterSigned)($env);
+                    }
 
                     if ($untrusted) {
                         $this->untrusted[$env] = ['kid' => $key->keyId(), 'sha256' => $expected[$env]];

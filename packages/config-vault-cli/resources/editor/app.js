@@ -3664,7 +3664,8 @@
       return;
     }
     if (status === 409) {
-      toast('The vault changed since you last looked. It was reloaded: review it and sign again.', true);
+      const done = json && Array.isArray(json.signed) && json.signed.length ? ' Already signed: ' + json.signed.join(', ') + (json.commit ? ' \u2014 ' + json.commit : '') + '.' : '';
+      toast('The vault changed since you last looked. It was reloaded: review it and sign again.' + done, true);
       await refreshMatrix();
       return;
     }
