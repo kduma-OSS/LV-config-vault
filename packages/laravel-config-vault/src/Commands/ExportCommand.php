@@ -106,6 +106,13 @@ class ExportCommand extends VaultCommand
         (new Factory(new OutputStyle($this->input, $raw instanceof ConsoleOutputInterface ? $raw->getErrorOutput() : $raw)))->error($line);
     }
 
+    /** stdout is the export: the note before a key command may prompt goes to stderr. */
+    #[\Override]
+    protected function noteLine(string $line): void
+    {
+        $this->output->getErrorStyle()->writeln($line);
+    }
+
     private function requireOrVerifySignature(string $env, Vault $vault): void
     {
         if (! $this->option('require-signature')) {

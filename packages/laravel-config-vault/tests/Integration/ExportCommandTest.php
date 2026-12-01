@@ -402,3 +402,20 @@ it('fails --public when a selected entry references an encrypted one', function 
         ->and($stdout.$stderr)->toContain('VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle')
         ->and($stdout.$stderr)->not->toContain('hunter');
 });
+
+it('notes the key command on stderr: stdout is only the export', function (): void {
+    Env::getRepository()->set('VAULT_DECRYPTION_KEY_COMMAND_STAGING', 'echo '.escapeshellarg($this->pair->secretKey()));
+
+    app()->forgetInstance(KeyResolver::class); // no key memoized by an earlier test
+
+    try {
+        [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging']);
+
+        expect($code)->toBe(0)
+            ->and($stdout)->toContain('DB_PASSWORD="hunter 2"')->not->toContain('Resolving')
+            ->and(array_filter(explode("\n", trim($stdout)), static fn (string $line): bool => preg_match('/^[A-Z_]+=/', $line) !== 1))->toBe([]) // only dotenv lines
+            ->and($stderr)->toContain('Resolving the private key for staging…');
+    } finally {
+        Env::getRepository()->clear('VAULT_DECRYPTION_KEY_COMMAND_STAGING');
+    }
+});

@@ -128,8 +128,14 @@ abstract class VaultCommand extends Command
         $resolver = $this->resolver();
 
         if (! $resolver->isResolved($env) && $resolver->mayPrompt($env)) {
-            $this->line(OutputSafe::message(sprintf('Resolving the private key for %s… the terminal or YubiKey may ask for a PIN or touch.', $env)));
+            $this->noteLine(OutputSafe::message(sprintf('Resolving the private key for %s… the terminal or YubiKey may ask for a PIN or touch.', $env)));
         }
+    }
+
+    /** An informational line; a command whose stdout is data writes it elsewhere. */
+    protected function noteLine(string $line): void
+    {
+        $this->line($line);
     }
 
     protected function exporter(?Vault $vault = null): Exporter
