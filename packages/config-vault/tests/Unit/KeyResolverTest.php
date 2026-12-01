@@ -778,3 +778,45 @@ it('treats the signing key variables as key variables, but not the public key li
         ->and(KeyResolver::isKeyVariable('VAULT_SIGNATURE_MODE'))->toBeFalse()
         ->and(PublicReferences::isKeyName('VAULT_SIGNING_KEY'))->toBeTrue();
 });
+
+describe('live stderr', function (): void {
+    $key = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdE'; // 43 characters, as the vault key
+
+    it('redacts key material in the pass-through, also split across chunks', function () use ($key): void {
+        $shown = '';
+        $command = KeyCommand::start('local', '{ printf "seed is %s" '.escapeshellarg(substr($key, 0, 20)).'; sleep 0.1; printf "%s and AGE-SECRET-KEY-1QQQQQQQQQQQQQQ done\n" '.escapeshellarg(substr($key, 20)).'; printf "tail %s" '.escapeshellarg($key).'; } >&2', 'X', sys_get_temp_dir(), 10, stderrSink: function (string $text) use (&$shown): void {
+            $shown .= $text;
+        });
+        $command->wait();
+
+        expect(strlen($key))->toBe(43)
+            ->and($shown)->not->toContain(substr($key, 0, 20))->not->toContain(substr($key, 20))->not->toContain('QQQQQQ')
+            ->and($shown)->toContain('seed is [redacted] and [redacted] done')->toEndWith('tail [redacted]');
+    });
+
+    it('shows a prompt without a newline promptly, also one that ends in a word', function (): void {
+        $shown = '';
+        $command = KeyCommand::start('local', '{ printf "Enter PIN: "; sleep 1; printf "Touch key"; sleep 2; } >&2', 'X', sys_get_temp_dir(), 10, stderrSink: function (string $text) use (&$shown): void {
+            $shown .= $text;
+        });
+
+        $deadline = microtime(true) + 0.7;
+
+        while (microtime(true) < $deadline) {
+            $command->running();
+            usleep(20_000);
+        }
+
+        expect($shown)->toBe('Enter PIN: '); // shown while the command still waits, not at its end
+
+        $deadline = microtime(true) + 1.0;
+
+        while (microtime(true) < $deadline) {
+            $command->running();
+            usleep(20_000);
+        }
+
+        expect($shown)->toBe('Enter PIN: Touch key'); // held for a moment, then shown
+        $command->stop();
+    });
+});

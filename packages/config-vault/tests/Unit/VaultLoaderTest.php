@@ -251,3 +251,16 @@ it('loads and exports the same effective definition before and after a structure
     'parked default leaves active base and variant definitions' => [['shared'], ['base' => 'base', 'web' => 'variant', 'qa' => null]],
     'all definitions parked omit the name completely' => [['shared', 'base', 'variant'], ['base' => null, 'web' => null, 'qa' => null]],
 ]);
+
+it('loads the frozen bytes of a vault that changed on disk after the freeze', function (): void {
+    ($this->write)('production.env', "A=frozen\nB=1\n");
+    $frozen = (new Vault($this->dir))->frozen();
+
+    ($this->write)('production.env', "A=swapped\nB=1\nC=new\n");
+
+    $loaded = (new VaultLoader($frozen, $this->repo))->load('production', null);
+
+    expect($loaded)->toBe(['A', 'B'])
+        ->and($this->repo->get('A'))->toBe('frozen')
+        ->and($this->repo->get('C'))->toBeNull();
+});

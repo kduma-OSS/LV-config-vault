@@ -39,6 +39,8 @@ final readonly class VaultWriter
      */
     public function prepare(string $env, string $name, bool $plain, ?string $variant, bool $create = false, bool $expression = false): string
     {
+        $this->vault->assertWritable();
+
         if (! Vault::isValidVariableName($name)) {
             throw new VaultException('Invalid key name, expected /^[A-Z_][A-Z0-9_]*$/.');
         }

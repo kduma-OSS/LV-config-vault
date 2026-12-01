@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\Signing\Manifest;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
@@ -137,4 +138,46 @@ it('puts every layer the loader can load into the manifest, also under a path wi
     }
 
     rmdir($dir);
+});
+
+it('builds from the frozen bytes whatever happens on disk afterwards, and equals the live manifest', function (): void {
+    file_put_contents($this->dir.'/default.env', "A=1\n");
+    file_put_contents($this->dir.'/dev.env', "B=old\n");
+    file_put_contents($this->dir.'/dev.eu.env', "C=old\n");
+    file_put_contents($this->dir.'/dev.public.key', KeyPair::generate()->publicKey()."\n");
+    file_put_contents($this->dir.'/config.json', '{}');
+    file_put_contents($this->dir.'/dev.decrypt.key', 'private');
+
+    $live = new Vault($this->dir);
+    $frozen = $live->frozen();
+    $before = Manifest::build($live, 'dev');
+
+    expect(Manifest::build($frozen, 'dev'))->toBe($before)
+        ->and($frozen->isFrozen())->toBeTrue()
+        ->and($live->isFrozen())->toBeFalse();
+
+    file_put_contents($this->dir.'/dev.env', "B=NEW\n");
+    file_put_contents($this->dir.'/dev.us.env', "D=added\n");
+    unlink($this->dir.'/dev.eu.env');
+    file_put_contents($this->dir.'/config.json', '{"public":{"prefixes":["X_"]}}');
+    file_put_contents($this->dir.'/dev.recipients.json', '{}');
+
+    expect(Manifest::build($frozen, 'dev'))->toBe($before)
+        ->and(Manifest::build($live, 'dev'))->not->toBe($before)
+        ->and($frozen->entries('dev', 'eu')['C']->rawValue)->toBe('old')
+        ->and($frozen->entries('dev', null)['B']->rawValue)->toBe('old')
+        ->and($frozen->variants('dev'))->toBe(['eu'])
+        ->and($frozen->config()->prefixes)->toBe(Vault::PUBLIC_PREFIXES)
+        ->and($frozen->publicKey('dev'))->toBe(trim((string) file_get_contents($this->dir.'/dev.public.key')))
+        ->and($frozen->readFile($this->dir.'/dev.decrypt.key'))->toBeNull() // private keys are not captured
+        ->and($frozen->environments())->toBe(['dev'])
+        ->and($frozen->exists())->toBeTrue();
+});
+
+it('refuses to write through a frozen vault', function (): void {
+    file_put_contents($this->dir.'/dev.env', "A=1\n");
+    $frozen = (new Vault($this->dir))->frozen();
+
+    expect(fn () => $frozen->ensureGitignore())->toThrow(LogicException::class)
+        ->and(file_exists($this->dir.'/.gitignore'))->toBeFalse();
 });

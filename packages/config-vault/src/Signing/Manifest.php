@@ -33,7 +33,7 @@ final readonly class Manifest
             throw VaultException::invalidName('environment', $env);
         }
 
-        $paths = [...(is_file($vault->defaultPath()) ? [$vault->defaultPath()] : []), ...$vault->environmentLayerPaths($env)];
+        $paths = [...($vault->readFile($vault->defaultPath()) !== null ? [$vault->defaultPath()] : []), ...$vault->environmentLayerPaths($env)];
         $layers = [];
 
         foreach ($paths as $path) {
@@ -48,15 +48,15 @@ final readonly class Manifest
             $layers[] = ['file' => basename($path), 'entries' => $entries];
         }
 
-        $publicKey = self::read($vault->publicKeyPath($env));
+        $publicKey = $vault->readFile($vault->publicKeyPath($env));
 
         try {
             return self::PREFIX.json_encode([
                 'env' => $env,
                 'layers' => $layers,
-                'config_sha256' => self::hashOf(self::read($vault->directory().'/'.Vault::CONFIG_FILE)),
+                'config_sha256' => self::hashOf($vault->readFile($vault->directory().'/'.Vault::CONFIG_FILE)),
                 'public_key_sha256' => $publicKey === null ? null : hash('sha256', trim($publicKey)),
-                'recipients_sha256' => self::hashOf(self::read($vault->recipientsPath($env))),
+                'recipients_sha256' => self::hashOf($vault->readFile($vault->recipientsPath($env))),
             ], self::JSON_FLAGS);
         } catch (\JsonException) {
             // Everything that goes in is ASCII (layer names are validated, the rest is hashed or base64), so this is a backstop.
@@ -74,20 +74,5 @@ final readonly class Manifest
     private static function hashOf(?string $content): ?string
     {
         return $content === null ? null : hash('sha256', str_replace("\r\n", "\n", $content));
-    }
-
-    private static function read(string $path): ?string
-    {
-        if (! file_exists($path)) {
-            return null;
-        }
-
-        $content = is_file($path) ? @file_get_contents($path) : false;
-
-        if ($content === false) {
-            throw VaultException::invalidFile(basename($path), 'cannot read file');
-        }
-
-        return $content;
     }
 }

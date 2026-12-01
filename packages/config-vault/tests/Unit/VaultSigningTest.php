@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use KDuma\ConfigVault\Recipients;
 use KDuma\ConfigVault\Signing\ManifestSigner;
 use KDuma\ConfigVault\Signing\SigningKey;
 use KDuma\ConfigVault\Vault;
@@ -66,19 +67,55 @@ it('requires the signing.key gitignore pattern only when a signing key exists', 
     expect(substr_count((string) file_get_contents($this->dir.'/.gitignore'), "signing.key\n"))->toBe(1);
 })->with(['signing.key', 'signing.key.age']);
 
-it('does not report signing.key.recipients.json as a bad recipients manifest', function (): void {
-    file_put_contents($this->dir.'/signing.key.recipients.json', '{"version":1}');
-    file_put_contents($this->dir.'/signing.key.age', 'x');
+/** A signing.key.recipients.json for the envelope, as `config-vault access` writes it. */
+function signingManifest(string $dir, string $envelope, ?string $hash = null, int $recipients = 1): void
+{
+    file_put_contents($dir.'/signing.key.age', $envelope);
+    file_put_contents($dir.'/signing.key.recipients.json', json_encode([
+        'version' => 1,
+        'envelope_sha256' => $hash ?? Recipients::hashOf($envelope),
+        'recipients' => array_combine(array_map(static fn (int $i): string => 'r'.$i, range(1, $recipients)), array_map(static fn (int $i): string => 'age1'.str_repeat('q', 10 + $i), range(1, $recipients))),
+    ], JSON_UNESCAPED_SLASHES));
+}
+
+it('accepts a consistent signing.key.recipients.json', function (): void {
+    signingManifest($this->dir, 'x');
     $this->vault->ensureGitignore(['signing.key']);
 
     expect($this->vault->check())->toBe([]);
+});
+
+it('reports a signing.key.recipients.json that is not valid', function (): void {
+    file_put_contents($this->dir.'/signing.key.recipients.json', '{"version":1');
+    file_put_contents($this->dir.'/signing.key.age', 'x');
+    $this->vault->ensureGitignore(['signing.key']);
+
+    expect($this->vault->check())->toHaveCount(1)->and($this->vault->check()[0])->toContain('signing.key.recipients.json')->toContain('not valid JSON');
+});
+
+it('reports a signing.key.recipients.json whose envelope does not match', function (): void {
+    signingManifest($this->dir, 'x', hash: str_repeat('0', 64));
+    $this->vault->ensureGitignore(['signing.key']);
+
+    $problems = $this->vault->check();
+
+    expect($problems)->toHaveCount(1)
+        ->and($problems[0])->toContain('signing.key.age changed outside config-vault access')->toContain('config-vault access sync signing.key');
+});
+
+it('reports a signing.key.recipients.json without signing.key.age', function (): void {
+    signingManifest($this->dir, 'x');
+    unlink($this->dir.'/signing.key.age');
+    $this->vault->ensureGitignore(['signing.key']);
+
+    expect($this->vault->check())->toHaveCount(1)->and($this->vault->check()[0])->toContain('signing.key.age does not')->toContain('signing.key');
 });
 
 it('keeps an env named signing apart from the signing key files', function (): void {
     file_put_contents($this->dir.'/signing.env', "A=1\n");
     file_put_contents($this->dir.'/signing.key', 'x');
     file_put_contents($this->dir.'/signing.key.age', 'x');
-    file_put_contents($this->dir.'/signing.key.recipients.json', '{}');
+    signingManifest($this->dir, 'x');
     $this->vault->ensureGitignore(['signing.key']);
     $key = SigningKey::generate();
 

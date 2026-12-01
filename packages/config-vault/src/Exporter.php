@@ -126,14 +126,15 @@ final readonly class Exporter
         $names = (new VaultLoader($this->vault, $repository, $needsKey && ! $public ? $this->keys : null))->load($env, $variant);
 
         // names the environment already defines are not loaded, the application sees the environment value
+        // (never a reserved name: a layer declaring VAULT_SIGNING_KEY must not make the real seed printable)
         foreach ($entries as $name => $entry) {
-            if ($this->environment?->has((string) $name) === true) {
+            if ($this->environment?->has((string) $name) === true && ! Vault::isReservedName((string) $name)) {
                 $names[] = (string) $name;
             }
         }
 
         foreach ($names as $name) {
-            if (! $matches($name)) {
+            if (! $matches($name) || Vault::isReservedName($name)) {
                 continue;
             }
 

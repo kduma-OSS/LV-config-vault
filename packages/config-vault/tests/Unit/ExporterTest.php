@@ -388,3 +388,14 @@ describe('public mode', function (): void {
         expect(json_decode(($this->pub)()->render('production', null, ['VITE_'], 'json'), true))->toBe(['VITE_DSN' => 'pw']);
     });
 });
+
+it('never prints a reserved name, not even from the real environment', function (): void {
+    $seed = KeyPair::generate()->secretKey();
+    ($this->write)("VAULT_SIGNING_KEY=x\nVAULT_DECRYPTION_KEY=y\nVAULT_SIGNATURE_MODE=off\nPLAIN=1\n");
+
+    foreach (['json', 'dotenv'] as $format) {
+        $output = ($this->export)(['VAULT_SIGNING_KEY' => $seed, 'VAULT_DECRYPTION_KEY' => $seed, 'VAULT_SIGNATURE_MODE' => 'enforce'], [], $format);
+
+        expect($output)->not->toContain($seed)->not->toContain('VAULT_')->toContain('PLAIN');
+    }
+});
