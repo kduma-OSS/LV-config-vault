@@ -49,6 +49,7 @@ final class TuiSession
         bool $interruptible = true,
         bool $mouse = false,
         ?\Closure $sign = null,
+        ?\Closure $betweenLoads = null,
     ) {
         $this->clock = new Clock;
         $this->tty = new FakeTty([], $columns, $rows, interruptible: $interruptible);
@@ -72,6 +73,7 @@ final class TuiSession
                 }
             } : null,
             $sign?->__invoke($this->screen),
+            $betweenLoads,
         );
     }
 

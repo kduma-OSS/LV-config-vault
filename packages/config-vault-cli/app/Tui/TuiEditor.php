@@ -12,6 +12,7 @@ use App\Editor\SavePlan;
 use App\Editor\SaveRejected;
 use App\Editor\SaveResult;
 use App\Matrix\CellState;
+use App\Matrix\Matrix;
 use App\Matrix\MatrixCell;
 use App\Matrix\MatrixColumn;
 use App\Matrix\VaultMatrix;
@@ -61,8 +62,10 @@ final class TuiEditor
         private readonly \Closure $persist,
         private readonly ?\Closure $reveal = null,
         private readonly ?SignAction $sign = null,
+        /** @var ?\Closure(): void called between building the matrix and re-reading the manifest hashes (a seam for tests: a change that lands right then) */
+        private readonly ?\Closure $betweenLoads = null,
     ) {
-        $this->model = new MatrixModel(VaultMatrix::build($vault));
+        $this->model = new MatrixModel($this->load());
         $this->view = new MatrixView($this->model);
 
         if ($sign !== null) {
@@ -1148,7 +1151,7 @@ final class TuiEditor
     private function reload(): void
     {
         $previous = $this->model->matrix->layout();
-        $this->model->replace(VaultMatrix::build($this->vault));
+        $this->model->replace($this->load());
         $current = $this->model->matrix->layout();
         $changed = ($previous['etag'] ?? null) !== ($current['etag'] ?? null)
             || ($previous['document'] ?? null) !== ($current['document'] ?? null);
@@ -1157,7 +1160,35 @@ final class TuiEditor
         if ($rejected !== []) {
             $this->problems($rejected);
         }
-        $this->sign?->refresh();
+    }
+
+    /**
+     * Builds the matrix and, with a SignAction, hands it the manifest hashes of the same files: the hashes are read before and after the
+     * build and the build is repeated while they differ (a few times). The hashes kept are the ones read before, so even when the files
+     * keep changing the grid is at least as new as the hashes, and a later sign finds a conflict instead of vouching for content never shown.
+     */
+    private function load(): Matrix
+    {
+        if ($this->sign === null) {
+            return VaultMatrix::build($this->vault);
+        }
+
+        for ($attempt = 1; ; $attempt++) {
+            $before = $this->sign->currentHashes();
+            $matrix = VaultMatrix::build($this->vault);
+
+            if ($this->betweenLoads !== null) {
+                ($this->betweenLoads)();
+            }
+
+            if ($attempt >= 3 || $before === $this->sign->currentHashes()) {
+                break;
+            }
+        }
+
+        $this->sign->refresh($before);
+
+        return $matrix;
     }
 
     private function conflict(SaveConflict $e): void

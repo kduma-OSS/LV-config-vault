@@ -61,17 +61,21 @@ final class SignAction
         $this->attention = $this->session->attention();
     }
 
-    /** Recomputes the cached state and the manifest hashes from the files. Call it exactly when the editor's matrix is (re)loaded. */
-    public function refresh(): void
+    /** The manifest hashes on disk right now. The editor reads them around building the matrix so that both describe the same files. @return array<string, string> */
+    public function currentHashes(): array
     {
-        $this->refreshState();
-        $this->hashes = [];
+        return $this->session->manifestHashes();
+    }
 
-        foreach ($this->session->states() as $env => $state) {
-            if ($state['sha256'] !== null) {
-                $this->hashes[$env] = $state['sha256'];
-            }
-        }
+    /**
+     * Recomputes the cached state, and takes the manifest hashes the grid showed. Call it exactly when the editor's matrix is (re)loaded.
+     *
+     * @param  ?array<string, string>  $hashes  the hashes read before the matrix was built (see TuiEditor::load()); null: read now
+     */
+    public function refresh(?array $hashes = null): void
+    {
+        $this->hashes = $hashes ?? $this->currentHashes();
+        $this->refreshState();
     }
 
     /** @return list<string> the environments this session's save made unsigned (cached, see refresh()) */
@@ -138,16 +142,27 @@ final class SignAction
             return false;
         }
 
-        $envs = $this->attention['session'];
-        $preexisting = $this->attention['preexisting'];
+        // the state may have moved since the grid was loaded (a pull, another process): read it again, but sign only what the grid showed
+        $this->refreshState();
+        $candidates = [...$this->attention['session'], ...$this->attention['preexisting'], ...$this->attention['untrusted']];
+        $current = $this->session->manifestHashes();
 
-        if ($envs === [] && $preexisting === []) {
-            $screen->status('Everything is signed.'.($this->session->verified() ? '' : ' (unverified: set VAULT_SIGNING_PUBLIC_KEYS to check the signatures)'));
+        foreach ($candidates as $env) {
+            if (($this->hashes[$env] ?? null) !== ($current[$env] ?? null)) {
+                // changed since the grid showed it, or not shown at all (a new environment): never reviewed, so a reload comes first
+                $screen->status('The vault changed on disk since you last looked; review and press V again.', Screen::ERROR);
+
+                return true;
+            }
+        }
+
+        if ($candidates === []) {
+            $screen->status($this->session->verified() ? 'Everything is signed.' : 'All environments are in step with their signatures (unverified: set VAULT_SIGNING_PUBLIC_KEYS to check them).');
 
             return false;
         }
 
-        $candidates = [...$envs, ...$preexisting];
+        $untrusted = $this->attention['untrusted'];
         $required = $this->session->reviewRequired($candidates);
         $confirmed = false;
 
@@ -165,7 +180,7 @@ final class SignAction
         $envs = $candidates;
 
         if ($envs === []) {
-            $screen->status('Nothing was signed.');
+            $screen->status($this->untrustedNote(array_intersect($required, $untrusted)) ?? 'Nothing was signed.', Screen::WARNING);
 
             return false;
         }
@@ -195,8 +210,18 @@ final class SignAction
     {
         try {
             $result = $this->session->sign($envs, $expected, confirmReview: $confirmed);
-        } catch (SignConflict) {
-            $screen->status('The vault changed on disk since you last looked; review and press V again.', Screen::ERROR);
+        } catch (SignConflict $e) {
+            if ($e->signed !== []) {
+                // the change was found half way: these are signed, and the user has to know to commit them (too long for the status line)
+                $screen->show('Partly signed', [
+                    'The vault changed on disk while signing; already signed: '.OutputSafe::clean(implode(', ', $e->signed)).'.',
+                    $this->session->commitHint($e->signed).'.',
+                    '',
+                    'Review the changes and press V again for the rest.',
+                ], null, [Style::YELLOW], ['Close' => Key::ENTER]);
+            }
+
+            $screen->status('The vault changed on disk since you last looked; review and press V again.'.($e->signed === [] ? '' : sprintf(' Already signed: %s — %s', implode(', ', $e->signed), $this->session->commitHint($e->signed))), Screen::ERROR);
 
             return true;
         } catch (VaultException $e) {
@@ -222,6 +247,27 @@ final class SignAction
         $screen->status(sprintf('Signed %s as %s — %s', implode(', ', $names), substr((string) $result['kid'], 0, 8), $this->session->commitHint($names)), $result['warning'] !== null ? Screen::WARNING : Screen::INFO);
 
         return false;
+    }
+
+    /**
+     * "dev is signed by a key outside VAULT_SIGNING_PUBLIC_KEYS (ab12cd34); add the key to the anchor or sign again after review.", null when none of $envs is that.
+     *
+     * @param  array<int|string, string>  $envs
+     */
+    private function untrustedNote(array $envs): ?string
+    {
+        $keys = array_intersect_key($this->session->untrustedKeys(), array_flip($envs));
+
+        if ($keys === []) {
+            return null;
+        }
+
+        $parts = [];
+        foreach ($keys as $env => $kid) {
+            $parts[] = sprintf('%s is signed by a key outside VAULT_SIGNING_PUBLIC_KEYS (%s)', $env, substr($kid, 0, 8));
+        }
+
+        return OutputSafe::clean(implode('; ', $parts)).'; add the key to the anchor or sign again after review.';
     }
 
     /**

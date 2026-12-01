@@ -33,7 +33,7 @@ afterEach(function (): void {
 });
 
 /** @return array{s: S, session: SigningSession, key: SigningKey, dir: string, keys: SigningKeyResolver, access: ?KeyAccess} */
-function signRig(array $variables = [], array $signFirst = ['staging', 'production'], bool $verified = true, ?Closure $brokers = null, ?Closure $envelope = null, bool $sign = true, bool $keyInEnv = true): array
+function signRig(array $variables = [], array $signFirst = ['staging', 'production'], bool $verified = true, ?Closure $brokers = null, ?Closure $envelope = null, bool $sign = true, bool $keyInEnv = true, ?Closure $betweenLoads = null): array
 {
     $dir = TuiVault::seed([], ['production']);
     $key = SigningKey::generate();
@@ -53,7 +53,7 @@ function signRig(array $variables = [], array $signFirst = ['staging', 'producti
         $rig['access'] = new KeyAccess($screen, static fn ($target): string => 'Unlocking '.$target->displayName().' on the terminal.', null, $brokers ?? static fn (): ?PromptBroker => null);
 
         return new SignAction($session, $rig['access'], $keys);
-    } : null);
+    } : null, betweenLoads: $betweenLoads === null ? null : static fn () => $betweenLoads($dir));
 
     return $rig;
 }
@@ -347,9 +347,10 @@ it('does not call a saved environment this session\'s once it changed on disk ag
     $before = (string) file_get_contents($dir.'/staging.sig'); // the setup's signature, of the state before the save
     $s->keys(signSave($s), SIGN_NO, $s->step(function () use ($dir): void {
         file_put_contents($dir.'/staging.env', "PULLED=1\n", FILE_APPEND);
-    }), S::SIGN, $s->snap($warning), B::ENTER, B::ENTER, $s->snap($declined), S::QUIT);
+    }), S::SIGN, $s->snap($changed), S::SIGN, $s->snap($warning), B::ENTER, B::ENTER, $s->snap($declined), S::QUIT);
 
     expect($s->run())->toBe(0)
+        ->and($changed)->toContain('The vault changed on disk since you last looked; review and press V again.')
         ->and($warning)->toContain('staging was not validly signed and not changed by a save of this editor')
         ->and($declined)->not->toContain('Signed staging')
         ->and($rig['session']->states()['staging']['good'])->toBeFalse()
@@ -362,7 +363,7 @@ it('does not call a saved environment this session\'s once it changed on disk ag
     $dir = $rig['dir'];
     $s->keys(signSave($s), SIGN_NO, $s->step(function () use ($dir): void {
         file_put_contents($dir.'/staging.env', "PULLED=1\n", FILE_APPEND);
-    }), S::SIGN, B::ENTER, S::YES, $s->snap($done), S::QUIT);
+    }), S::SIGN, $s->snap($done), S::QUIT);
 
     expect($s->run())->toBe(0)
         ->and($done)->toContain('The vault changed on disk since you last looked; review and press V again.')
@@ -378,9 +379,9 @@ it('treats a change behind the editor\'s back as one that needs the review, not 
     }), S::SIGN, $s->snap($ask), S::QUIT);
     $s->run();
 
-    // the editor does not even know about it until it reloads: nothing to sign, and quitting does not nag
-    expect($ask)->toContain('Everything is signed.');
-    $rig['session']->attention();
+    // V looks again: the change is not an all-clear, it is a conflict (the grid is reloaded; the next V asks for the review)
+    expect($ask)->toContain('The vault changed on disk since you last looked')
+        ->and($ask)->not->toContain('Everything is signed.');
     expect($rig['session']->attention()['session'])->toBe([])
         ->and($rig['session']->attention()['preexisting'])->toBe(['production']);
 });
@@ -419,4 +420,92 @@ it('warns when the key is not in the trust anchor, in the status line and the fo
         ->and($done)->toContain('Signed production, staging as '.substr($other->keyId(), 0, 8))
         ->and($done)->toContain('untrusted key: production, staging')
         ->and($session->attention()['untrusted'])->toBe(['production', 'staging']);
+});
+
+it('reloads when V finds an environment the grid never showed (added by another process), and then gets on', function (): void {
+    $rig = signRig();
+    $s = $rig['s'];
+    $dir = $rig['dir'];
+    $s->keys($s->step(function () use ($dir): void {
+        file_put_contents($dir.'/extra.env', "X=1\n");
+    }), S::SIGN, $s->snap($first), S::SIGN, $s->snap($second), S::QUIT);
+    $s->run();
+
+    expect($first)->toContain('The vault changed on disk since you last looked')
+        ->and($second)->toContain('extra was not validly signed')
+        ->and($second)->not->toContain('The vault changed on disk');
+});
+
+it('does not call it all signed without a trust anchor, nor while a signature is by a key the anchor lacks', function (): void {
+    $rig = signRig(verified: false);
+    $s = $rig['s'];
+    $s->keys(S::SIGN, $s->snap($unverified), S::QUIT);
+    $s->run();
+
+    expect($unverified)->toContain('All environments are in step with their signatures (unverified: set VAULT_SIGNING_PUBLIC_KEYS to check them)')
+        ->and($unverified)->not->toContain('Everything is signed');
+
+    $dir = TuiVault::seed([], ['production']);
+    $key = SigningKey::generate();
+    $other = SigningKey::generate();
+    $keys = new SigningKeyResolver($dir, null, static fn (string $name): ?string => $name === 'VAULT_SIGNING_KEY' ? $other->seed() : null, 20);
+    $session = new SigningSession(new Vault($dir), TrustedKeys::fromString($key->publicKey()), $keys);
+    $s = new S($dir, sign: static fn (Screen $screen): SignAction => new SignAction($session, new KeyAccess($screen, static fn ($t): string => 'x', null, static fn (): ?PromptBroker => null), $keys));
+    // sign with the other key, then V again: re-signing needs the review, and declined it says why nothing is all-clear
+    $s->keys(S::SIGN, B::ENTER, S::YES, B::ENTER, S::SIGN, B::ENTER, B::ESC, $s->snap($untrusted), S::QUIT);
+    $s->run();
+
+    expect($untrusted)->toContain('is signed by a key outside VAULT_SIGNING_PUBLIC_KEYS ('.substr($other->keyId(), 0, 8).')')
+        ->toContain('add the key to the anchor or sign again after review')
+        ->and($untrusted)->not->toContain('Everything is signed');
+});
+
+it('says which environments were already signed when a later one changes during a multi-environment sign', function (): void {
+    $dir = TuiVault::seed([], ['production']);
+    $key = SigningKey::generate();
+    $keys = new SigningKeyResolver($dir, null, static fn (string $name): ?string => $name === 'VAULT_SIGNING_KEY' ? $key->seed() : null, 20);
+    $once = false;
+    $session = new SigningSession(new Vault($dir), TrustedKeys::fromString($key->publicKey()), $keys, null, function (string $env) use ($dir, &$once): void {
+        if ($env === 'production' && ! $once) {
+            $once = true;
+            file_put_contents($dir.'/staging.env', "LATE=1\n", FILE_APPEND);
+        }
+    });
+    $s = new S($dir, sign: static fn (Screen $screen): SignAction => new SignAction($session, new KeyAccess($screen, static fn ($t): string => 'x', null, static fn (): ?PromptBroker => null), $keys));
+    $s->keys(S::SIGN, B::ENTER, S::YES, $s->snap($view), B::ENTER, $s->snap($done), S::QUIT);
+    $s->run();
+
+    expect($view)->toContain('already signed: production')->toContain('Commit vault/production.sig')
+        ->and($done)->toContain('The vault changed on disk since you last looked')->toContain('Already signed: production')
+        ->and($session->states()['production']['good'])->toBeTrue()
+        ->and($session->states()['staging']['good'])->toBeFalse();
+});
+
+it('binds the grid and the signing hashes to the same files: a change while the matrix loads is retried, and never left half-known', function (): void {
+    // one change between the build and the second read of the hashes: the load is repeated and V works from a consistent snapshot
+    $changes = 0;
+    $rig = signRig(betweenLoads: function (string $dir) use (&$changes): void {
+        if ($changes++ === 0) {
+            file_put_contents($dir.'/staging.env', "ONCE=1\n", FILE_APPEND);
+        }
+    });
+    $s = $rig['s'];
+    $s->keys(S::SIGN, $s->snap($ask), S::QUIT);
+    $s->run();
+
+    expect($changes)->toBe(2)
+        ->and($ask)->toContain('staging was not validly signed')
+        ->and($ask)->not->toContain('The vault changed on disk');
+
+    // files that never settle: the hashes kept are those read before the build, so the grid is at least as new as they are, and V refuses
+    $changes = 0;
+    $rig = signRig(betweenLoads: function (string $dir) use (&$changes): void {
+        file_put_contents($dir.'/staging.env', 'CHURN'.++$changes."=1\n", FILE_APPEND);
+    });
+    $s = $rig['s'];
+    $s->keys(S::SIGN, $s->snap($stale), S::QUIT);
+    $s->run();
+
+    expect($changes)->toBe(6)
+        ->and($stale)->toContain('The vault changed on disk since you last looked');
 });

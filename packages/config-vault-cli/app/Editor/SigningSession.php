@@ -262,6 +262,22 @@ final class SigningSession
         return $hashes;
     }
 
+    /** @return array<string, string> environment => key id, for the environments signed here with a key the anchor lacks (and not changed since) */
+    public function untrustedKeys(): array
+    {
+        $keys = [];
+
+        foreach ($this->states() as $env => $state) {
+            $env = (string) $env; // an environment named 42 is an int key
+
+            if (! $state['good'] && $this->untrustedNow($env, $state['sha256'])) {
+                $keys[$env] = $this->untrusted[$env]['kid'];
+            }
+        }
+
+        return $keys;
+    }
+
     /**
      * @return array{session: list<string>, preexisting: list<string>, untrusted: list<string>} environments that are not good: saved by this editor / already so (or changed behind the editor's back) / signed here by a key the anchor lacks
      */
