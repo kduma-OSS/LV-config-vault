@@ -12,8 +12,10 @@ use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use KDuma\ConfigVault\VaultLoader;
+use KDuma\LaravelConfigVault\Commands\OutputSafe;
 use Symfony\Component\Console\Input\ArgvInput;
 use Symfony\Component\Console\Output\ConsoleOutput;
+use Symfony\Component\Console\Output\OutputInterface;
 
 /**
  * Laravel boot policy of the vault: which commands and environments load it, how errors are reported.
@@ -137,6 +139,10 @@ final class VaultBootstrapper
                 $vault->assertLoadable($env, $variant);
             }
 
+            if (! self::signatureAllowsLoad($vault, $env, $soft, $console)) {
+                return;
+            }
+
             $keys = $soft || self::truthy('VAULT_SKIP_ENCRYPTED') ? null : $app->make(KeyResolver::class);
 
             $loaded = (new VaultLoader($vault, Env::getRepository(), $keys))->load($env, $variant);
@@ -148,6 +154,51 @@ final class VaultBootstrapper
         } catch (VaultException $e) {
             self::writeErrorAndDie($e);
         }
+    }
+
+    /**
+     * VAULT_SIGNATURE_MODE, before anything of the vault is loaded (also with VAULT_SKIP_ENCRYPTED).
+     * Normal path: an Enforce failure or an invalid mode throws (the caller dies). Soft path (commands that only
+     * describe, never fail on a missing key): the failure is a warning and the vault is not loaded.
+     *
+     * @return bool false: skip the load (soft path only)
+     *
+     * @throws VaultException
+     */
+    private static function signatureAllowsLoad(Vault $vault, string $env, bool $soft, bool $console): bool
+    {
+        $policy = ConfigVault::policy($vault);
+        $warn = static fn (string $message) => self::warn($message, $console);
+
+        if (! $soft) {
+            $policy->check($env, $warn);
+
+            return true;
+        }
+
+        try {
+            $policy->check($env, $warn);
+        } catch (VaultException $e) {
+            self::warn($e->getMessage().' The vault is not loaded.', $console);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /** A non-fatal message: stderr in a console, the error log otherwise. */
+    private static function warn(string $message, bool $console): void
+    {
+        $message = '[config-vault] '.OutputSafe::clean($message);
+
+        if ($console) {
+            (new ConsoleOutput)->getErrorOutput()->writeln($message, OutputInterface::OUTPUT_RAW);
+
+            return;
+        }
+
+        error_log($message);
     }
 
     /**

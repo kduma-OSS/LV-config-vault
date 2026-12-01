@@ -8,12 +8,16 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Env;
 use KDuma\ConfigVault\Exporter;
 use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Signing\ManifestVerifier;
+use KDuma\ConfigVault\Signing\SignaturePolicy;
+use KDuma\ConfigVault\Signing\SignatureStatus;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use KDuma\ConfigVault\VaultFileEditor;
 use KDuma\ConfigVault\VaultLister;
 use KDuma\ConfigVault\VaultWriter;
 use KDuma\LaravelConfigVault\VaultBootstrapper;
+use Symfony\Component\Console\Output\OutputInterface;
 
 abstract class VaultCommand extends Command
 {
@@ -46,6 +50,66 @@ abstract class VaultCommand extends Command
     protected function resolver(): KeyResolver
     {
         return $this->laravel->make(KeyResolver::class);
+    }
+
+    protected function policy(): SignaturePolicy
+    {
+        return $this->laravel->make(SignaturePolicy::class);
+    }
+
+    /**
+     * Applies VAULT_SIGNATURE_MODE to the environment before it is decrypted or exported. Warn mode prints to stderr
+     * (stdout stays the pure export); Enforce throws a VaultException, which handle() turns into an error.
+     */
+    protected function verifySignature(string $env): void
+    {
+        $this->policy()->check($env, function (string $message): void {
+            $this->output->getErrorStyle()->writeln('[config-vault] '.OutputSafe::clean($message), OutputInterface::OUTPUT_RAW);
+        });
+    }
+
+    /**
+     * Trust-free state of the signature of each given environment that has a vault/{env}.sig; take it before a write.
+     *
+     * @param  list<string>  $envs
+     * @return array<string, SignatureStatus>
+     */
+    protected function signatureHints(array $envs): array
+    {
+        $hints = [];
+
+        try {
+            $verifier = new ManifestVerifier($this->vault());
+
+            foreach ($envs as $env) {
+                if (is_file($this->vault()->signaturePath($env))) {
+                    $hints[$env] = $verifier->hint($env);
+                }
+            }
+        } catch (\Throwable) {
+            // a note is a courtesy, never a reason to fail
+        }
+
+        return $hints;
+    }
+
+    /**
+     * After a write: tells about every environment whose signature was in step with the files before and is stale now.
+     *
+     * @param  list<string>  $envs  every environment the write can affect (all of them for default.env and config.json)
+     * @param  array<string, SignatureStatus>  $before  {@see self::signatureHints()} taken before the write
+     */
+    protected function noteStaleSignatures(array $envs, array $before): void
+    {
+        try {
+            foreach ($this->signatureHints(array_values(array_filter($envs, static fn (string $env): bool => ($before[$env] ?? null) === SignatureStatus::Valid))) as $env => $status) {
+                if ($status === SignatureStatus::Stale) {
+                    $this->components->warn(OutputSafe::message(sprintf('vault/%s.sig no longer matches the vault; review and run `config-vault sign %s` (or Sign in `config-vault edit` / `tui`).', $env, $env)));
+                }
+            }
+        } catch (\Throwable) {
+            // never fails the command
+        }
     }
 
     /** One line before a key command may prompt for a PIN or a touch; silent when the key is memoized already or nothing would run. */

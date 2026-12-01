@@ -22,6 +22,8 @@ class RemoveCommand extends VaultCommand
         $name = (string) $this->argument('key');
         $path = $this->vault()->layerPath($env, $this->variantOption());
 
+        $before = $this->signatureHints([$env]);
+
         if (! is_file($path) || ! $this->removed($path, $name)) {
             $this->components->error(sprintf('%s not found in %s.', $name, basename($path)));
 
@@ -29,6 +31,7 @@ class RemoveCommand extends VaultCommand
         }
 
         $this->components->info(sprintf('%s removed from %s.', $name, basename($path)));
+        $this->noteStaleSignatures([$env], $before);
 
         return self::SUCCESS;
     }

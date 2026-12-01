@@ -27,6 +27,7 @@ class ExportCommand extends VaultCommand
     protected function perform(): int
     {
         $env = $this->envArgument();
+        $this->verifySignature($env);
         $format = (string) $this->option('format');
         $allowed = array_values(array_filter((array) $this->option('allow-ref'), static fn (mixed $name): bool => is_string($name) && $name !== ''));
 
