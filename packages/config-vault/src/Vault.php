@@ -150,11 +150,19 @@ final readonly class Vault
         $paths = [$this->defaultPath()];
         $paths[] = $this->path($env.'.env', $env);
 
-        if ($variant !== null && $variant !== '') {
+        // Only a variant the directory listing names exactly (variants()): on a case-insensitive filesystem is_file()
+        // would also find DEV.eu.env for dev/eu, a file the signed manifest does not list, so it must not be loaded.
+        if ($variant !== null && $variant !== '' && $this->hasVariant($env, $variant)) {
             $paths[] = $this->layerPath($env, $variant);
         }
 
         return array_values(array_filter($paths, is_file(...)));
+    }
+
+    /** Whether {env}.{variant}.env exists under exactly this name (case-sensitive, also on macOS/Windows). */
+    private function hasVariant(string $env, string $variant): bool
+    {
+        return in_array($variant, $this->variants($env), true);
     }
 
     /** The file a value for this env/variant is written to (may not exist yet). */
@@ -340,7 +348,7 @@ final readonly class Vault
             throw VaultException::unknownEnvironment($env);
         }
 
-        if ($variant !== null && $variant !== '' && ! is_file($this->layerPath($env, $variant))) {
+        if ($variant !== null && $variant !== '' && (! is_file($this->layerPath($env, $variant)) || ! $this->hasVariant($env, $variant))) {
             throw VaultException::unknownVariant($env, $variant);
         }
     }
