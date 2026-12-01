@@ -119,7 +119,7 @@ class SignCommand extends AuthoringCommand
             $lock->release();
         }
 
-        if ($trusted !== null && ! in_array($key->keyId(), $trusted->keyIds(), true)) {
+        if ($trusted !== null && ! in_array($key->publicKey(), $trusted->keys(), true)) {
             $this->components->warn(sprintf('The signing key %s is not in VAULT_SIGNING_PUBLIC_KEYS here, so `config-vault verify` will not accept these signatures with this setting. Add its public key (`config-vault keys signing.key --public`).', $key->keyId()));
         }
 

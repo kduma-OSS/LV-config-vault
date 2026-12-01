@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Keys;
 
-use KDuma\ConfigVault\AtomicFile;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Recipients;
 use KDuma\ConfigVault\Signing\SigningKey;
@@ -19,8 +18,9 @@ use Symfony\Component\Process\Process;
  *
  * Every change is "plan, then apply": the caller gets the complete resulting list from {@see RecipientsEditor::with()} /
  * {@see RecipientsEditor::without()}, shows it and asks (the manifest is an unauthenticated repository file), and only then
- * calls {@see self::apply()}. Under the {@see VaultLock} the envelope is written first, then the manifest; an
- * interruption leaves a hash mismatch that {@see self::problem()} reports and {@see self::sync()} repairs.
+ * calls {@see self::apply()}. Under the {@see VaultLock} the files are staged and renamed together (envelope, manifest, signature of
+ * the signing list), and put back when one rename fails; a process killed halfway leaves a hash mismatch that {@see self::problem()}
+ * reports and {@see self::sync()} repairs.
  */
 final readonly class AccessManager
 {
@@ -78,7 +78,9 @@ final readonly class AccessManager
      * 1. the key is resolved first (it may wait for a PIN or touch, which must not hold the lock);
      * 2. under the {@see VaultLock} the manifest the plan was made against is compared with the file (it may have been
      *    changed while the user was confirming), age wraps the key and both files are staged;
-     * 3. the two renames follow back to back; when the manifest cannot be committed the old envelope is put back.
+     * 3. the renames follow back to back; when one cannot be committed, the ones already done are put back ({@see FileTransaction}).
+     *    The state of the key files noted before the key was read is compared with the one under the lock: a rotation by another
+     *    process in between aborts the command instead of being undone.
      *
      * @param  string|null  $plannedFileSha256  {@see Recipients::fileSha256()} of the manifest the new list was planned from; null when none existed (init)
      * @param  string|null  $acknowledgedProblem  the {@see self::problem()} the user explicitly confirmed (null: there was none); a different state under the lock aborts
@@ -89,13 +91,15 @@ final readonly class AccessManager
     public function apply(KeyTarget $target, Recipients $recipients, ?string $plannedFileSha256, ?string $acknowledgedProblem = null): string
     {
         // The key is resolved first: it may wait for a PIN or touch. The signing key is a seed, wrapped as it is.
+        // What the operation is prepared for is noted before the key is read: another process may rotate the key in between.
         $signingKey = $target->isSigning() ? $this->signingKey() : null;
+        $prepared = $signingKey !== null ? $this->signing?->storedFingerprint() : $target->state();
         $pair = $signingKey === null ? $this->keys->resolveKey($target->label, $recipients->values(), $this->resolver) : null;
         $manifestPath = $target->recipientsPath();
         $envelopePath = $target->envelopePath();
         $this->vault->ensureGitignore($target->isSigning() ? [Vault::SIGNING_KEY_PATTERN] : []);
         $lock = VaultLock::acquire($this->vault->directory());
-        $staged = [];
+        $transaction = new FileTransaction;
 
         try {
             $now = is_file($manifestPath) ? hash('sha256', (string) file_get_contents($manifestPath)) : null;
@@ -108,42 +112,26 @@ final readonly class AccessManager
                 throw new VaultException(sprintf('Vault: the state of %s and %s differs from what you confirmed; nothing was written, run the command again.', $target->envelopeFile(), $target->recipientsFile()));
             }
 
+            $current = $signingKey !== null ? SigningKeyResolver::fingerprint($this->vault->directory()) : $target->state();
+
+            if ($current !== $prepared) {
+                throw new VaultException(sprintf('Vault: the key files of %s were changed by another process (a rotation or a re-wrap) after this command read the key; nothing was written, run the command again.', $target->privateKeyName()));
+            }
+
             $wrapped = $signingKey !== null ? $this->keys->wrapSecret($signingKey->seed(), $recipients->values(), 'the signing key') : $this->keys->wrapCurrent($target->label, $recipients->values(), $this->resolver, $pair);
-            $old = is_file($envelopePath) ? (string) file_get_contents($envelopePath) : null;
-            $staged[$envelopePath] = AtomicFile::stage($envelopePath, $wrapped, 0644);
             $manifest = RecipientsEditor::render($recipients, $wrapped);
-            $staged[$manifestPath] = AtomicFile::stage($manifestPath, $manifest, 0644);
+            // envelope, manifest and (signing key) the signature of the list change together: a failure puts back what was already renamed
+            $transaction->add($envelopePath, $wrapped, 0644);
+            $transaction->add($manifestPath, $manifest, 0644);
 
             if ($signingKey !== null) {
                 // the re-wrapper holds the key: it vouches for the list (a stale one is detected by the next re-wrap)
-                $signaturePath = RecipientsSignature::path($target);
-                $staged[$signaturePath] = RecipientsSignature::stage($target, $signingKey, $manifest);
+                $transaction->add(RecipientsSignature::path($target), RecipientsSignature::sign($signingKey, $manifest), 0644);
             }
 
-            AtomicFile::commit($staged[$envelopePath], $envelopePath);
-            unset($staged[$envelopePath]);
-
-            try {
-                AtomicFile::commit($staged[$manifestPath], $manifestPath);
-                unset($staged[$manifestPath]);
-            } catch (VaultException $e) {
-                unset($staged[$manifestPath]); // commit() discarded it
-
-                try {
-                    $old !== null ? AtomicFile::write($envelopePath, $old, 0644) : @unlink($envelopePath);
-                } catch (VaultException) {
-                    throw VaultException::writeFailed($e->getMessage(), null);
-                }
-
-                throw $e;
-            }
-
-            if ($signingKey !== null) {
-                AtomicFile::commit($staged[$signaturePath], $signaturePath);
-                unset($staged[$signaturePath]);
-            }
+            $transaction->commit();
         } finally {
-            array_map(AtomicFile::discard(...), $staged);
+            $transaction->discard();
             $lock->release();
             $signingKey !== null && $this->signing?->forget();
         }
@@ -240,7 +228,7 @@ final readonly class AccessManager
     {
         $resolver = $this->signing ?? throw new \LogicException('Managing the recipients of the signing key needs a SigningKeyResolver.');
 
-        return $resolver->resolveStored() ?? throw SigningKeyResolver::missingStoredKey($resolver->envelopeHint());
+        return $resolver->resolveStoredForOverwrite() ?? throw SigningKeyResolver::missingStoredKey($resolver->envelopeHint());
     }
 
     /**
@@ -256,11 +244,12 @@ final readonly class AccessManager
             return null;
         }
 
-        $key = $this->signingKey();
-        $envelopeRead = is_file($target->envelopePath()) && $this->signing?->envelopeHint() === null;
+        $resolver = $this->signing ?? throw new \LogicException('Managing the recipients of the signing key needs a SigningKeyResolver.');
+        $key = $resolver->resolveStored() ?? throw SigningKeyResolver::missingStoredKey($resolver->envelopeHint());
+        $envelopeRead = is_file($target->envelopePath()) && $resolver->envelopeHint() === null;
         $source = 'vault/'.($envelopeRead ? $target->envelopeFile() : KeyTarget::SIGNING);
 
-        if ($anchor !== null && ! in_array($key->keyId(), $anchor->keyIds(), true)) {
+        if ($anchor !== null && ! in_array($key->publicKey(), $anchor->keys(), true)) {
             return sprintf('the stored signing key %s is not in VAULT_SIGNING_PUBLIC_KEYS here: %s may have been replaced; review every recipient and the key itself.', $key->keyId(), $source);
         }
 

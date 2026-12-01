@@ -342,3 +342,27 @@ it('names vault/signing.key, not the envelope, when the plain key is the stored 
         ->expectsConfirmation('The recipient list is NOT authenticated. I reviewed every recipient above and want to re-wrap the signing key for exactly these 1 recipient(s)?', 'no')
         ->assertFailed();
 });
+
+it('lists the recipients signature in the commit hint when it replaces a managed key', function (): void {
+    $key = SigningKey::generate();
+    vaultTestSigningAge($key->seed());
+    $envelope = "-----BEGIN AGE ENCRYPTED FILE-----\nseed\n";
+    file_put_contents($this->dir.'/signing.key.age', $envelope);
+    file_put_contents($this->dir.'/signing.key.recipients.json', RecipientsEditor::render(Recipients::fromMap(['alice' => 'age1aaa']), $envelope));
+    file_put_contents($this->dir.'/'.RecipientsSignature::FILE, RecipientsSignature::sign($key, ($this->read)('signing.key.recipients.json')));
+
+    $this->artisan('keys', ['env' => 'signing.key', '--force' => true])
+        ->expectsConfirmation('Re-wrap the signing key for exactly these 1 recipient(s)?', 'yes')
+        ->expectsConfirmation('Replacing the signing key invalidates every vault/*.sig for servers that trust only the new public key, and the old key can no longer sign. Continue?', 'yes')
+        ->expectsOutputToContain('commit it together with vault/signing.key.age and vault/signing.key.recipients.signature')
+        ->assertSuccessful();
+});
+
+it('tells to keep the old public key in the anchor until the re-signed release is deployed', function (): void {
+    Artisan::call('keys', ['env' => 'signing.key', '--rotate' => true]);
+    $output = preg_replace('/\s+/', ' ', Artisan::output());
+
+    expect(strpos($output, 'next to the old one (keep the old one)'))->toBeInt()
+        ->and(strpos($output, 'sign --all'))->toBeGreaterThan(strpos($output, 'keep the old one'))
+        ->and(strpos($output, 'only then remove the old public key from VAULT_SIGNING_PUBLIC_KEYS'))->toBeGreaterThan(strpos($output, 'sign --all'));
+});

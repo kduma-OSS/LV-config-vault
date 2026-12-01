@@ -103,6 +103,7 @@ it('adds a recipient after showing the complete list, wrapping the resolved seed
         ->expectsConfirmation('Re-wrap the signing key for exactly these 3 recipient(s)?', 'yes')
         ->expectsOutputToContain('Resolving the signing key')
         ->expectsOutputToContain('Added "carol-backup".')
+        ->expectsOutputToContain('Commit vault/signing.key.age, vault/signing.key.recipients.json and vault/signing.key.recipients.signature together')
         ->assertSuccessful();
 
     expect(array_keys(Recipients::read($this->dir.'/signing.key.recipients.json')->all()))->toBe(['alice', 'bob', 'carol-backup'])

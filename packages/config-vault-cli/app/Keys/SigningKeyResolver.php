@@ -34,6 +34,12 @@ final class SigningKeyResolver
 
     private ?SigningKey $stored = null;
 
+    /** fingerprint() of the key files taken just before they were read for $stored */
+    private ?string $storedFingerprint = null;
+
+    /** why the stored envelope could not be compared with a plain vault/signing.key next to it; null when it was (or there was nothing to compare) */
+    private ?string $unconfirmed = null;
+
     /**
      * @param  ?callable(string): (string|null)  $envReader  the raw value of an environment variable (default: the process environment)
      */
@@ -109,6 +115,39 @@ final class SigningKeyResolver
         return $this->stored ??= $this->findStored();
     }
 
+    /**
+     * Like {@see self::resolveStored()}, for a caller that is about to overwrite vault/signing.key.age: when a plain vault/signing.key
+     * exists next to the envelope, the envelope must have been read and found to hold the same key. Otherwise the plain copy
+     * (possibly a stale one) would silently replace the key inside the envelope.
+     *
+     * @throws VaultException when the two copies cannot be confirmed to be one key, or as resolveStored()
+     */
+    public function resolveStoredForOverwrite(): ?SigningKey
+    {
+        $key = $this->resolveStored();
+
+        if ($this->unconfirmed !== null) {
+            throw new VaultException($this->unconfirmed);
+        }
+
+        return $key;
+    }
+
+    /** What the key files looked like when {@see self::resolveStored()} read them (null: not read yet); compare with {@see self::fingerprint()}. */
+    public function storedFingerprint(): ?string
+    {
+        return $this->storedFingerprint;
+    }
+
+    /** A fingerprint of vault/signing.key and vault/signing.key.age (absent files included). */
+    public static function fingerprint(string $vaultDirectory): string
+    {
+        return hash('sha256', implode("\n", array_map(
+            static fn (string $name): string => is_file($vaultDirectory.'/'.$name) ? hash('sha256', (string) file_get_contents($vaultDirectory.'/'.$name)) : '-',
+            [KeyTarget::SIGNING, KeyTarget::envelopeFileFor(KeyTarget::SIGNING)],
+        )));
+    }
+
     /** The error for "there is no stored signing key to re-wrap". */
     public static function missingStoredKey(?string $envelopeHint = null): VaultException
     {
@@ -121,6 +160,8 @@ final class SigningKeyResolver
 
     private function findStored(): ?SigningKey
     {
+        $this->storedFingerprint = self::fingerprint($this->vaultDirectory); // before the files are read: a change in between is detected, never missed
+        $this->unconfirmed = null;
         $content = $this->fileContent();
         $plain = $content !== '' ? $this->parse($content, 'vault/'.KeyTarget::SIGNING) : null;
         $wrapped = null;
@@ -129,8 +170,12 @@ final class SigningKeyResolver
             $wrapped = $this->parse($this->envelope->decrypt(KeyTarget::SIGNING), 'vault/'.KeyTarget::envelopeFileFor(KeyTarget::SIGNING));
         }
 
-        if ($plain !== null && $wrapped !== null && $plain->keyId() !== $wrapped->keyId()) {
+        if ($plain !== null && $wrapped !== null && $plain->publicKey() !== $wrapped->publicKey()) {
             throw new VaultException(sprintf('Vault: vault/signing.key (key id %s) and vault/signing.key.age (key id %s) hold different signing keys; refusing to re-wrap either. Delete the stale one (usually the plain file) and try again.', $plain->keyId(), $wrapped->keyId()));
+        }
+
+        if ($plain !== null && $wrapped === null && is_file($this->vaultDirectory.'/'.KeyTarget::envelopeFileFor(KeyTarget::SIGNING))) {
+            $this->unconfirmed = 'Vault: vault/signing.key.age exists next to vault/signing.key but cannot be read here, so it is not known that they hold the same key; re-wrapping would overwrite the key in the envelope with the plain copy. Set up an age identity that can read the envelope (`config-vault yubikey setup`, or add it to identities.txt) and retry, or delete one of the two copies deliberately (the stale one) if you know which it is.';
         }
 
         return $wrapped ?? $plain;
@@ -152,6 +197,8 @@ final class SigningKeyResolver
     {
         $this->key = null;
         $this->stored = null;
+        $this->storedFingerprint = null;
+        $this->unconfirmed = null;
     }
 
     /**

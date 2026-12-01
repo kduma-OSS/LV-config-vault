@@ -94,6 +94,18 @@ final readonly class KeyTarget
         return $this->vault->directory().'/'.($this->isSigning() ? self::SIGNING : $this->label.'.decrypt.key');
     }
 
+    /**
+     * A fingerprint of every file that makes up the key (plain key, envelope, manifest, and the manifest signature or the public key),
+     * absent files included. A command takes it when it prepares an operation and compares it under the {@see VaultLock}: a different
+     * value means another process changed the key in between (a first run, a rotation), and nothing may be written over it.
+     */
+    public function state(): string
+    {
+        $files = [$this->plainKeyPath(), $this->envelopePath(), $this->recipientsPath(), $this->isSigning() ? RecipientsSignature::path($this) : $this->vault->publicKeyPath($this->label)];
+
+        return hash('sha256', implode("\n", array_map(static fn (string $file): string => is_file($file) ? hash('sha256', (string) file_get_contents($file)) : '-', $files)));
+    }
+
     /** The command that repairs an envelope that disagrees with its manifest. */
     public function syncHint(): string
     {

@@ -109,6 +109,19 @@ it('warns when the local trust anchor lacks the key that signed', function (): v
     $this->artisan('sign', ['env' => 'prod'])->doesntExpectOutputToContain('is not in VAULT_SIGNING_PUBLIC_KEYS')->assertSuccessful();
 });
 
+it('compares full public keys with the anchor, not the 32-bit key id', function (): void {
+    // two different keys with the same key id (found by a birthday search)
+    $a = SigningKey::fromSeed('POBWd2DcTDPsgVbfILO0dq8/FyUT22DkYGKwj40PZSI=');
+    $b = SigningKey::fromSeed('3RzOimqEtJFlGS9dC5Cwj3AgilY1//cfzF5SYEB+BCM=');
+    expect($a->keyId())->toBe($b->keyId())->and($a->publicKey())->not->toBe($b->publicKey());
+    file_put_contents($this->dir.'/signing.key', $a->seed()."\n");
+    ($this->trust)($b);
+
+    $this->artisan('sign', ['env' => 'dev'])
+        ->expectsOutputToContain('is not in VAULT_SIGNING_PUBLIC_KEYS here')
+        ->assertSuccessful();
+});
+
 it('warns about an unusable local anchor and carries on unverified', function (): void {
     ($this->env)('VAULT_SIGNING_PUBLIC_KEYS', 'not-a-key');
 

@@ -187,14 +187,19 @@ class AccessCommand extends AuthoringCommand
         $this->access()->apply($target, $new, $plannedFileSha256, $problem);
 
         $this->components->info(sprintf(
-            '%s %s is wrapped for %d recipient(s) in vault/%s; vault/%s is updated (commit both). %s',
+            '%s %s is wrapped for %d recipient(s) in vault/%s; vault/%s is updated%s. %s',
             $done,
             ucfirst($target->privateKeyName()),
             $new->count(),
             $target->envelopeFile(),
             $target->recipientsFile(),
+            $target->isSigning() ? '' : ' (commit both)',
             $target->isSigning() ? 'The signing key and its public key are unchanged.' : 'The key pair, the secrets and the servers\' VAULT_DECRYPTION_KEY are unchanged.',
         ));
+
+        if ($target->isSigning()) {
+            $this->line(sprintf('Commit vault/%s, vault/%s and vault/%s together: the signature belongs to the new list.', $target->envelopeFile(), $target->recipientsFile(), RecipientsSignature::FILE));
+        }
 
         return self::SUCCESS;
     }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Commands;
 
 use App\Keys\KeyTarget;
+use App\Keys\RecipientsSignature;
 use App\Keys\SigningKeyResolver;
 use KDuma\ConfigVault\Recipients;
 use KDuma\ConfigVault\VaultException;
@@ -199,10 +200,10 @@ class KeysCommand extends AuthoringCommand
 
         if ($this->option('rotate')) {
             $this->components->error('--rotate does not apply to signing.key: no values are encrypted with it. To replace the key:');
-            $this->components->error('1. `config-vault keys signing.key --force` (with --wrap-age=<recipient> again to keep it wrapped);');
-            $this->components->error('2. add the new public key (`config-vault keys signing.key --public`) to VAULT_SIGNING_PUBLIC_KEYS next to the old one and deploy;');
-            $this->components->error('3. remove the old key from VAULT_SIGNING_PUBLIC_KEYS;');
-            $this->components->error('4. run `config-vault sign --all` and commit the vault/*.sig files.');
+            $this->components->error('1. `config-vault keys signing.key --force` (with --wrap-age=<recipient> again to keep it wrapped); --public prints the new public key;');
+            $this->components->error('2. add the new public key to VAULT_SIGNING_PUBLIC_KEYS next to the old one (keep the old one) and deploy that setting;');
+            $this->components->error('3. run `config-vault sign --all`, commit and deploy the vault files everywhere (the old key stays in the anchor until then);');
+            $this->components->error('4. only then remove the old public key from VAULT_SIGNING_PUBLIC_KEYS.');
 
             return self::FAILURE;
         }
@@ -275,7 +276,7 @@ class KeysCommand extends AuthoringCommand
         $this->printSigningInstructions($key, $wrapped);
 
         if ($managed !== null) {
-            $this->line(sprintf('vault/signing.key.recipients.json was updated for the new envelope (%d recipient(s)); commit it together with vault/signing.key.age.', $managed->count()));
+            $this->line(sprintf('vault/signing.key.recipients.json was updated for the new envelope (%d recipient(s)); commit it together with vault/signing.key.age and vault/%s, or the next checkout gets the new list with the old signature.', $managed->count(), RecipientsSignature::FILE));
         } elseif ($wrapped) {
             $this->line('Who can read the envelope is not listed anywhere yet: `config-vault access init signing.key <name>=<recipient>...` adds a named recipients manifest.');
         }
@@ -317,11 +318,12 @@ class KeysCommand extends AuthoringCommand
         // only the stored key is re-wrapped: VAULT_SIGNING_KEY / its command must not swap the key inside the envelope
         $resolver = $this->signingResolver();
         $this->noteStoredSigningKeyResolution();
-        $key = $resolver->resolveStored() ?? throw SigningKeyResolver::missingStoredKey($resolver->envelopeHint());
+        $key = $resolver->resolveStoredForOverwrite() ?? throw SigningKeyResolver::missingStoredKey($resolver->envelopeHint());
+        $fingerprint = $resolver->storedFingerprint(); // the key files the key was read from: they must be unchanged under the lock
         $this->line(sprintf('Re-wrapping the signing key with key id %s (read from vault/%s).', $key->keyId(), is_file($target->envelopePath()) ? $target->envelopeFile() : KeyTarget::SIGNING));
 
         try {
-            $this->keyManager()->rewrapSigning($key, $recipients);
+            $this->keyManager()->rewrapSigning($key, $recipients, $fingerprint);
         } finally {
             $resolver->forget();
         }
