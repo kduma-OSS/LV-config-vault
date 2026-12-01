@@ -77,17 +77,45 @@ it('does not turn an environment that was already not good into a session one by
     expect($s->attention())->toBe(['session' => [], 'preexisting' => ['dev', 'prod'], 'untrusted' => []]);
 });
 
-it('counts an environment that a failed save half-wrote and one it created as session', function (): void {
+it('counts an environment that a save created as session', function (): void {
+    $s = ($this->session)();
+    $s->sign(['dev', 'prod'], ($this->hashes)($s), confirmReview: true);
+    $s->trackSave(static fn () => file_put_contents(test()->dir.'/qa.env', "A=new\n"));
+
+    expect($s->attention())->toBe(['session' => ['qa'], 'preexisting' => [], 'untrusted' => []]);
+});
+
+it('records nothing for a save that throws', function (): void {
     $s = ($this->session)();
     $s->sign(['dev', 'prod'], ($this->hashes)($s), confirmReview: true);
 
     expect(fn () => $s->trackSave(static function (): void {
         file_put_contents(test()->dir.'/dev.env', "A=half\n");
-        file_put_contents(test()->dir.'/qa.env', "A=new\n");
 
         throw new RuntimeException('boom');
     }))->toThrow(RuntimeException::class);
-    expect($s->attention())->toBe(['session' => ['dev', 'qa'], 'preexisting' => [], 'untrusted' => []]);
+    expect($s->attention())->toBe(['session' => [], 'preexisting' => ['dev'], 'untrusted' => []])
+        ->and($s->reviewRequired(['dev']))->toBe(['dev']);
+});
+
+it('stops calling an environment session when it changes again after the save, and refuses to sign it unreviewed', function (): void {
+    $s = ($this->session)();
+    $s->sign(['dev', 'prod'], ($this->hashes)($s), confirmReview: true);
+    $s->trackSave(static fn () => file_put_contents(test()->dir.'/dev.env', "A=saved\n"));
+    expect($s->attention()['session'])->toBe(['dev'])
+        ->and($s->reviewRequired(['dev']))->toBe([]);
+
+    // a git pull changes it again
+    file_put_contents($this->dir.'/dev.env', "A=pulled\n");
+
+    expect($s->attention())->toBe(['session' => [], 'preexisting' => ['dev'], 'untrusted' => []])
+        ->and($s->reviewRequired(['dev']))->toBe(['dev'])
+        ->and(fn () => $s->sign(['dev'], ($this->hashes)($s)))->toThrow(VaultException::class, 'review `git diff vault/`')
+        ->and(glob($this->dir.'/*.sig'))->toHaveCount(2);
+
+    // back to the saved content (the hash matches again) it is the editor's once more
+    file_put_contents($this->dir.'/dev.env', "A=saved\n");
+    expect($s->attention()['session'])->toBe(['dev']);
 });
 
 it('splits session from pre-existing unsigned environments', function (): void {

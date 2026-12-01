@@ -37,7 +37,7 @@ use KDuma\ConfigVault\VaultException;
  */
 final class SigningSession
 {
-    /** @var array<string, true> environments that a save of this editor made not good (until they are signed) */
+    /** @var array<string, ?string> environments that a save of this editor made not good => the manifest hash right after that save ("session" only while the environment still has it; until it is signed) */
     private array $savedStale = [];
 
     /** @var array<string, array{kid: string, sha256: ?string}> environments signed here with a key that the anchor does not contain */
@@ -128,8 +128,9 @@ final class SigningSession
     }
 
     /**
-     * Runs the editor's write and notes which environments it made not good (good before, not good after: also when the write
-     * failed half way, and for an environment it created). Only these count as "changed in this session".
+     * Runs the editor's write and notes which environments it made not good (good before, not good after; also an environment it
+     * created), together with their manifest hash after the save. Only these count as "changed in this session", and only while
+     * their manifest still has that hash. A write that throws notes nothing.
      *
      * @template T
      *
@@ -139,19 +140,19 @@ final class SigningSession
     public function trackSave(\Closure $save): mixed
     {
         $before = $this->snapshot();
+        $result = $save(); // a save that throws (a SaveConflict, a failure half way) records nothing: what is on disk is then not known to be the editor's
 
-        try {
-            return $save();
-        } finally {
-            foreach ($this->snapshot() as $env => $now) {
-                // it was good (or signed here by an untrusted key: nothing left to review) before, and is neither after
-                $settled = ! isset($before[$env]) || $before[$env]['good'] || $before[$env]['untrusted'];
+        foreach ($this->snapshot() as $env => $now) {
+            // it was good (or signed here by an untrusted key: nothing left to review) before, and is neither after
+            $settled = ! isset($before[$env]) || $before[$env]['good'] || $before[$env]['untrusted'];
 
-                if ($settled && ! $now['good'] && ! $now['untrusted']) {
-                    $this->savedStale[$env] = true;
-                }
+            if ($settled && ! $now['good'] && ! $now['untrusted']) {
+                // bound to the content right after the save: a later change by anyone else makes it a pre-existing one again
+                $this->savedStale[$env] = $now['sha256'];
             }
         }
+
+        return $result;
     }
 
     /**
@@ -165,7 +166,7 @@ final class SigningSession
 
         foreach ($this->vault->environments() as $env) {
             $state = $this->evaluate($env);
-            $state['sessionStale'] = ! $state['good'] && isset($this->savedStale[$env]) && ! $this->untrustedNow($env, $state['sha256']);
+            $state['sessionStale'] = ! $state['good'] && array_key_exists($env, $this->savedStale) && $this->savedStale[$env] === $state['sha256'] && ! $this->untrustedNow($env, $state['sha256']);
             $states[$env] = $state;
         }
 
@@ -243,7 +244,7 @@ final class SigningSession
      * @return array{signed: list<array{env: string, kid: string, changed: bool, dropped: int}>, kid: ?string, warning: ?string} warning: the key is not in the anchor
      *
      * @throws VaultException no key, an unknown environment, a missing expected hash, a review that was not confirmed, or `check` problems (unless $force)
-     * @throws SignConflict an environment changed since the reviewed hash was taken (nothing was signed)
+     * @throws SignConflict an environment changed since the reviewed hash was taken (nothing was signed; or, when the signer finds the change after the comparison under the lock, only the environments in {@see SignConflict::$signed})
      */
     public function sign(array $envs, array $expected, bool $force = false, bool $confirmReview = false): array
     {
@@ -298,7 +299,8 @@ final class SigningSession
                     try {
                         $signed[] = $signer->sign($env, $key, $expected[$env]);
                     } catch (VaultException $e) {
-                        throw $e->getMessage() === VaultException::manifestChanged($env)->getMessage() ? new SignConflict([$env]) : $e; // it changed after the comparison
+                        // it changed after the comparison (not under our lock: a git pull); the earlier ones are signed, and the message says so
+                        throw $e->getMessage() === VaultException::manifestChanged($env)->getMessage() ? new SignConflict([$env], array_column($signed, 'env')) : $e;
                     }
 
                     unset($this->savedStale[$env]);
@@ -325,14 +327,14 @@ final class SigningSession
         return 'Commit '.implode(', ', array_map(static fn (string $env): string => 'vault/'.$env.'.sig', $envs));
     }
 
-    /** @return array<string, array{good: bool, untrusted: bool}> */
+    /** @return array<string, array{good: bool, untrusted: bool, sha256: ?string}> */
     private function snapshot(): array
     {
         $snapshot = [];
 
         foreach ($this->vault->environments() as $env) {
             $state = $this->evaluate($env);
-            $snapshot[$env] = ['good' => $state['good'], 'untrusted' => ! $state['good'] && $this->untrustedNow($env, $state['sha256'])];
+            $snapshot[$env] = ['good' => $state['good'], 'untrusted' => ! $state['good'] && $this->untrustedNow($env, $state['sha256']), 'sha256' => $state['sha256']];
         }
 
         return $snapshot;
