@@ -78,7 +78,7 @@ JSON
     export GH_LOG="$REPO/gh.log"; : >"$GH_LOG"
 }
 tag_all() { for p in config-vault laravel-config-vault config-vault-cli vite-plugin-config-vault; do git tag -a "v$1-$p" -m "r"; done; }
-tags_core() { git tag -l 'v*-config-vault' | grep -E '^v[0-9.]+-config-vault$' || true; } # exact: v*-config-vault also globs the other packages
+tags_core() { git tag -l 'v*-config-vault' | grep -E '^v[0-9.]+(-beta\.[0-9]+)?-config-vault$' || true; } # exact: v*-config-vault also globs the other packages
 touch_src() { echo "// $RANDOM" >>"packages/$1/src/a.php"; git commit -qam "change $1"; git push -q origin main; }
 cli_req() { jqr '.require | [.["kduma/config-vault"], .["kduma/laravel-config-vault"]] | join(",")' packages/config-vault-cli/composer.json; }
 cli_ver() { jqr '[.repositories[].options.versions[]] | join(",")' packages/config-vault-cli/composer.json; }
@@ -225,13 +225,22 @@ eq "guard: clean tree" "$(git status --porcelain)" ""
 
 echo "# constraint_ok (Composer semantics)"
 eval "$(sed -n '/^die()/p' "$SRC/bin/release")"
-eval "$(sed -n '/^vnum()/,/^lower_bound()/{/^lower_bound()/d;p}' "$SRC/bin/release")"
+eval "$(sed -n '/^VERSION_RE=/p' "$SRC/bin/release")"
+eval "$(sed -n '/^vkey()/,/^lower_bound()/{/^lower_bound()/d;p}' "$SRC/bin/release")"
 for t in '^0.0.2 0.0.2 y' '^0.0.2 0.0.3 n' '^0.0 0.0.9 y' '^0.0 0.1.0 n' '^0 0.9.0 y' '^0 1.0.0 n' '^0.1 0.1.7 y' '^0.1 0.2.0 n' '^0.1.2 0.1.1 n' \
-         '^1 1.9.0 y' '^1 2.0.0 n' '^1.2 1.1.0 n' '^1.2.3 1.2.3 y' '~0.0.2 0.0.5 y' '~0.0.2 0.1.0 n' '~0.0.2 0.0.1 n' '~1.2 1.9.0 y' '~1.2 2.0.0 n'; do
+         '^1 1.9.0 y' '^1 2.0.0 n' '^1.2 1.1.0 n' '^1.2.3 1.2.3 y' '~0.0.2 0.0.5 y' '~0.0.2 0.1.0 n' '~0.0.2 0.0.1 n' '~1.2 1.9.0 y' '~1.2 2.0.0 n' \
+         '^0.6.0 0.6.0-beta.1 n' '^0.6.0-beta.1 0.6.0 y' '^0.5.0 0.6.0-beta.1 n' '^0.5.0 0.5.4-beta.1 y' '^0.6.0-beta.1 0.6.0-beta.1 y' '^0.6.0-beta.2 0.6.0-beta.1 n' \
+         '^0.6.0-beta.1 0.7.0-beta.1 n' '^1.2.0-beta.1 1.9.0 y' '^1.2.0-beta.1 2.0.0-beta.1 n' '~0.0.2-beta.1 0.0.2-beta.3 y' '~0.0.2-beta.1 0.0.2 y' '~0.0.2-beta.1 0.1.0-beta.1 n'; do
     read -r c v want <<<"$t"
     if constraint_ok "$c" "$v"; then got=y; else got=n; fi
     eq "constraint_ok $c $v" "$got" "$want"
 done
+
+eval "$(sed -n '/^lower_bound()/,/^}/p' "$SRC/bin/release")"
+eq "lower_bound of a beta (caret)" "$(lower_bound 0.6.0-beta.1)" '^0.6.0-beta.1'
+eq "lower_bound of a beta round-trips (tilde)" "$(lower_bound 0.0.2-beta.1)" '~0.0.2-beta.1'
+check "~0.0.2-beta.1 allows the beta it came from" constraint_ok "$(lower_bound 0.0.2-beta.1)" 0.0.2-beta.1
+check "unsupported constraint dies" bash -c '! (eval "$1"; constraint_ok ">=1.0" 1.0.0) 2>/dev/null' _ "$(sed -n '/^die()/p' "$SRC/bin/release")"
 
 echo "# dry-run writes nothing"
 mkrepo; tag_all 0.1.0; touch_src config-vault
@@ -444,9 +453,203 @@ check "bump and version together refused" grep -q 'use either --bump or --versio
 msg=$(bin/release --reason r --package all --dry-run 2>&1 || true)
 check "neither bump nor version refused" grep -q -- '--bump or --version is required' <<<"$msg"
 
+echo "# pre-releases: prerelease from stable, beta numbering, tag names, dispatch"
+mkrepo; tag_all 0.1.0; touch_src config-vault
+out=$(rel --package config-vault --bump prerelease --dry-run)
+check "prerelease: header is a per-package bump" grep -q '^Bump: prerelease, reason: Why$' <<<"$out"
+check "prerelease: stable -> patch+1-beta.1, cli follows" bash -c 'grep -q "| config-vault | 0.1.0 | 0.1.1-beta.1 | yes | release |" <<<"$1" && grep -q "| config-vault-cli | 0.1.0 | 0.1.1-beta.1 | no | release (requires config-vault ^0.1.1-beta.1) (requires laravel-config-vault ^0.1.0) (bundles config-vault v0.1.1-beta.1) |" <<<"$1" && grep -q "| laravel-config-vault | 0.1.0 | - |" <<<"$1"' _ "$out"
+rel --package config-vault --bump prerelease --yes >/dev/null
+eq "prerelease: tag names carry the beta" "$(git tag -l 'v0.1.1-beta.1-*' | sort | tr '\n' ' ')" "v0.1.1-beta.1-config-vault v0.1.1-beta.1-config-vault-cli "
+eq "prerelease: dispatch refs" "$(tr '\n' ';' <"$GH_LOG")" "workflow run release.yml --ref v0.1.1-beta.1-config-vault;workflow run release.yml --ref v0.1.1-beta.1-config-vault-cli;"
+eq "prerelease: root require-dev names the full beta" "$(jqr '."require-dev"["kduma/config-vault"]' composer.json)" '^0.1.1-beta.1'
+eq "prerelease: root versions map" "$(jqr '.repositories[0].options.versions["kduma/config-vault"]' composer.json)" 0.1.1-beta.1
+eq "prerelease: root require-dev of the untouched laravel" "$(jqr '."require-dev"["kduma/laravel-config-vault"]' composer.json)" '^0.1'
+eq "prerelease: cli floors" "$(cli_req)" '^0.1.1-beta.1,^0.1.0'
+eq "prerelease: cli maps" "$(cli_ver)" 0.1.1-beta.1,0.1.0
+eq "prerelease: root has no cli entry" "$(grep -c config-vault-cli composer.json)" 0
+eq "prerelease: no spurious changes after releasing config-vault alone" "$(rel --package all --bump prerelease --dry-run | grep -c '| yes |')" 0
+touch_src config-vault
+rel --package config-vault --bump prerelease --yes >/dev/null
+eq "prerelease: beta.1 -> beta.2 (cli cascades on its own channel)" "$(git tag -l 'v0.1.1-beta.2-*' | sort | tr '\n' ' ')" "v0.1.1-beta.2-config-vault v0.1.1-beta.2-config-vault-cli "
+eq "prerelease: root require-dev follows" "$(jqr '."require-dev"["kduma/config-vault"]' composer.json)" '^0.1.1-beta.2'
+touch_src config-vault
+rel --package config-vault --bump release --yes >/dev/null
+eq "promotion: tags drop the suffix" "$(git tag -l 'v0.1.1-*' | grep -v beta | sort | tr '\n' ' ')" "v0.1.1-config-vault v0.1.1-config-vault-cli "
+msg=$(git tag -l --format='%(contents)' v0.1.1-config-vault)
+check "promotion with commits: tag message" bash -c '[[ $1 == Why*"Changes:"*"Promotes v0.1.1-beta.2"*"change config-vault" ]]' _ "$msg"
+eq "promotion: root require-dev back to the caret" "$(jqr '."require-dev"["kduma/config-vault"]' composer.json)" '^0.1'
+eq "promotion: root versions map" "$(jqr '.repositories[0].options.versions["kduma/config-vault"]' composer.json)" 0.1.1
+eq "promotion: cli floors and maps are stable again" "$(cli_req)/$(cli_ver)" '^0.1.1,^0.1.0/0.1.1,0.1.0'
+
+echo "# pre-releases: prepatch, preminor, premajor"
+divergent
+out=$(rel --package all --bump prepatch --dry-run)
+check "prepatch: per package, core patch+1" bash -c 'grep -q "| config-vault | 0.1.3 | 0.1.4-beta.1 |" <<<"$1" && grep -q "| laravel-config-vault | 0.1.0 | 0.1.1-beta.1 |" <<<"$1" && grep -q "| config-vault-cli | 0.1.1 | 0.1.2-beta.1 |" <<<"$1" && grep -q "| vite-plugin-config-vault | 0.0.2 | 0.0.3-beta.1 |" <<<"$1"' _ "$out"
+out=$(rel --package all --bump preminor --dry-run)
+check "preminor: header" grep -q '^Bump: preminor (shared version 0.2.0-beta.1), reason: Why$' <<<"$out"
+eq "preminor: shared 0.2.0-beta.1" "$(grep -c '| [a-z-]* | [0-9.]* | 0.2.0-beta.1 | yes | release' <<<"$out")" 4
+out=$(rel --package all --bump premajor --dry-run)
+check "premajor: header" grep -q '^Bump: premajor (shared version 1.0.0-beta.1), reason: Why$' <<<"$out"
+eq "premajor: shared 1.0.0-beta.1" "$(grep -c '| 1.0.0-beta.1 | yes | release' <<<"$out")" 4
+rel --package all --bump preminor --yes >/dev/null
+eq "preminor: tags" "$(git tag -l 'v0.2.0-beta.1-*' | sort | tr '\n' ' ')" "v0.2.0-beta.1-config-vault v0.2.0-beta.1-config-vault-cli v0.2.0-beta.1-laravel-config-vault v0.2.0-beta.1-vite-plugin-config-vault "
+eq "preminor: laravel floor is the full beta" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '^0.2.0-beta.1'
+eq "preminor: cli floors" "$(cli_req)" '^0.2.0-beta.1,^0.2.0-beta.1'
+eq "preminor: root require-dev" "$(jqr '."require-dev" | [.["kduma/config-vault"], .["kduma/laravel-config-vault"]] | join(",")' composer.json)" '^0.2.0-beta.1,^0.2.0-beta.1'
+eq "preminor: npm version" "$(jqr .version packages/vite-plugin-config-vault/package.json)" 0.2.0-beta.1
+eq "preminor: package-lock workspace version" "$(jqr '.packages["packages/vite-plugin-config-vault"].version' package-lock.json)" 0.2.0-beta.1
+echo "# the beta floor is parsed on the next run; promotion rewrites everything to stable"
+touch_src config-vault
+out=$(rel --package config-vault --bump prerelease --dry-run)
+check "beta floor ^0.2.0-beta.1 allows beta.2: laravel not released" bash -c 'grep -q "| config-vault | 0.2.0-beta.1 | 0.2.0-beta.2 |" <<<"$1" && grep -q "| laravel-config-vault | 0.2.0-beta.1 | - |" <<<"$1" && grep -q "| config-vault-cli | 0.2.0-beta.1 | 0.2.0-beta.2 |" <<<"$1"' _ "$out"
+out=$(rel --package all --bump release --dry-run)
+check "release: betas promoted without --force" bash -c '[[ $(grep -c "| release (promotes 0.2.0-beta.1)" <<<"$1") == 4 ]] && grep -q "| vite-plugin-config-vault | 0.2.0-beta.1 | 0.2.0 | no | release (promotes 0.2.0-beta.1) |" <<<"$1" && grep -q "| laravel-config-vault | 0.2.0-beta.1 | 0.2.0 | no | release (promotes 0.2.0-beta.1) (requires config-vault ^0.2.0) |" <<<"$1"' _ "$out"
+check "release: header" grep -q '^Bump: release, reason: Why$' <<<"$out"
+rel --package all --bump release --yes >/dev/null
+eq "release: tags" "$(git tag -l 'v0.2.0-*' | grep -v beta | sort | tr '\n' ' ')" "v0.2.0-config-vault v0.2.0-config-vault-cli v0.2.0-laravel-config-vault v0.2.0-vite-plugin-config-vault "
+msg=$(git tag -l --format='%(contents)' v0.2.0-laravel-config-vault)
+check "promotion without commits: tag message" bash -c '[[ $1 == Why*"Changes:"*"Promotes v0.2.0-beta.1" && $1 != *"No code changes"* ]]' _ "$msg"
+eq "release: laravel floor stable again" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '^0.2.0'
+eq "release: cli floors stable again" "$(cli_req)" '^0.2.0,^0.2.0'
+eq "release: cli maps stable again" "$(cli_ver)" 0.2.0,0.2.0
+eq "release: root require-dev back to ^0.2" "$(jqr '."require-dev" | [.["kduma/config-vault"], .["kduma/laravel-config-vault"]] | join(",")' composer.json)" '^0.2,^0.2'
+eq "release: root versions maps" "$(jqr '.repositories[0].options.versions | [.["kduma/config-vault"], .["kduma/laravel-config-vault"]] | join(",")' composer.json)" 0.2.0,0.2.0
+eq "release: npm version" "$(jqr .version packages/vite-plugin-config-vault/package.json)" 0.2.0
+
+echo "# release leaves stable packages alone"
+mkrepo; tag_all 0.1.0
+for extra in "" --force; do
+    out=$(rel --package all --bump release $extra --dry-run)
+    check "release over stable packages: nothing to release ($extra)" grep -q 'Nothing to release' <<<"$out"
+    eq "release over stable packages: all skipped ($extra)" "$(grep -c 'skip (not a prerelease)' <<<"$out")" 4
+    msg=$(bin/release --reason r --package config-vault --bump release $extra --dry-run 2>&1 || true)
+    check "release: explicit stable package is an error ($extra)" grep -q 'config-vault is not a prerelease' <<<"$msg"
+done
+mkrepo
+out=$(rel --package all --bump release --dry-run)
+check "release with nothing tagged: skipped, not a prerelease" bash -c '[[ $(grep -c "skip (not a prerelease)" <<<"$1") == 4 ]] && grep -q "Nothing to release" <<<"$1"' _ "$out"
+
+echo "# release over a mix of betas and stable packages"
+mkrepo; tagv config-vault 0.1.1-beta.1; tagv laravel-config-vault 0.1.0; tagv config-vault-cli 0.1.1-beta.1; tagv vite-plugin-config-vault 0.1.0
+out=$(rel --package all --bump release --dry-run)
+check "mix: betas promoted, stable skipped" bash -c 'grep -q "| config-vault | 0.1.1-beta.1 | 0.1.1 | no | release (promotes 0.1.1-beta.1) |" <<<"$1" && grep -q "| laravel-config-vault | 0.1.0 | - | no | skip (not a prerelease) |" <<<"$1" && grep -q "| vite-plugin-config-vault | 0.1.0 | - | no | skip (not a prerelease) |" <<<"$1" && grep -q "| config-vault-cli | 0.1.1-beta.1 | 0.1.1 | no | release (promotes 0.1.1-beta.1) (requires config-vault ^0.1.1) (requires laravel-config-vault ^0.1.0) (bundles config-vault v0.1.1) |" <<<"$1"' _ "$out"
+echo "# a stable release is refused on top of an unreleased beta dependency"
+msg=$(bin/release --reason r --package laravel-config-vault --bump patch --force --dry-run 2>&1 || true)
+check "stable laravel over a beta core: refused, plan printed" bash -c 'grep -q "^| Package | Previous" <<<"$1" && grep -q "a stable release cannot depend on a beta (laravel-config-vault 0.1.1 on config-vault 0.1.1-beta.1)" <<<"$1" && grep -q "release the dependencies too (--package all" <<<"$1"' _ "$msg"
+tagv laravel-config-vault 0.1.1-beta.1
+out=$(bin/release --reason r --package laravel-config-vault --bump release --dry-run 2>&1 || true)
+check "release of laravel alone while the core stays beta: refused" bash -c '! bin/release --reason r --package laravel-config-vault --bump release --dry-run && grep -q "(laravel-config-vault 0.1.1 on config-vault 0.1.1-beta.1;" <<<"$1"' _ "$out"
+check "the same with --package all is fine" rel --package all --bump release --dry-run
+check "a beta on a beta core is fine" rel --package laravel-config-vault --bump prerelease --force --dry-run
+mkrepo; tagv config-vault 0.1.1-beta.1; tagv laravel-config-vault 0.1.0; tagv config-vault-cli 0.1.0; tagv vite-plugin-config-vault 0.1.0
+touch_src config-vault-cli
+msg=$(bin/release --reason r --package config-vault-cli --bump patch --dry-run 2>&1 || true)
+check "a bundle cannot embed an unreleased beta" grep -q '(config-vault-cli 0.1.1 on config-vault 0.1.1-beta.1)' <<<"$msg"
+
+echo "# the cascade keeps the dependent's channel"
+mkrepo; tagv config-vault 0.1.0; tagv laravel-config-vault 0.1.0; tagv config-vault-cli 0.1.1-beta.1; tagv vite-plugin-config-vault 0.1.0
+touch_src config-vault
+out=$(rel --package config-vault --bump patch --dry-run)
+check "stable patch of the core: beta cli goes to the next beta" grep -q '| config-vault-cli | 0.1.1-beta.1 | 0.1.1-beta.2 | no | release' <<<"$out"
+check "stable patch of the core: core is stable" grep -q '| config-vault | 0.1.0 | 0.1.1 | yes | release |' <<<"$out"
+mkrepo; tagv config-vault 0.2.0-beta.2; tagv laravel-config-vault 0.1.0; tagv config-vault-cli 0.2.0-beta.2; tagv vite-plugin-config-vault 0.1.0
+out=$(rel --package all --bump release --dry-run)
+check "release cascades a stable dependent as patch" bash -c 'grep -q "| config-vault | 0.2.0-beta.2 | 0.2.0 | no | release (promotes 0.2.0-beta.2) |" <<<"$1" && grep -q "| laravel-config-vault | 0.1.0 | 0.1.1 | no | release (requires config-vault ^0.2.0) |" <<<"$1" && grep -q "| config-vault-cli | 0.2.0-beta.2 | 0.2.0 | no | release (promotes 0.2.0-beta.2) (requires config-vault ^0.2.0) (requires laravel-config-vault ^0.1.1) (bundles config-vault v0.2.0) (bundles laravel-config-vault v0.1.1) |" <<<"$1"' _ "$out"
+rel --package all --bump release --yes >/dev/null
+eq "release cascade: laravel floor and tag" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)$(git tag -l 'v0.1.1-*' | tr '\n' ' ')" '^0.2.0v0.1.1-laravel-config-vault '
+
+echo "# new packages join the beta line"
+mkrepo
+out=$(rel --package all --bump prerelease --dry-run)
+eq "nothing tagged + prerelease: all 0.0.1-beta.1" "$(grep -c '| none | 0.0.1-beta.1 | new |' <<<"$out")" 4
+out=$(rel --package all --bump prepatch --dry-run)
+eq "nothing tagged + prepatch: all 0.0.1-beta.1" "$(grep -c '| none | 0.0.1-beta.1 | new |' <<<"$out")" 4
+mkrepo; tagv config-vault 0.6.0-beta.2; tagv laravel-config-vault 0.6.0-beta.1; tagv vite-plugin-config-vault 0.6.0-beta.1
+out=$(rel --package config-vault-cli --bump prerelease --dry-run)
+check "new package under a beta highest: 0.6.0-beta.1" grep -q '| config-vault-cli | none | 0.6.0-beta.1 | new |' <<<"$out"
+out=$(bin/release --reason Why --package config-vault-cli --bump patch --dry-run 2>&1 || true) # refused: it would embed the betas
+check "new package + patch under a beta highest: stable 0.6.0" grep -q '| config-vault-cli | none | 0.6.0 | new |' <<<"$out"
+
+echo "# patch, minor and major drop the beta suffix"
+betas() { mkrepo; for p in config-vault laravel-config-vault config-vault-cli vite-plugin-config-vault; do tagv "$p" "$1"; touch_src "$p"; done; }
+betas 0.2.0-beta.1
+out=$(rel --package all --bump patch --dry-run)
+eq "patch of betas: core version" "$(grep -c '| 0.2.0-beta.1 | 0.2.0 | yes | release (promotes 0.2.0-beta.1)' <<<"$out")" 4
+check "patch of betas: header" grep -q '^Bump: patch, reason: Why$' <<<"$out"
+out=$(rel --package all --bump minor --dry-run)
+eq "minor of betas of x.y.0: promotes to it" "$(grep -c '| 0.2.0-beta.1 | 0.2.0 | yes | release (promotes' <<<"$out")" 4
+check "minor of betas: header" grep -q '^Bump: minor (shared version 0.2.0), reason: Why$' <<<"$out"
+out=$(rel --package all --bump major --dry-run)
+eq "major of 0.2.0-beta.1: 1.0.0" "$(grep -c '| 0.2.0-beta.1 | 1.0.0 | yes | release' <<<"$out")" 4
+betas 1.0.0-beta.3
+out=$(rel --package all --bump major --dry-run)
+eq "major of 1.0.0-beta.3: promotes to 1.0.0" "$(grep -c '| 1.0.0-beta.3 | 1.0.0 | yes | release (promotes' <<<"$out")" 4
+betas 0.2.1-beta.1
+out=$(rel --package all --bump minor --dry-run)
+eq "minor of 0.2.1-beta.1: next minor 0.3.0" "$(grep -c '| 0.2.1-beta.1 | 0.3.0 | yes | release (promotes' <<<"$out")" 4
+betas 0.2.0-beta.2
+out=$(rel --package all --bump preminor --dry-run)
+eq "preminor from highest 0.2.0-beta.2: 0.3.0-beta.1" "$(grep -c '| 0.2.0-beta.2 | 0.3.0-beta.1 | yes | release' <<<"$out")" 4
+out=$(rel --package all --bump prerelease --dry-run)
+eq "prerelease: beta.2 -> beta.3" "$(grep -c '| 0.2.0-beta.2 | 0.2.0-beta.3 | yes | release' <<<"$out")" 4
+out=$(rel --package all --bump prepatch --dry-run)
+eq "prepatch of a beta: patch+1 of the core" "$(grep -c '| 0.2.0-beta.2 | 0.2.1-beta.1 | yes | release' <<<"$out")" 4
+
+echo "# semver ordering of the tags"
+mkrepo; tagv config-vault 0.6.0-beta.2 0.6.0-beta.10 0.6.0; tagv laravel-config-vault 0.6.0-beta.2 0.6.0-beta.10; tagv config-vault-cli 0.1.0 0.7.0-beta.1
+eq "last_version: stable above betas" "$(last_version config-vault)" 0.6.0
+eq "last_version: beta.10 above beta.2" "$(last_version laravel-config-vault)" 0.6.0-beta.10
+eq "last_version: other packages' betas do not leak" "$(last_version config-vault-cli)" 0.7.0-beta.1
+tagv vite-plugin-config-vault 0.1.0
+git tag -d v0.7.0-beta.1-config-vault-cli >/dev/null
+eq "last_version: config-vault tags do not leak into the cli" "$(last_version config-vault-cli)" 0.1.0
+eq "last_version: none" "$(git tag -d v0.1.0-vite-plugin-config-vault >/dev/null; last_version vite-plugin-config-vault)" ""
+eq "vkey: stable above its betas" "$([[ $(vkey 0.6.0) > $(vkey 0.6.0-beta.10) && $(vkey 0.6.0-beta.10) > $(vkey 0.6.0-beta.2) && $(vkey 0.7.0-beta.1) > $(vkey 0.6.0) ]] && echo y)" y
+out=$(rel --package all --bump preminor --force --dry-run)
+check "highest over mixed tags: shared version" grep -q '^Bump: preminor (shared version 0.7.0-beta.1), reason: Why$' <<<"$out"
+
+echo "# --version with betas"
+divergent
+out=$(rel --package all --version v0.6.0-beta.1 --dry-run)
+check "custom beta: header" grep -q '^Version: 0.6.0-beta.1, reason: Why$' <<<"$out"
+eq "custom beta: all four planned" "$(grep -c '| 0.6.0-beta.1 | yes | release' <<<"$out")" 4
+rel --package all --version 0.6.0-beta.1 --yes >/dev/null
+check "custom beta: tag" git rev-parse -q --verify refs/tags/v0.6.0-beta.1-config-vault-cli
+for p in config-vault laravel-config-vault config-vault-cli vite-plugin-config-vault; do touch_src "$p"; done
+check "custom 0.6.0 after 0.6.0-beta.1 accepted" rel --package all --version 0.6.0 --dry-run
+check "custom 0.6.0-beta.2 after beta.1 accepted" rel --package all --version 0.6.0-beta.2 --dry-run
+check "custom beta equal to the last beta refused" bash -c '! bin/release --reason r --package all --version 0.6.0-beta.1 --dry-run'
+rel --package all --version 0.6.0-beta.3 --yes >/dev/null
+for p in config-vault laravel-config-vault config-vault-cli vite-plugin-config-vault; do touch_src "$p"; done
+out=$(bin/release --reason r --package all --version 0.6.0-beta.2 --dry-run 2>&1 || true)
+check "custom beta below a higher beta refused" grep -q -- '--version 0.6.0-beta.2 is not above the last release of: config-vault (0.6.0-beta.3)' <<<"$out"
+out=$(rel --package all --version 0.6.0 --dry-run)
+check "custom stable promotes a beta" grep -q '| config-vault | 0.6.0-beta.3 | 0.6.0 | yes | release (promotes 0.6.0-beta.3) |' <<<"$out"
+rel --package all --version 0.6.0 --yes >/dev/null
+for p in config-vault laravel-config-vault config-vault-cli vite-plugin-config-vault; do touch_src "$p"; done
+check "custom beta after its stable refused" bash -c '! bin/release --reason r --package all --version 0.6.0-beta.1 --dry-run'
+check "custom beta of the next patch after the stable accepted" rel --package all --version 0.6.1-beta.1 --dry-run
+for bad in 1.2.3-beta 1.2.3-beta.0 1.2.3-beta.01 1.2.3-alpha.1 1.2.3-rc.1 1.2.3-beta.1.2 1.2.3+build 1.2-beta.1; do
+    check "bad version '$bad' refused" bash -c '! bin/release --reason r --package all --version "$1" --dry-run' _ "$bad"
+done
+check "bad bump refused" bash -c '! bin/release --reason r --package all --bump custom --dry-run'
+check "bad bump refused: none" bash -c '! bin/release --reason r --package all --bump none --dry-run'
+
 echo "# usage lists the packages"
 check "usage" bash -c 'bin/release --help | grep -q -- "--package all|config-vault|laravel-config-vault|config-vault-cli|vite-plugin-config-vault"'
 check "usage mentions --version" bash -c 'bin/release --help | grep -q -- "--version X.Y.Z"'
+check "usage lists the bumps" bash -c 'bin/release --help | grep -q -- "--bump prerelease|prepatch|preminor|premajor|patch|minor|major|release"'
+check "usage mentions the beta version form" bash -c 'bin/release --help | grep -q -- "X.Y.Z\[-beta.N\]"'
+
+echo "# bin/release-notes marks beta tags as GitHub pre-releases"
+mkrepo; cp "$SRC/bin/release-notes" bin/release-notes
+printf '#!/bin/sh\necho "$*" >> "$GH_LOG"\n[ "$1 $2" != "release view" ]\n' >"$WORK/fakebin/gh"
+for v in 0.6.0-beta.1 0.6.0; do git tag -a "v$v-config-vault" -m "Why"; git push -q origin "v$v-config-vault"; done
+: >"$GH_LOG"; bin/release-notes v0.6.0-beta.1-config-vault >/dev/null 2>&1
+check "beta tag: --prerelease" grep -q -- '^release create v0.6.0-beta.1-config-vault .*--notes-file .* --prerelease$' "$GH_LOG"
+: >"$GH_LOG"; bin/release-notes v0.6.0-config-vault >/dev/null 2>&1
+check "stable tag: no --prerelease" bash -c 'grep -q "^release create v0.6.0-config-vault " "$1" && ! grep -q -- --prerelease "$1"' _ "$GH_LOG"
+printf '#!/bin/sh\necho "$*" >> "$GH_LOG"\n' >"$WORK/fakebin/gh"
 
 echo
 if ((fails == 0)); then echo "All $n assertions passed"; else echo "$fails of $n failed"; exit 1; fi

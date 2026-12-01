@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Create the GitHub Release for a tag with the notes taken from the tag annotation (idempotent). Used by release.yml.
+# Pre-release tags (vX.Y.Z-beta.N-<package>) get a GitHub pre-release.
 set -euo pipefail
 
 tag=${1:?usage: bin/release-notes <tag>}
@@ -8,12 +9,15 @@ if gh release view "$tag" >/dev/null 2>&1; then
     exit 0
 fi
 
+flags=()
+if [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+- ]]; then flags+=(--prerelease); fi
+
 # the checkout may have peeled the annotated tag, so fetch the tag object itself
 git fetch --force --no-tags origin "+refs/tags/$tag:refs/tags/$tag"
 notes=$(mktemp)
 git tag -l --format='%(contents)' "$tag" >"$notes"
 if [[ -z $(tr -d '[:space:]' <"$notes") ]]; then
-    gh release create "$tag" --verify-tag --title "$tag" --generate-notes
+    gh release create "$tag" --verify-tag --title "$tag" --generate-notes "${flags[@]}"
 else
-    gh release create "$tag" --verify-tag --title "$tag" --notes-file "$notes"
+    gh release create "$tag" --verify-tag --title "$tag" --notes-file "$notes" "${flags[@]}"
 fi

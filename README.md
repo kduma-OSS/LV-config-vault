@@ -41,10 +41,11 @@ CI (`.github/workflows/tests.yml`) runs the same commands on every push and pull
 ## Releasing
 
 Every package is versioned and released separately; releases are cut with the **Prepare release** workflow
-(`.github/workflows/prepare-release.yml`, logic in [`bin/release`](bin/release)). Tags have the form `vX.Y.Z-<package>` (version first, so GitHub's Releases page, which sorts by tag name, orders same-day releases by version):
+(`.github/workflows/prepare-release.yml`, logic in [`bin/release`](bin/release)). Tags have the form `vX.Y.Z-<package>` or, for a pre-release, `vX.Y.Z-beta.N-<package>` (`beta` is the only pre-release kind, `N` counts from 1). The version comes first, so GitHub's Releases page, which sorts by tag name, orders same-day releases by version (not in semver order for betas):
 
 | Tag | Publishes |
 | --- | --- |
+| `v0.6.0-beta.1-laravel-config-vault` | `kduma/laravel-config-vault` 0.6.0-beta.1 (Composer pre-release) |
 | `v0.1.0-config-vault` | `kduma/config-vault` 0.1.0 (Composer) |
 | `v0.1.0-laravel-config-vault` | `kduma/laravel-config-vault` 0.1.0 (Composer) |
 | `v0.1.0-config-vault-cli` | `kduma/config-vault-cli` 0.1.0 (Composer, contains only the PHAR; not published yet) and generic (the five native binaries) |
@@ -57,8 +58,8 @@ Actions -> **Prepare release** -> Run workflow (on `main`), inputs:
 | Input | Meaning |
 | --- | --- |
 | `package` | `all` (default) or one of the four packages |
-| `bump` | `patch` (each released package from its own last tag), `minor` or `major` (one shared version for all, from the highest last tag of any package) |
-| `version` | optional exact `X.Y.Z` (a leading `v` is accepted) for every released package; overrides `bump`, refused unless above their last tags |
+| `bump` | `prerelease` (default), `prepatch`, `preminor`, `premajor`, `patch`, `minor`, `major`, `release` or `custom`; see the next-version rules below |
+| `version` | only with `bump` = `custom` (and required then): exact `X.Y.Z` or `X.Y.Z-beta.N` (a leading `v` is accepted) for every released package; refused unless above their last tags in semver order |
 | `reason` | required; description used as the tag annotation and the GitHub Release notes |
 | `force` | release packages even without changes since their last tag (default: they are skipped) |
 | `dry_run` | print the plan (table in the job summary) and change nothing |
@@ -69,12 +70,22 @@ What happens:
 2. For each selected package (order: `config-vault`, `laravel-config-vault`, `config-vault-cli`, `vite-plugin-config-vault`; dependencies first) the last `vX.Y.Z-<package>` tag is found
    (none means never released) and the files changed under `packages/<package>/` since it are checked; `tests/` and `*.test.mjs` do not count.
    Unchanged packages are skipped unless `force`. The next version depends on the input:
-   - `version`: exactly that, for every released package (a package whose last tag is not below it aborts the run, after the plan is printed
+   - `custom` (`version`): exactly that, for every released package (a package whose last tag is not below it in semver order aborts the run, after the plan is printed
      and also in a dry run).
-   - `bump` = `minor` or `major`: the bump of the highest last tag over all packages (selected or not), the same for every released package,
-     so they stay on one line (`0.1.3`, `0.1.0` and `0.0.2` with `minor` all become `0.2.0`).
-   - `bump` = `patch`: the last tag of the package plus one patch. A package without a tag joins the shared line instead: `X.Y.0` of the
-     highest tag (`0.0.1` when nothing is tagged yet or the highest is `0.0.x`).
+   - Per package, from the package's own last tag (betas included):
+     - `prerelease`: the next beta (`0.6.0-beta.1` -> `0.6.0-beta.2`); from a stable version, the next patch as `-beta.1` (`0.5.0` -> `0.5.1-beta.1`).
+     - `prepatch`: the next patch as `-beta.1`.
+     - `patch`: the next patch; on a beta it drops the suffix (`0.5.1-beta.2` -> `0.5.1`).
+     - `release`: promotes a beta to its stable version (`0.6.0-beta.2` -> `0.6.0`). It only touches betas: stable and untagged packages are skipped under `package` = `all`,
+       and selecting one explicitly is an error, also with `force`.
+   - Shared (one version for every released package, from the highest last tag of any package, selected or not, betas included), so they stay on one line
+     (`0.1.3`, `0.1.0` and `0.0.2` with `minor` all become `0.2.0`):
+     - `minor`, `major`: the next minor/major; on a `X.Y.0` beta (`minor`) or `X.0.0` beta (`major`) that is the version of the beta itself (`0.6.0-beta.2` + `minor` -> `0.6.0`).
+     - `preminor`, `premajor`: the next minor/major as `-beta.1`, with npm semantics (`0.6.0-beta.2` + `preminor` -> `0.7.0-beta.1`; to continue a beta line use `prerelease`).
+   - A package without a tag joins the shared line instead: with `patch` it gets `X.Y.0` of the highest tag (`0.0.1` when nothing is tagged yet or the highest is `0.0.x`);
+     with `prerelease`, `prepatch` and the other `pre*` bumps the same version as `-beta.1`.
+   - Promoting a beta counts as a change: no `force` is needed, the plan shows `release (promotes <beta version>)` and the tag message starts with `Promotes v<beta version>`.
+   - A package that is released only through the dependency cascade (step 4) keeps its channel: a beta gets its next beta, a stable one gets a patch under `release`.
 3. Version files are updated: `version` in the npm `package.json` and `package-lock.json`, and the `versions` map and the `require-dev`
    constraints of the path repositories in the root `composer.json` (then `composer.lock` is refreshed). The `versions` maps of the path
    repositories in `packages/*/composer.json` that list a released package (the CLI's, for `config-vault` and `laravel-config-vault`) are set
@@ -85,6 +96,11 @@ What happens:
    - Whenever a dependent is released, its `kduma/<dependency>` constraint gets as lower bound the dependency version it is built against: the new
      version when the dependency is released in the same run, otherwise its last tag. The form is `~0.0.2` for 0.0.x (Composer reads
      `^0.0.2` as that patch only), `^0.1.0` for 0.x, `^1.0.0` for 1.x and up; the plan shows it as `(requires config-vault ~0.0.2)`.
+     A pre-release floor names the beta: `^0.6.0-beta.1`, `~0.0.2-beta.1`.
+   - The root `composer.json` `require-dev` of a pre-released package gets the full pre-release version (`^0.6.0-beta.1`): Composer resolves a beta under
+     `minimum-stability: stable` only when the root constraint names it. The stable release puts it back to `^X.Y` (`^X` from 1.0).
+   - A stable release cannot require or bundle a beta: neither a dependency whose last tag is a beta nor one released as a beta in the same run. This is refused
+     after the plan is printed (also in a dry run); release them together (`package` = `all`, `bump` = `release`).
    - If a new version of a dependency is outside the dependent's current constraint, the dependent is released too, with the same version rule,
      even when it was not selected.
    - Releasing a dependent while a dependency has unreleased changes (and is not released in the same run) aborts, after the plan is printed
@@ -102,6 +118,8 @@ What happens:
    (`build/composer-package.zip`) byte for byte with the action's `archive` input and the `version` from the tag (the staged directory is
    not committed, so it cannot be published with `path`, which packages committed files with `git archive`).
    A hand-pushed tag `git push origin vX.Y.Z-<package>` triggers the same workflow. Re-running is safe (`skip-existing`; the Release is created once).
+   For a `-beta.N` tag the GitHub Release is marked as pre-release, npm gets the dist-tag `next` (`latest` stays the highest stable version) and the
+   generic package's `latest` keeps serving stable versions only.
 
 The `vX.Y.Z-config-vault-cli` tag runs three jobs after `config-vault-cli-phar` (builds and smoke-tests the PHAR, keeps it and the Composer zip as artifacts for 7 days): `config-vault-cli` (Composer publish and GitHub Release),
 and `config-vault-cli-binary`, one runner per target (linux-x86_64, linux-aarch64, macos-x86_64, macos-arm64, windows-x64), which builds each native binary and smoke-tests it.
@@ -110,7 +128,7 @@ The binary jobs no longer depend on the Composer publish: both need only the PHA
 A failed job is completed with "Re-run failed jobs": it reuses the artifacts of this run (so the bytes match `SHA256SUMS`) and files already published are skipped, but the registry accepts new files
 for a version only within its `APPEND_WINDOW_HOURS` (24 h by default). Never use "Re-run all jobs" after a partial publish: it rebuilds the binaries, and their checksums would differ from the published `SHA256SUMS`.
 
-**Shared line:** published so far: `config-vault` and `laravel-config-vault` at `0.1.0`, `vite-plugin-config-vault` at `0.0.2`; `config-vault-cli` is not published yet. A package that has never been tagged joins the shared line: `patch` gives it `X.Y.0` of the highest tag, `minor` and `major` give it the shared version like everyone else.
+**Shared line:** published so far: `config-vault` and `laravel-config-vault` at `0.1.0`, `vite-plugin-config-vault` at `0.0.2`; `config-vault-cli` is not published yet. A package that has never been tagged joins the shared line: `patch` gives it `X.Y.0` of the highest tag (the `pre*` bumps the same as `-beta.1`), `minor` and `major` (and `preminor`, `premajor`) give it the shared version like everyone else.
 
 Registry versions are immutable, so a published version cannot be redone: release the next one. `main` must accept pushes from `github-actions[bot]`
 (no required PR for it), otherwise the push of the release commit fails and nothing is tagged. Two release runs never overlap (`concurrency`). The run also refuses when `main` moved while the tests ran (`local branch differs from origin/main`): just re-run the workflow.
@@ -132,6 +150,9 @@ A real run (also locally with `--yes`) refuses to start with uncommitted tracked
 ```bash
 bin/release --package all --bump minor --reason "First release" --dry-run
 bin/release --package config-vault --bump minor --reason "..." [--force] --dry-run
+bin/release --package all --bump prerelease --reason "Next beta" --dry-run
+bin/release --package all --bump release --reason "Promote the betas" --dry-run
+bin/release --package all --version 0.6.0-beta.1 --reason "..." --dry-run   # the workflow's bump custom
 ```
 
 Needs `git` and `jq`. Outside CI anything but `--dry-run` is refused unless `--yes` is given (it then really commits, tags and pushes `origin`,
@@ -148,6 +169,9 @@ Composer package names are `kduma/*`, the npm package is scoped (`@kduma/*`), as
 composer config repositories.kduma-oss composer https://oss-registry.duma.dev/composer
 composer require kduma/laravel-config-vault
 ```
+
+A pre-release (`-beta.N`) is not picked under the default `minimum-stability: stable`. Ask for it explicitly:
+`composer require kduma/laravel-config-vault:^0.6@beta`, or set `"minimum-stability": "beta"` with `"prefer-stable": true`.
 
 or by hand:
 
@@ -169,6 +193,8 @@ or by hand:
 ```bash
 npm install --save-dev @kduma/vite-plugin-config-vault
 ```
+
+Pre-releases are published under the dist-tag `next`; `npm install --save-dev @kduma/vite-plugin-config-vault@next` installs the latest one (plain installs stay on the highest stable).
 
 The `.npmrc` holds no secret and can be committed.
 
@@ -213,6 +239,7 @@ The native `config-vault` binaries are the generic package `kduma/config-vault-c
 curl -fL "https://oss-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:linux&label=arch:x86_64" -o config-vault && chmod +x config-vault
 ```
 
+`latest` serves stable versions only; add `&channel=prerelease` to the URL to include betas.
 Other platforms, specific versions, checksums and the notes for the binaries are in the [CLI README](packages/config-vault-cli/README.md#standalone-binary-no-php).
 
 ## License

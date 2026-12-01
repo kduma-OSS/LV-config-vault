@@ -3,8 +3,8 @@
 # Prepare a release of one or all packages of the monorepo: bump versions, commit, tag, push, trigger publishing.
 # Used by .github/workflows/prepare-release.yml; can be dry-run locally. See README.md ("Releasing").
 #
-#   bin/release --package all --bump minor --reason "First release" [--force] [--dry-run] [--yes]
-#   bin/release --package all --version 0.5.0 --reason "..."   (exact version instead of --bump)
+#   bin/release --package all --bump prerelease|prepatch|preminor|premajor|patch|minor|major|release --reason "..." [--force] [--dry-run] [--yes]
+#   bin/release --package all --version 0.5.0|0.5.0-beta.1 --reason "..."   (exact version instead of --bump)
 set -euo pipefail
 
 # Dependencies come before their dependents (asserted below). TYPE: composer (version from the tag, root composer.json
@@ -14,6 +14,7 @@ PACKAGES=(config-vault laravel-config-vault config-vault-cli vite-plugin-config-
 declare -A TYPE=([config-vault]=composer [laravel-config-vault]=composer [config-vault-cli]=bundle [vite-plugin-config-vault]=npm)
 declare -A DEPS=([laravel-config-vault]="config-vault" [config-vault-cli]="config-vault laravel-config-vault")
 BRANCH=${RELEASE_BRANCH:-main}
+VERSION_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.[1-9][0-9]*)?$' # X.Y.Z or X.Y.Z-beta.N
 
 package=all bump='' version='' reason='' force=0 dry_run=0 yes=0
 
@@ -21,7 +22,7 @@ usage() {
     sed -n '3,7p' "$0" | sed 's/^# \{0,1\}//'
     local IFS='|'
     echo "  --package all|${PACKAGES[*]}   (default: all)"
-    echo "  --bump patch|minor|major | --version X.Y.Z   --reason TEXT   --force   --dry-run   --yes (required for a real run outside CI)"
+    echo "  --bump prerelease|prepatch|preminor|premajor|patch|minor|major|release | --version X.Y.Z[-beta.N]   --reason TEXT   --force   --dry-run   --yes (required for a real run outside CI)"
 }
 die() { echo "release: $*" >&2; exit 1; }
 
@@ -41,8 +42,8 @@ done
 
 [[ -z $bump || -z $version ]] || die "use either --bump or --version"
 [[ -n $bump || -n $version ]] || die "--bump or --version is required"
-[[ -z $bump || $bump =~ ^(patch|minor|major)$ ]] || die "--bump must be patch, minor or major"
-[[ -z $version || $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "--version must be X.Y.Z"
+[[ -z $bump || $bump =~ ^(prerelease|prepatch|preminor|premajor|patch|minor|major|release)$ ]] || die "--bump must be prerelease, prepatch, preminor, premajor, patch, minor, major or release"
+[[ -z $version || $version =~ $VERSION_RE ]] || die "--version must be X.Y.Z or X.Y.Z-beta.N"
 [[ -n ${reason//[[:space:]]/} ]] || die "--reason is required"
 [[ $package == all || " ${PACKAGES[*]} " == *" $package "* ]] || die "unknown package: $package"
 
@@ -72,17 +73,40 @@ for i in "${!PACKAGES[@]}"; do # dependencies must precede their dependents
     done
 done
 
-last_version() { # highest X.Y.Z of tags vX.Y.Z-<pkg>, empty when none (anchored: other packages' names share suffixes)
-    git tag -l "v*-$1" | sed -n "s/^v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)-$1$/\1/p" | sort -V | tail -n1
+vkey() { # version -> sortable key: zero-padded M.m.p.pre, a stable release (pre 999999) sorts above its betas
+    local M m p pre=999999
+    [[ $1 != *-* ]] || pre=${1##*.}
+    IFS=. read -r M m p <<<"${1%%-*}"
+    printf '%09d.%09d.%09d.%06d' "$((10#$M))" "$((10#$m))" "$((10#$p))" "$((10#$pre))"
 }
 
-bump_version() { # version level
+core() { echo "${1%%-*}"; } # X.Y.Z-beta.N -> X.Y.Z
+is_pre() { [[ $1 == *-beta.* ]]; }
+
+vmax() { # stdin: versions -> the highest in semver order (sort -V puts X.Y.Z before X.Y.Z-beta.N)
+    local best='' bk k v
+    while read -r v; do
+        [[ -n $v ]] || continue
+        k=$(vkey "$v")
+        if [[ -z $best || $k > $bk ]]; then best=$v bk=$k; fi
+    done
+    echo "$best"
+}
+
+last_version() { # highest X.Y.Z[-beta.N] of tags v<it>-<pkg>, empty when none (anchored: other packages' names share suffixes)
+    git tag -l "v*-$1" | sed -En "s/^v(${VERSION_RE:1:-1})-$1\$/\1/p" | vmax
+}
+
+bump_version() { # version level: next version of its core; pre* levels add -beta.1, prerelease continues a beta
     local M m p
-    IFS=. read -r M m p <<<"$1"
+    IFS=. read -r M m p <<<"$(core "$1")"
     case $2 in
         major) echo "$((M + 1)).0.0" ;;
         minor) echo "$M.$((m + 1)).0" ;;
         patch) echo "$M.$m.$((p + 1))" ;;
+        premajor|preminor|prepatch) echo "$(bump_version "$1" "${2#pre}")-beta.1" ;;
+        prerelease)
+            if is_pre "$1"; then echo "${1%.*}.$((${1##*.} + 1))"; else echo "$(bump_version "$1" patch)-beta.1"; fi ;;
     esac
 }
 
@@ -90,17 +114,12 @@ changed_files() { # pkg tag: files changed since tag, tests excluded
     git diff --name-only "$2..HEAD" -- "packages/$1" | { grep -Ev "^packages/$1/tests/|\.test\.mjs$" || true; }
 }
 
-vnum() { # X.Y.Z -> comparable integer
-    local M m p
-    IFS=. read -r M m p <<<"$1"
-    echo $((((M * 1000000) + m) * 1000000 + p))
-}
-
 constraint_ok() { # constraint version: does a Composer ^ or ~ constraint allow the version
-    local c=$1 op=${1:0:1} cM cm cp lower upper
-    [[ $c =~ ^[~^][0-9]+(\.[0-9]+){0,2}$ ]] || die "unsupported constraint '$c' (only ^X[.Y[.Z]], ~X.Y and ~X.Y.Z are handled)"
-    IFS=. read -r cM cm cp <<<"${c:1}"
-    lower="$cM.${cm:-0}.${cp:-0}"
+    local c=$1 op=${1:0:1} cM cm cp lower upper pre='' lk vk uk
+    [[ $c =~ ^[~^]([0-9]+(\.[0-9]+){0,2}|[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*)$ ]] || die "unsupported constraint '$c' (only ^X[.Y[.Z]], ~X.Y, ~X.Y.Z and ^/~X.Y.Z-beta.N are handled)"
+    ! is_pre "$c" || pre=-${c#*-}
+    IFS=. read -r cM cm cp <<<"$(core "${c:1}")"
+    lower="$cM.${cm:-0}.${cp:-0}$pre" # a stable bound excludes the betas of its own version, a beta bound includes them
     if [[ $op == '^' ]]; then
         if ((cM > 0)); then upper="$((cM + 1)).0.0"
         elif [[ -z $cm ]]; then upper="1.0.0"
@@ -109,12 +128,11 @@ constraint_ok() { # constraint version: does a Composer ^ or ~ constraint allow 
         else upper="0.0.$((cp + 1))"
         fi
     else
-        [[ -n $cm ]] || die "unsupported constraint '$c' (only ^X[.Y[.Z]], ~X.Y and ~X.Y.Z are handled)"
+        [[ -n $cm ]] || die "unsupported constraint '$c' (only ^X[.Y[.Z]], ~X.Y, ~X.Y.Z and ^/~X.Y.Z-beta.N are handled)"
         if [[ -n $cp ]]; then upper="$cM.$((cm + 1)).0"; else upper="$((cM + 1)).0.0"; fi
     fi
-    local v
-    v=$(vnum "$2")
-    (($(vnum "$lower") <= v && v < $(vnum "$upper")))
+    lk=$(vkey "$lower") vk=$(vkey "$2") uk=$(vkey "$upper-beta.0") # upper is exclusive and below the betas of its own version (<upper-dev)
+    [[ ! $lk > $vk && $vk < $uk ]]
 }
 
 lower_bound() { # version -> constraint with that lower bound and the upper bound of its caret
@@ -129,15 +147,36 @@ caret() { # version -> ^MAJOR (>=1) or ^0.MINOR
     if ((M > 0)); then echo "^$M"; else echo "^0.$m"; fi
 }
 
-target_version() { # pkg: the version it is released as (needs prev and highest from the plan below)
+shared_version() { # level: the one version of the shared bumps (minor, major, preminor, premajor)
+    local h=${highest:-0.0.0} M m p
+    IFS=. read -r M m p <<<"$(core "$h")"
+    # a beta of the next minor/major is promoted to it rather than bumped past it
+    if is_pre "$h" && { [[ $1 == minor && $p == 0 ]] || [[ $1 == major && $m == 0 && $p == 0 ]]; }; then echo "$M.$m.$p"
+    else bump_version "$h" "$1"
+    fi
+}
+
+target_version() { # pkg [cascaded]: the version it is released as (needs prev and highest from the plan below)
     [[ -z $version ]] || { echo "$version"; return; }
-    case $bump in
-        patch)
-            if [[ ${prev[$1]} != none ]]; then bump_version "${prev[$1]}" patch
-            elif [[ $highest =~ ^0\.0\. || -z $highest ]]; then echo "0.0.1" # no v0.0.0 tags
-            else echo "${highest%.*}.0" # joins the shared line
+    local p=${prev[$1]} b=$bump base
+    if [[ -n ${2:-} ]]; then # released only through a dependency: keeps its channel
+        if [[ $b != release ]] && is_pre "$p"; then b=prerelease
+        elif [[ $b == release ]] && ! is_pre "$p"; then b='patch'
+        fi
+    fi
+    case $b in
+        minor|major|preminor|premajor) shared_version "$b" ;;
+        release) is_pre "$p" || die "$1 is not a prerelease"; core "$p" ;;
+        *)
+            if [[ $p == none ]]; then
+                base=$(core "${highest:-0.0.0}")
+                if [[ $base =~ ^0\.0\. ]]; then base="0.0.1" # no v0.0.0 tags
+                else base="${base%.*}.0" # joins the shared line
+                fi
+                if [[ $b == patch ]]; then echo "$base"; else echo "$base-beta.1"; fi
+            elif [[ $b == patch ]] && is_pre "$p"; then core "$p"
+            else bump_version "$p" "$b"
             fi ;;
-        *) bump_version "${highest:-0.0.0}" "$bump" ;; # minor/major: one shared version
     esac
 }
 
@@ -156,13 +195,14 @@ if [[ $package == all ]]; then selected=("${PACKAGES[@]}"); else selected=("$pac
 
 declare -A prev next last_tag changed action floor # floor is keyed "<package>:<dependency>"
 needs_release() { [[ -n ${next[$1]:-} ]]; }
+promoted() { is_pre "${prev[$1]}" && ! is_pre "${next[$1]}"; } # a beta released as its stable version
 
 highest='' # highest last version over all packages, selected or not
 for pkg in "${PACKAGES[@]}"; do
     v=$(last_version "$pkg")
     prev[$pkg]=${v:-none}
     last_tag[$pkg]=${v:+v$v-$pkg}
-    [[ -z $v ]] || highest=$(printf '%s\n%s\n' "$highest" "$v" | sed '/^$/d' | sort -V | tail -n1)
+    [[ -z $v ]] || highest=$(printf '%s\n%s\n' "$highest" "$v" | vmax)
 done
 
 for pkg in "${PACKAGES[@]}"; do
@@ -176,12 +216,21 @@ for pkg in "${PACKAGES[@]}"; do
     fi
     if [[ " ${selected[*]} " != *" $pkg "* ]]; then
         action[$pkg]="skip (not selected)"
-    elif [[ ${changed[$pkg]} == no ]] && ((!force)); then
-        action[$pkg]="skip (no changes)"
+    elif [[ $bump == release ]] && ! is_pre "$v"; then # never touches stable or untagged packages, not even with --force
+        [[ $package == all ]] || die "$pkg is not a prerelease: --bump release only promotes betas"
+        action[$pkg]="skip (not a prerelease)"
     else
-        next[$pkg]=$(target_version "$pkg")
-        action[$pkg]="release"
-        [[ ${changed[$pkg]} == no ]] && action[$pkg]="release (forced)"
+        t=$(target_version "$pkg")
+        promotes=0; ! is_pre "$v" || is_pre "$t" || promotes=1 # promoting a beta counts as a change
+        if [[ ${changed[$pkg]} == no ]] && ((!force && !promotes)); then
+            action[$pkg]="skip (no changes)"
+        else
+            next[$pkg]=$t
+            action[$pkg]="release"
+            if ((promotes)); then action[$pkg]="release (promotes $v)"
+            elif [[ ${changed[$pkg]} == no ]]; then action[$pkg]="release (forced)"
+            fi
+        fi
     fi
 
     # Dependencies come first, so their fate is known. A released dependency that the dependent's constraint does not
@@ -193,8 +242,9 @@ for pkg in "${PACKAGES[@]}"; do
         c=$(jq -r --arg n "kduma/$d" '.require[$n] // empty' "$file")
         [[ -n $c ]] || die "$file does not require kduma/$d"
         if ! needs_release "$pkg" && { [[ ${TYPE[$pkg]} == bundle ]] || ! constraint_ok "$c" "${next[$d]}"; }; then
-            next[$pkg]=$(target_version "$pkg")
+            next[$pkg]=$(target_version "$pkg" cascaded)
             action[$pkg]="release"
+            ! promoted "$pkg" || action[$pkg]="release (promotes ${prev[$pkg]})"
         fi
     done
 
@@ -216,15 +266,19 @@ for pkg in "${PACKAGES[@]}"; do
 done
 
 # A package released against a dependency's last tag (or, for a bundle, embedding its HEAD) must not leave that
-# dependency's unreleased changes behind. Refused after the plan is printed, so a dry run shows what was planned and why.
-blocked=''
+# dependency's unreleased changes behind, and a stable release must not require or bundle a beta (its last tag or the
+# version released in this run). Refused after the plan is printed, so a dry run shows what was planned and why.
+blocked='' on_beta=''
 for pkg in "${PACKAGES[@]}"; do
     needs_release "$pkg" || continue
-    blockers=''
+    blockers='' betas=''
     for d in ${DEPS[$pkg]:-}; do
         if [[ ${changed[$d]} != no ]] && ! needs_release "$d"; then blockers+="${blockers:+, }$d"; fi
+        dv=${next[$d]:-${prev[$d]}}
+        if ! is_pre "${next[$pkg]}" && is_pre "$dv"; then betas+="${betas:+, }$d $dv"; fi
     done
     [[ -z $blockers ]] || blocked+="${blocked:+; }$pkg depends on $blockers"
+    [[ -z $betas ]] || on_beta+="${on_beta:+; }$pkg ${next[$pkg]} on $betas"
 done
 
 # --version must be above the last release of every package it releases; refused after the plan is printed, like the above.
@@ -232,7 +286,7 @@ not_above=''
 if [[ -n $version ]]; then
     for pkg in "${PACKAGES[@]}"; do
         needs_release "$pkg" && [[ ${prev[$pkg]} != none ]] || continue
-        (($(vnum "$version") > $(vnum "${prev[$pkg]}"))) || not_above+="${not_above:+, }$pkg (${prev[$pkg]})"
+        [[ $(vkey "$version") > $(vkey "${prev[$pkg]}") ]] || not_above+="${not_above:+, }$pkg (${prev[$pkg]})"
     done
 fi
 
@@ -242,13 +296,14 @@ for pkg in "${PACKAGES[@]}"; do
 done
 mode=''; ((dry_run)) && mode=' (dry run, nothing changed)'
 if [[ -n $version ]]; then headline="Version: $version, reason: $reason"
-elif [[ $bump == patch ]]; then headline="Bump: patch, reason: $reason"
-else headline="Bump: $bump (shared version $(bump_version "${highest:-0.0.0}" "$bump")), reason: $reason"
+elif [[ $bump =~ ^(preminor|premajor|minor|major)$ ]]; then headline="Bump: $bump (shared version $(shared_version "$bump")), reason: $reason"
+else headline="Bump: $bump, reason: $reason"
 fi
 report=$'### Release plan'"$mode"$'\n\n'"$headline"$'\n\n'"$summary"$'\n'
 echo "$report"
 [[ -z ${GITHUB_STEP_SUMMARY:-} ]] || echo "$report" >>"$GITHUB_STEP_SUMMARY"
 [[ -z $blocked ]] || die "dependencies with unreleased changes that are not part of this release ($blocked): use --package all (or release the dependencies together with it)"
+[[ -z $on_beta ]] || die "a stable release cannot depend on a beta ($on_beta): release the dependencies too (--package all; --bump release promotes them)"
 [[ -z $not_above ]] || die "--version $version is not above the last release of: $not_above"
 
 order=()
@@ -271,7 +326,9 @@ for pkg in "${order[@]}"; do
             echo "Initial release"
         else
             log=$(git log --oneline "${last_tag[$pkg]}..HEAD" -- "packages/$pkg")
-            echo "${log:-No code changes (forced release)}"
+            if promoted "$pkg"; then echo "Promotes ${last_tag[$pkg]%-"$pkg"}"; echo "$log" | sed '/^$/d'
+            else echo "${log:-No code changes (forced release)}"
+            fi
         fi
     } >"$msgdir/$pkg"
 done
@@ -294,8 +351,12 @@ for pkg in "${order[@]}"; do
             jq_edit "$root" --arg n "kduma/$pkg" --arg v "$v" \
                 '(.repositories[]? | select(.options.versions? != null) | .options.versions[$n]) = $v'
             c=$(jq -r --arg n "kduma/$pkg" '."require-dev"[$n] // empty' "$root")
-            if [[ -n $c ]] && ! constraint_ok "$c" "$v"; then
-                jq_edit "$root" --arg n "kduma/$pkg" --arg c "$(caret "$v")" '."require-dev"[$n] = $c'
+            if [[ -n $c ]]; then # only packages the root already requires; a prerelease needs the full version (^0.6 would not resolve)
+                new=$c
+                if is_pre "$v"; then new=$(lower_bound "$v")
+                elif [[ $c == *-beta.* ]] || ! constraint_ok "$c" "$v"; then new=$(caret "$v")
+                fi
+                [[ $new == "$c" ]] || jq_edit "$root" --arg n "kduma/$pkg" --arg c "$new" '."require-dev"[$n] = $c'
             fi
             ;;
         bundle) ;; # the version comes from the tag only

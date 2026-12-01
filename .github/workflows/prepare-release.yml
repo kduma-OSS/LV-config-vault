@@ -2,6 +2,7 @@ name: Prepare release
 
 # Manual: Actions -> Prepare release -> Run workflow (on main). Runs the tests, then bin/release bumps the versions,
 # commits to main, pushes annotated tags and starts release.yml for every tag (the registry credential trusts that workflow only).
+# Pre-releases use X.Y.Z-beta.N (bump prerelease, prepatch/preminor/premajor, or custom).
 on:
   workflow_dispatch:
     inputs:
@@ -11,12 +12,16 @@ on:
         options: [all, config-vault, laravel-config-vault, config-vault-cli, vite-plugin-config-vault]
         default: all
       bump:
-        description: Version bump
+        description: >
+          How to change the version: prerelease (next -beta.N),
+          prepatch/preminor/premajor (start a prerelease of the next
+          patch/minor/major), patch/minor/major, release (drop the prerelease
+          suffix) or custom
         type: choice
-        options: [patch, minor, major]
-        default: patch
+        options: [prerelease, prepatch, preminor, premajor, patch, minor, major, release, custom]
+        default: prerelease
       version:
-        description: Exact version X.Y.Z for every released package (optional; overrides the bump)
+        description: 'The version to release (only with bump custom): X.Y.Z or X.Y.Z-beta.N'
         type: string
         default: ''
       reason:
@@ -76,7 +81,13 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           args=(--package "$PACKAGE" --reason "$REASON")
-          if [[ -n $VERSION ]]; then args+=(--version "$VERSION"); else args+=(--bump "$BUMP"); fi
+          if [[ $BUMP == custom ]]; then
+            if [[ -z $VERSION ]]; then echo "::error::bump custom needs a version"; exit 1; fi
+            args+=(--version "$VERSION")
+          else
+            if [[ -n $VERSION ]]; then echo "::error::version is only used with bump custom"; exit 1; fi
+            args+=(--bump "$BUMP")
+          fi
           [[ $FORCE == true ]] && args+=(--force)
           [[ $DRY_RUN == true ]] && args+=(--dry-run)
           bin/release "${args[@]}"

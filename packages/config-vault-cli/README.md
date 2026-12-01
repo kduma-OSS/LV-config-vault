@@ -44,6 +44,7 @@ The public mirror `https://oss-registry.duma.dev` serves them without a token. T
 curl -fL "https://oss-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/latest/-/download?label=os:linux&label=arch:x86_64" -o config-vault && chmod +x config-vault
 ```
 
+`latest` serves stable versions only; to include pre-releases (`-beta.N`) add `&channel=prerelease` to the URL (a pre-release is also available by its exact version, below).
 The answer redirects to a short-lived presigned URL (hence `-L`). A given version is `https://oss-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/<version>/<file>`;
 verify the download against `SHA256SUMS` of the same version:
 
