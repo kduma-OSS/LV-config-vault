@@ -683,11 +683,15 @@ without one the editor says what to set, and never looks a key up before you sig
 - After a save that made environments unsigned, it asks **"dev, prod are now unsigned. Sign now? [Y/n]"**. Yes signs them, No says "Press V to sign later". It never signs on its own.
 - `V` (also the Actions menu entry "Sign" and the `V sign` footer button, shown while something needs signing) signs the environments **this session's saves changed**. It refuses while
   changes are pending ("Save or discard your pending changes first"), because the signature would not cover them.
-- Environments that were not validly signed when you opened the editor are listed with a warning ("review `git diff vault/` first") and signed only after you confirm: signing vouches for what the files
-  contain now, not only for your edits.
+- Only a save of this editor makes an environment "changed in this session". Every other environment that is not validly signed (never signed, or changed on disk by a pull or another tool) is listed
+  with a warning ("review `git diff vault/` first") and signed only after you confirm. Without `VAULT_SIGNING_PUBLIC_KEYS` (unverified) every sign asks for that confirmation, also for your own
+  save: signing vouches for what the files contain now, not only for your edits.
+- What `V` signs is what the grid showed: the manifest hashes are taken when the matrix is (re)loaded (start, after a save, after a conflict), not when you press `V`. If a file changed on disk since,
+  nothing is signed, the matrix is reloaded and the status says "the vault changed on disk since you last looked; review and press V again".
+- Signing with a key that `VAULT_SIGNING_PUBLIC_KEYS` does not contain works but warns (a closable view, and "untrusted key: dev" in the footer): `verify` will not accept it. A signing key that
+  cannot be unlocked says so and signs nothing. If the signing session cannot be built, the editor starts anyway with a warning "Signing is off: ...", like `config-vault edit`.
 - The key is unlocked the same way as for a reveal (the unlock panel for the age envelope, the normal screen for a key command), one touch signs all selected environments, and the key is forgotten
-  right away. The result reads "Signed dev, prod as ab12cd34 — Commit vault/dev.sig, vault/prod.sig". If the vault changed while the key was being unlocked, nothing is signed ("the vault
-  changed; review and sign again"); the same checks as `config-vault sign` apply (problems reported by `check` refuse the signing).
+  right away. The result reads "Signed dev, prod as ab12cd34 — Commit vault/dev.sig, vault/prod.sig". If the vault changed while the key was being unlocked, nothing is signed; the same checks as `config-vault sign` apply (problems reported by `check` refuse the signing).
 - The footer shows `unsigned: dev, prod` while any environment is not validly signed, with `(unverified)` added when `VAULT_SIGNING_PUBLIC_KEYS` is not set here (the editor then only
   compares the hash recorded in the `.sig`, which anyone can write, so it never says "signed"). Quitting while this session's save is still unsigned asks "dev is unsigned since your save; quit anyway?".
 - The footer, the offer and the quit prompt appear only when the vault uses signing (a `vault/*.sig`, a signing key file, `VAULT_SIGNING_PUBLIC_KEYS`, a signing key source, or `VAULT_SIGNATURE_MODE` set to `warn` or `enforce`); without any of these they stay quiet, and `V` explains "Signing is not set up for this vault: create a signing key with `config-vault keys signing.key`".

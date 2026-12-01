@@ -111,7 +111,8 @@ class TuiCommand extends VaultCommand
 
         $tty = $this->tty();
         $screen = new Screen($tty);
-        $session = $this->option('no-sign') ? null : $this->signingSession($vault);
+        $signingOff = null;
+        $session = $this->option('no-sign') ? null : $this->signingSession($vault, $signingOff);
         // one KeyAccess (one unlock job at a time) for every action that unlocks a key
         $ttl = new KeyTtl;
         $access = $this->option('reveal') || $session !== null ? $this->keyAccess($screen, $ttl) : null;
@@ -125,6 +126,10 @@ class TuiCommand extends VaultCommand
             $screen->status(self::MOUSE_HINT);
         }
 
+        if ($signingOff !== null) {
+            $screen->status($signingOff, Screen::WARNING); // not silent: the editor runs, but nothing can be signed in it
+        }
+
         $tty->start();
 
         try {
@@ -134,6 +139,10 @@ class TuiCommand extends VaultCommand
             $tty->stop();
             $reveal?->shutdown();
             $access?->shutdown();
+        }
+
+        if ($signingOff !== null) {
+            $this->components->warn(OutputSafe::message($signingOff));
         }
 
         foreach ($editor->messages() as $message) {
@@ -160,17 +169,20 @@ class TuiCommand extends VaultCommand
         return new SecretReveal($screen, new CellRevealer($vault, $keys, $ttl->touch(...)), $keys, $ttl, $ttlSeconds, static fn (string $env): string => sprintf(self::KEY_HINT, $env), access: $access);
     }
 
-    /** The signing state of the session (the baseline is taken now); null when it cannot be built (the editor then runs without signing). */
-    private function signingSession(Vault $vault): ?SigningSession
+    /**
+     * The signing state of the session; null when it cannot be built (the editor then runs without signing and says so, like `edit`).
+     *
+     * @param  ?string  $off  set to the warning when signing is off because the session could not be built
+     */
+    private function signingSession(Vault $vault, ?string &$off): ?SigningSession
     {
         try {
-            $session = SigningSession::fromContainer($vault);
-            $session->open();
-        } catch (VaultException) {
+            return SigningSession::fromContainer($vault);
+        } catch (VaultException $e) {
+            $off = 'Signing is off: '.OutputSafe::clean($e->getMessage());
+
             return null;
         }
-
-        return $session;
     }
 
     /** The shared key access of the session (tests record it); the hint names what is being unlocked (the signing key or an environment's key). */
@@ -179,7 +191,12 @@ class TuiCommand extends VaultCommand
         return new KeyAccess(
             $screen,
             static fn (UnlockTarget $target): string => $target->label() === KeyTarget::SIGNING ? self::SIGNING_HINT : sprintf(self::KEY_HINT, $target->label()),
-            $ttl->touch(...),
+            // a signing unlock is not a reveal: it must not extend the reveal TTL
+            static function (UnlockTarget $target) use ($ttl): void {
+                if ($target->label() !== KeyTarget::SIGNING) {
+                    $ttl->touch();
+                }
+            },
         );
     }
 

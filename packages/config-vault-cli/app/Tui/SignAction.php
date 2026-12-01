@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Tui;
 
 use App\Commands\TuiCancelled;
+use App\Editor\SignConflict;
 use App\Editor\SigningKeyTarget;
 use App\Editor\SigningSession;
 use App\Keys\SigningKeyResolver;
@@ -16,21 +17,26 @@ use KDuma\LaravelConfigVault\Commands\OutputSafe;
  * over App\Editor\SigningSession, which holds the rules (the vault lock, `check` problems, the manifest hash the user saw):
  *
  *  - never while changes are pending: the signature would not cover what is saved ("save or discard first");
- *  - by default the environments this session's save made unsigned; the ones that were not validly signed before the editor opened
- *    are listed with a warning and signed only after an explicit confirmation;
- *  - the manifest hashes are read BEFORE the key is unlocked (KeyAccess: the PIN panel, or the terminal handed over), so a change in
- *    between is caught as "the vault changed";
- *  - the key is forgotten right after (SigningSession::sign() does it), it has no TTL.
+ *  - by default the environments this editor's own save made unsigned; the ones that are not validly signed for another reason
+ *    (never signed, changed by a pull) are listed with a warning and signed only after an explicit confirmation, and without a local
+ *    trust anchor (unverified) every sign asks that confirmation;
+ *  - the manifest hashes that are signed are the ones cached when the matrix was (re)loaded, which is what the user looked at: the
+ *    editor starts, a save, a conflict and a signature all reload. If the vault changed on disk since, SignConflict makes the editor
+ *    reload and say so; nothing is signed on the strength of a PIN alone;
+ *  - the key is forgotten right after (here and in SigningSession::sign()), it has no TTL.
  *
  * It also keeps the cached state the footer and the Sign button read (the states are computed from the files, so not on every draw);
- * refresh() recomputes it after a save, a conflict or a signature.
+ * refresh() recomputes it and the hashes, so call it only where the matrix is reloaded too.
  *
  * @internal
  */
 final class SignAction
 {
-    /** @var array{session: list<string>, preexisting: list<string>} */
-    private array $attention = ['session' => [], 'preexisting' => []];
+    /** @var array{session: list<string>, preexisting: list<string>, untrusted: list<string>} */
+    private array $attention = ['session' => [], 'preexisting' => [], 'untrusted' => []];
+
+    /** @var array<string, string> environment => manifest hash as of the last refresh() (what the grid showed) */
+    private array $hashes = [];
 
     /** Whether the vault uses signing (SigningSession::inUse()); without it there is no footer, no offer and no quit prompt, only the V key. */
     private bool $inUse = false;
@@ -48,11 +54,24 @@ final class SignAction
         return $this->session;
     }
 
-    /** Recomputes the cached state from the files. */
-    public function refresh(): void
+    /** Recomputes what the footer and the offer read (not the hashes that are signed). */
+    public function refreshState(): void
     {
         $this->inUse = $this->session->inUse();
         $this->attention = $this->session->attention();
+    }
+
+    /** Recomputes the cached state and the manifest hashes from the files. Call it exactly when the editor's matrix is (re)loaded. */
+    public function refresh(): void
+    {
+        $this->refreshState();
+        $this->hashes = [];
+
+        foreach ($this->session->states() as $env => $state) {
+            if ($state['sha256'] !== null) {
+                $this->hashes[$env] = $state['sha256'];
+            }
+        }
     }
 
     /** @return list<string> the environments this session's save made unsigned (cached, see refresh()) */
@@ -71,12 +90,16 @@ final class SignAction
     public function footer(): ?string
     {
         $unsigned = $this->unsigned();
+        $untrusted = $this->inUse ? $this->attention['untrusted'] : [];
 
-        if ($unsigned === []) {
+        if ($unsigned === [] && $untrusted === []) {
             return null;
         }
 
-        return 'unsigned: '.implode(', ', $unsigned).($this->session->verified() ? '' : ' (unverified)');
+        return implode(' · ', array_filter([
+            $unsigned === [] ? null : 'unsigned: '.implode(', ', $unsigned).($this->session->verified() ? '' : ' (unverified)'),
+            $untrusted === [] ? null : 'untrusted key: '.implode(', ', $untrusted),
+        ]));
     }
 
     /** Whether the offer after a save makes sense: this session made something unsigned, and a key source exists. */
@@ -97,23 +120,22 @@ final class SignAction
      * Runs the whole flow; every outcome ends up in the status line (or a closable view for several problems).
      *
      * @param  bool  $pending  there are queued changes
+     * @return bool true when the vault changed on disk since the matrix was loaded: the caller reloads the matrix and calls refresh()
      *
      * @throws InputClosed
      */
-    public function run(Screen $screen, bool $pending): void
+    public function run(Screen $screen, bool $pending): bool
     {
-        $this->refresh();
-
         if ($pending) {
             $screen->status('Save or discard your pending changes first.', Screen::WARNING);
 
-            return;
+            return false;
         }
 
         if (($reason = $this->session->cannotSignReason()) !== null) {
             $screen->status(OutputSafe::clean($reason), Screen::ERROR);
 
-            return;
+            return false;
         }
 
         $envs = $this->attention['session'];
@@ -122,40 +144,46 @@ final class SignAction
         if ($envs === [] && $preexisting === []) {
             $screen->status('Everything is signed.'.($this->session->verified() ? '' : ' (unverified: set VAULT_SIGNING_PUBLIC_KEYS to check the signatures)'));
 
-            return;
+            return false;
         }
 
-        try {
-            if ($preexisting !== [] && $this->confirmPreexisting($screen, $preexisting)) {
-                $envs = [...$envs, ...$preexisting];
+        $candidates = [...$envs, ...$preexisting];
+        $required = $this->session->reviewRequired($candidates);
+        $confirmed = false;
+
+        if ($required !== []) {
+            try {
+                $confirmed = $this->confirmReview($screen, $required);
+            } catch (TuiCancelled) {
             }
-        } catch (TuiCancelled) {
+
+            if (! $confirmed) {
+                $candidates = array_values(array_diff($candidates, $required)); // what needs a review and did not get one is not signed
+            }
         }
+
+        $envs = $candidates;
 
         if ($envs === []) {
             $screen->status('Nothing was signed.');
 
-            return;
+            return false;
         }
 
-        // the hashes the user saw, read before the key is unlocked: a change during the PIN prompt is caught by sign()
-        $expected = [];
-
-        foreach ($this->session->states() as $env => $state) {
-            if (in_array($env, $envs, true) && $state['sha256'] !== null) {
-                $expected[$env] = $state['sha256'];
-            }
-        }
+        // the hashes the user saw: cached when the matrix was loaded, not read now (an external change since is a conflict, not a PIN away from being signed)
+        $expected = array_intersect_key($this->hashes, array_flip($envs));
 
         try {
             if (! $this->access->acquire(new SigningKeyTarget($this->keys))) {
-                return;
+                $screen->status('Nothing was signed: the signing key was not unlocked.', Screen::WARNING); // the reason was shown by the unlock itself
+
+                return false;
             }
 
-            $this->sign($screen, $envs, $expected);
+            return $this->sign($screen, $envs, $expected, $confirmed);
         } finally {
             $this->keys->forget();
-            $this->refresh();
+            $this->refreshState(); // the hashes stay: the matrix was not reloaded, so they are still what the user looked at
         }
     }
 
@@ -163,16 +191,18 @@ final class SignAction
      * @param  list<string>  $envs
      * @param  array<string, string>  $expected
      */
-    private function sign(Screen $screen, array $envs, array $expected): void
+    private function sign(Screen $screen, array $envs, array $expected, bool $confirmed): bool
     {
         try {
-            $result = $this->session->sign($envs, $expected);
+            $result = $this->session->sign($envs, $expected, confirmReview: $confirmed);
+        } catch (SignConflict) {
+            $screen->status('The vault changed on disk since you last looked; review and press V again.', Screen::ERROR);
+
+            return true;
         } catch (VaultException $e) {
             $message = $e->getMessage();
 
-            if (str_contains($message, 'changed since it was reviewed')) {
-                $screen->status('The vault changed; review and sign again.', Screen::ERROR);
-            } elseif (str_contains($message, 'refusing to sign while check reports problems')) {
+            if (str_contains($message, 'refusing to sign while check reports problems')) {
                 $lines = array_map(static fn (string $line): string => OutputSafe::clean($line), explode("\n", $message));
                 $screen->show('Not signed', $lines, null, array_fill(0, count($lines), Style::RED));
                 $screen->status('Nothing was signed: `check` reports problems.', Screen::ERROR);
@@ -180,39 +210,49 @@ final class SignAction
                 $screen->status(OutputSafe::clean($message), Screen::ERROR);
             }
 
-            return;
+            return false;
         }
 
         $names = array_map(static fn (array $signed): string => $signed['env'], $result['signed']);
-        $screen->status(sprintf(
-            'Signed %s as %s — %s',
-            implode(', ', $names),
-            substr((string) $result['kid'], 0, 8),
-            $this->session->commitHint($names),
-        ));
+        if ($result['warning'] !== null) {
+            // too long for the status line, and not to be missed
+            $screen->show('Signed with an untrusted key', [OutputSafe::clean($result['warning']), '', 'The signatures were written; commit them only after adding the key to VAULT_SIGNING_PUBLIC_KEYS.'], null, [Style::YELLOW], ['Close' => Key::ENTER]);
+        }
+
+        $screen->status(sprintf('Signed %s as %s — %s', implode(', ', $names), substr((string) $result['kid'], 0, 8), $this->session->commitHint($names)), $result['warning'] !== null ? Screen::WARNING : Screen::INFO);
+
+        return false;
     }
 
     /**
-     * Lists the environments that were already unsigned when the editor opened and asks whether to sign them too.
+     * Asks for the review that {@see SigningSession::reviewRequired()} names: the environments that this editor's save did not make
+     * unsigned (changed some other way) and, without a local trust anchor, every environment.
      *
      * @param  list<string>  $envs
      *
      * @throws TuiCancelled
      */
-    private function confirmPreexisting(Screen $screen, array $envs): bool
+    private function confirmReview(Screen $screen, array $envs): bool
     {
         $list = implode(', ', $envs);
-        $lines = [
-            $list.(count($envs) === 1 ? ' was' : ' were').' not validly signed before you opened the editor;',
-            'review `git diff vault/` first.',
-            '',
-            'Signing vouches for what is in the files now, not only for your changes.',
-        ];
+        $lines = $this->session->verified()
+            ? [
+                $list.(count($envs) === 1 ? ' was' : ' were').' not validly signed and not changed by a save of this editor (never signed, or changed on disk);',
+                'review `git diff vault/` first.',
+                '',
+                'Signing vouches for what is in the files now, not only for your changes.',
+            ]
+            : [
+                'Unverified: VAULT_SIGNING_PUBLIC_KEYS is not set here, so nothing proves what changed in '.$list.';',
+                'review `git diff vault/` first.',
+                '',
+                'Signing vouches for what is in the files now, not only for your changes.',
+            ];
 
-        if (! $screen->show('Not signed before this session', $lines, 'Enter: go on  Esc: back', array_fill(0, 2, Style::YELLOW), ['Go on' => Key::ENTER, 'Back' => Key::ESC])) {
+        if (! $screen->show($this->session->verified() ? 'Not signed by this session' : 'Unverified: review first', $lines, 'Enter: go on  Esc: back', array_fill(0, 2, Style::YELLOW), ['Go on' => Key::ENTER, 'Back' => Key::ESC])) {
             return false;
         }
 
-        return $screen->confirm(sprintf('Sign %s as well?', $list));
+        return $screen->confirm(sprintf('I reviewed it: sign %s?', $list));
     }
 }

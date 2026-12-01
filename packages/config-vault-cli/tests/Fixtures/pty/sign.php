@@ -37,12 +37,11 @@ file_put_contents($dir.'/.gitignore', (string) file_get_contents($dir.'/.gitigno
 
 $vault = new Vault($dir);
 $first = new SigningSession($vault, $trusted, new SigningKeyResolver($dir, null, static fn (string $name): ?string => $name === 'VAULT_SIGNING_KEY' ? $key->seed() : null));
-$first->sign(['staging'], ['staging' => (string) $first->states()['staging']['sha256']]);
+$first->sign(['staging'], ['staging' => (string) $first->states()['staging']['sha256']], confirmReview: true);
 
 $command = implode(' ', array_map(escapeshellarg(...), [PHP_BINARY, __DIR__.'/pin.php', $dir.'/pty-signing.seed', '1234']));
 $keys = new SigningKeyResolver($dir, null, static fn (string $name): ?string => $name === 'VAULT_SIGNING_KEY_COMMAND' ? $command : null, 120);
 $session = new SigningSession($vault, $trusted, $keys);
-$session->open();
 
 $tty = new PosixTty(getenv('PTY_NO_PCNTL') !== '1');
 $screen = new Screen($tty);

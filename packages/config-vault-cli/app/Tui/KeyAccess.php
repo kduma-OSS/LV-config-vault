@@ -46,7 +46,7 @@ final class KeyAccess
 
     /**
      * @param  \Closure(UnlockTarget): string  $hint  the line shown on the normal screen before a key command or the envelope runs there
-     * @param  ?\Closure(): void  $onUnlocked  called when a key was unlocked (resets the key TTL)
+     * @param  ?\Closure(UnlockTarget): void  $onUnlocked  called with the target when a key was unlocked (resets the TTL of that key; a signing unlock must not touch the reveal TTL)
      * @param  ?\Closure(): ?PromptBroker  $brokers  makes the prompt broker of an unlock job in the editor (default
      *                                               PromptBroker::create()); null from it: not possible here, the envelope runs on the normal screen as well
      */
@@ -256,7 +256,7 @@ final class KeyAccess
             $target->complete($command);
             // the key is memoised now: the TTL runs from here even if what follows fails
             if ($this->onUnlocked !== null) {
-                ($this->onUnlocked)();
+                ($this->onUnlocked)($target);
             }
 
             return null;

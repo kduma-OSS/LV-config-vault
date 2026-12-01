@@ -149,8 +149,8 @@ final class TuiEditor
     {
         if ($this->sign === null) {
             $this->screen->status('Signing is off in this session (--no-sign).');
-        } else {
-            $this->sign->run($this->screen, ! $this->model->queue->isEmpty());
+        } elseif ($this->sign->run($this->screen, ! $this->model->queue->isEmpty())) {
+            $this->reload(); // the vault changed on disk: show what is there now, then the user decides again
         }
 
         return false;
@@ -184,7 +184,7 @@ final class TuiEditor
             return true;
         }
 
-        $this->sign->refresh();
+        $this->sign->refreshState();
         $envs = $this->sign->sessionUnsigned();
 
         if ($envs === []) {
@@ -1092,7 +1092,8 @@ final class TuiEditor
         }
 
         try {
-            $result = ($this->persist)($plan, $etags, $set);
+            // "changed in this session" means changed by this save: the signing session watches the write
+            $result = $this->sign !== null ? $this->sign->session()->trackSave(fn () => ($this->persist)($plan, $etags, $set)) : ($this->persist)($plan, $etags, $set);
         } catch (SaveConflict $e) {
             $this->conflict($e);
 
@@ -1105,7 +1106,7 @@ final class TuiEditor
 
         $saved = $result instanceof SaveResult ? $result->saved : $result;
         $queue->discard();
-        $this->model->replace(VaultMatrix::build($this->vault));
+        $this->reload();
         $this->screen->status('Saved: '.OutputSafe::clean(implode(', ', $saved)));
         $this->offerToSign();
 
@@ -1119,15 +1120,15 @@ final class TuiEditor
             return;
         }
 
-        $this->sign->refresh();
-
         if (! $this->sign->canOffer()) {
             return;
         }
 
         try {
             if ($this->screen->confirm($this->sign->offerQuestion().' [Y/n]', true)) {
-                $this->sign->run($this->screen, false);
+                if ($this->sign->run($this->screen, false)) {
+                    $this->reload();
+                }
 
                 return;
             }
@@ -1143,7 +1144,8 @@ final class TuiEditor
         $this->screen->show('Problems', array_map(static fn (string $m): string => OutputSafe::clean($m), $messages), null, array_fill(0, count($messages), Style::RED));
     }
 
-    private function conflict(SaveConflict $e): void
+    /** Reloads the matrix from disk, and with it what a signature would cover (the signing hashes are those of this load). */
+    private function reload(): void
     {
         $previous = $this->model->matrix->layout();
         $this->model->replace(VaultMatrix::build($this->vault));
@@ -1156,6 +1158,11 @@ final class TuiEditor
             $this->problems($rejected);
         }
         $this->sign?->refresh();
+    }
+
+    private function conflict(SaveConflict $e): void
+    {
+        $this->reload();
         $this->screen->status('Files changed on disk since they were read: '.OutputSafe::clean(implode(', ', $e->files)).'. Nothing was written. The vault is reloaded; your pending changes are kept, review them again.', Screen::ERROR);
     }
 

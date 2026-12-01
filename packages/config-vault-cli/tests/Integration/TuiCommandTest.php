@@ -8,8 +8,10 @@ use Illuminate\Support\Env;
 use Illuminate\Support\Facades\Artisan;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Signing\SignaturePolicy;
 use KDuma\ConfigVault\Signing\SigningKey;
 use KDuma\ConfigVault\Vault;
+use KDuma\ConfigVault\VaultException;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Tests\Integration\VaultTestTuiCommand;
 use Tests\Tui\Browser as B;
@@ -366,7 +368,7 @@ function tuiSigning(): SigningKey
     Env::getRepository()->set('VAULT_SIGNING_KEY', $key->seed());
     Env::getRepository()->set('VAULT_SIGNING_PUBLIC_KEYS', $key->publicKey());
     $session = SigningSession::fromContainer(app(Vault::class));
-    $session->sign(['staging'], [...array_map(static fn (array $state): string => (string) $state['sha256'], $session->states())]);
+    $session->sign(['staging'], [...array_map(static fn (array $state): string => (string) $state['sha256'], $session->states())], confirmReview: true);
 
     return $key;
 }
@@ -428,4 +430,17 @@ it('shares one key access between the reveal and the signing: one job slot for e
     tuiRun(['--reveal' => true, '--no-sign' => true]);
 
     expect(VaultTestTuiCommand::$accesses)->toHaveCount(1);
+});
+
+it('says that signing is off when the signing session cannot be built, instead of running without it silently', function (): void {
+    tuiSeed();
+    app()->bind(SignaturePolicy::class, static fn () => throw new VaultException('Vault: VAULT_SIGNATURE_MODE is invalid.'));
+    $tty = tuiTerminal(S::SIGN, S::QUIT);
+
+    [$code, $output] = tuiRun();
+
+    expect($code)->toBe(0)
+        ->and($tty->transcript())->toContain('Signing is off: Vault: VAULT_SIGNATURE_MODE is invalid.')
+        ->and($output)->toContain('Signing is off: Vault: VAULT_SIGNATURE_MODE is invalid.')
+        ->and(VaultTestTuiCommand::$accesses)->toBe([]);
 });
