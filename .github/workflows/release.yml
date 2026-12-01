@@ -4,6 +4,9 @@ name: Release
 # name) orders them by version: v1.2.3-config-vault, v1.2.3-laravel-config-vault, v1.2.3-config-vault-cli,
 # v1.2.3-vite-plugin-config-vault. The `tag` job parses the tag into `package` and `version`; every package job runs only
 # for its own package and publishes that explicit version.
+# Tags may carry a prerelease suffix, e.g. v1.2.4-beta.1-config-vault. Such a GitHub Release is marked as pre-release, npm
+# prereleases get the registry's default dist-tag `next` (latest stays the highest stable), and the generic package's `latest`
+# serves stable versions only. The Releases page sorts by tag name, which is not semver order for betas.
 # Publishing uses GitHub Actions OIDC, no stored secrets:
 # the registry needs a credential with the `publish` role and a `gh` secret that trusts this repository
 # (ref refs/tags/*, workflow .github/workflows/release.yml).
@@ -33,19 +36,21 @@ jobs:
     outputs:
       package: ${{ steps.parse.outputs.package }}
       version: ${{ steps.parse.outputs.version }}
+      prerelease: ${{ steps.parse.outputs.prerelease }}
     steps:
       - name: Parse the tag
         id: parse
         env:
           REF: ${{ github.ref }}
         run: |
-          re='^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)-(config-vault|laravel-config-vault|config-vault-cli|vite-plugin-config-vault)$'
+          re='^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?)-(config-vault|laravel-config-vault|config-vault-cli|vite-plugin-config-vault)$'
           if [[ ! $REF =~ $re ]]; then
-            echo "::error::'$REF' is not a release tag (expected refs/tags/vX.Y.Z-<package>); run this workflow with a tag as the ref"
+            echo "::error::'$REF' is not a release tag (expected refs/tags/vX.Y.Z-<package> or vX.Y.Z-beta.N-<package>); run this workflow with a tag as the ref"
             exit 1
           fi
           echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
-          echo "package=${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+          echo "package=${BASH_REMATCH[3]}" >> "$GITHUB_OUTPUT"
+          if [[ -n ${BASH_REMATCH[2]} ]]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
 
   config-vault:
     needs: tag
