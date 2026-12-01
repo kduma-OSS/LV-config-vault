@@ -48,8 +48,13 @@ const hasVault = (dir) => {
 };
 
 const keyName = /^(APP_KEY|APP_PREVIOUS_KEYS|VAULT_DECRYPTION_KEY(_.*)?|VAULT_SIGNING_KEY(_.*)?)$/;
-// Stable parts of the messages of VaultException::signatureRejected / noTrustedKeys / invalidSignatureMode / invalidTrustedKeys
-const signatureRejection = /signature check failed \(VAULT_SIGNATURE_MODE=enforce\)|no trusted signing keys|VAULT_SIGNATURE_MODE must be|VAULT_SIGNING_PUBLIC_KEYS is invalid/;
+// Stable parts of the messages of VaultException::signatureRejected / noTrustedKeys / invalidTrustedKeys / invalidSignatureMode,
+// one hint each: a rejected signature, a bad trust anchor and a bad mode need different fixes.
+const signatureHints = [
+    [/signature check failed \(VAULT_SIGNATURE_MODE=enforce\)/, 'The vault signature was rejected (VAULT_SIGNATURE_MODE=enforce): ask an admin to run `config-vault sign <env>` and commit vault/<env>.sig.'],
+    [/no trusted signing keys|VAULT_SIGNING_PUBLIC_KEYS is invalid/, 'VAULT_SIGNING_PUBLIC_KEYS in the build environment is empty or invalid: set it to comma-separated base64 Ed25519 public keys (`config-vault keys signing.key --public` prints one).'],
+    [/VAULT_SIGNATURE_MODE must be/, 'VAULT_SIGNATURE_MODE in the build environment has an invalid value: use "off", "warn" or "enforce", or unset it.'],
+];
 const oldPackageHint = 'The Laravel package is too old for this plugin: update kduma/laravel-config-vault (strict public export, --allow-ref).';
 const overrideLine = /^\[config-vault\] ([A-Za-z0-9_.]+) is set by the environment and overrides the vault; that value will be public$/;
 
@@ -142,8 +147,10 @@ export default function configVault(options = {}) {
                     hints.push(oldPackageHint);
                 }
 
-                if (signatureRejection.test(output)) {
-                    hints.push('The vault signature was rejected (VAULT_SIGNATURE_MODE=enforce): ask an admin to run `config-vault sign <env>` and commit vault/<env>.sig, or check VAULT_SIGNING_PUBLIC_KEYS in the build environment.');
+                for (const [pattern, hint] of signatureHints) {
+                    if (pattern.test(output)) {
+                        hints.push(hint);
+                    }
                 }
 
                 const hint = hints.map((line) => `\n${line}`).join('');

@@ -449,17 +449,18 @@ test('a rejected vault signature gets the signature hint, other failures do not'
     writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
     process.env.FAKE_FAIL = '1';
 
-    for (const output of [
-        '  Vault: signature check failed (VAULT_SIGNATURE_MODE=enforce): environment "local" changed after it was signed; review the changes and run `config-vault sign local`.  ',
-        '  Vault: no trusted signing keys: VAULT_SIGNING_PUBLIC_KEYS is empty or invalid, so no signature can be verified.  ',
-        '  Vault: VAULT_SIGNATURE_MODE must be "off", "warn" or "enforce" (or unset).  ',
+    for (const [output, hint] of [
+        ['  Vault: signature check failed (VAULT_SIGNATURE_MODE=enforce): environment "local" changed after it was signed; review the changes and run `config-vault sign local`.  ', 'The vault signature was rejected (VAULT_SIGNATURE_MODE=enforce): ask an admin to run `config-vault sign <env>` and commit vault/<env>.sig.'],
+        ['  Vault: no trusted signing keys: VAULT_SIGNING_PUBLIC_KEYS is empty or invalid, so no signature can be verified.  ', 'VAULT_SIGNING_PUBLIC_KEYS in the build environment is empty or invalid: set it to comma-separated base64 Ed25519 public keys (`config-vault keys signing.key --public` prints one).'],
+        ['  Vault: VAULT_SIGNING_PUBLIC_KEYS is invalid: item 1 is not base64 of 32 bytes (expected comma-separated base64 of 32-byte Ed25519 public keys).  ', 'VAULT_SIGNING_PUBLIC_KEYS in the build environment is empty or invalid: set it to comma-separated base64 Ed25519 public keys (`config-vault keys signing.key --public` prints one).'],
+        ['  Vault: VAULT_SIGNATURE_MODE must be "off", "warn" or "enforce" (or unset).  ', 'VAULT_SIGNATURE_MODE in the build environment has an invalid value: use "off", "warn" or "enforce", or unset it.'],
     ]) {
         process.env.FAKE_FAIL_OUTPUT = output;
-        assert.throws(() => run({ env: 'local' }), (error) => error.message.endsWith('\nThe vault signature was rejected (VAULT_SIGNATURE_MODE=enforce): ask an admin to run `config-vault sign <env>` and commit vault/<env>.sig, or check VAULT_SIGNING_PUBLIC_KEYS in the build environment.') && error.message.includes(output.trim()));
+        assert.throws(() => run({ env: 'local' }), (error) => error.message.endsWith(`\n${hint}`) && error.message.includes(output.trim()) && error.message.split('\n').filter((line) => line === hint).length === 1);
     }
 
     process.env.FAKE_FAIL_OUTPUT = 'Vault: unknown environment "local".';
-    assert.throws(() => run({ env: 'local' }), (error) => !error.message.includes('signature was rejected'));
+    assert.throws(() => run({ env: 'local' }), (error) => !error.message.includes('signature was rejected') && !error.message.includes('in the build environment'));
 });
 
 test('a failure mentioning --allow-ref= gets the allowedReferences hint, others do not', () => {
