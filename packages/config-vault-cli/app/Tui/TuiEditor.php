@@ -63,7 +63,7 @@ final class TuiEditor
         private readonly \Closure $persist,
         private readonly ?\Closure $reveal = null,
         private readonly ?SignAction $sign = null,
-        /** @var ?\Closure(): void called between building the matrix and re-reading the manifest hashes (a seam for tests: a change that lands right then) */
+        /** @var ?\Closure(): void called right after the vault is frozen for a load (a seam for tests: a change that lands then must show in neither the grid nor the hashes) */
         private readonly ?\Closure $betweenLoads = null,
     ) {
         $this->model = new MatrixModel($this->load());
@@ -1164,30 +1164,20 @@ final class TuiEditor
     }
 
     /**
-     * Builds the matrix and, with a SignAction, hands it the manifest hashes of the same files: the hashes are read before and after the
-     * build and the build is repeated while they differ (a few times). The hashes kept are the ones read before, so even when the files
-     * keep changing the grid is at least as new as the hashes, and a later sign finds a conflict instead of vouching for content never shown.
+     * Builds the matrix and, with a SignAction, hands it the manifest hashes of the same bytes: the vault is frozen once
+     * ({@see Vault::frozen()}) and both are computed from that snapshot, so whatever happens on disk afterwards, a later sign with
+     * these hashes finds a conflict instead of vouching for content that was never shown.
      */
     private function load(): Matrix
     {
-        if ($this->sign === null) {
-            return VaultMatrix::build($this->vault);
+        $frozen = $this->vault->frozen();
+
+        if ($this->betweenLoads !== null) {
+            ($this->betweenLoads)();
         }
 
-        for ($attempt = 1; ; $attempt++) {
-            $before = $this->sign->currentHashes();
-            $matrix = VaultMatrix::build($this->vault);
-
-            if ($this->betweenLoads !== null) {
-                ($this->betweenLoads)();
-            }
-
-            if ($attempt >= 3 || $before === $this->sign->currentHashes()) {
-                break;
-            }
-        }
-
-        $this->sign->refresh($before);
+        $matrix = VaultMatrix::build($frozen);
+        $this->sign?->refresh($this->sign->hashesOf($frozen));
 
         return $matrix;
     }

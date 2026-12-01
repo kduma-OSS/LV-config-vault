@@ -494,31 +494,36 @@ it('says which environments were already signed when a later one changes during 
         ->and($session->states()['staging']['good'])->toBeFalse();
 });
 
-it('binds the grid and the signing hashes to the same files: a change while the matrix loads is retried, and never left half-known', function (): void {
-    // one change between the build and the second read of the hashes: the load is repeated and V works from a consistent snapshot
+it('binds the grid and the signing hashes to one frozen snapshot: a change after freezing is in neither, and V refuses', function (): void {
     $changes = 0;
     $rig = signRig(betweenLoads: function (string $dir) use (&$changes): void {
         if ($changes++ === 0) {
-            file_put_contents($dir.'/staging.env', "ONCE=1\n", FILE_APPEND);
+            file_put_contents($dir.'/staging.env', "CHURN=1\n", FILE_APPEND); // lands after the load froze the vault
         }
-    });
-    $s = $rig['s'];
-    $s->keys(S::SIGN, $s->snap($ask), S::QUIT);
-    $s->run();
-
-    expect($changes)->toBe(2)
-        ->and($ask)->toContain('staging was not validly signed')
-        ->and($ask)->not->toContain('The vault changed on disk');
-
-    // files that never settle: the hashes kept are those read before the build, so the grid is at least as new as they are, and V refuses
-    $changes = 0;
-    $rig = signRig(betweenLoads: function (string $dir) use (&$changes): void {
-        file_put_contents($dir.'/staging.env', 'CHURN'.++$changes."=1\n", FILE_APPEND);
     });
     $s = $rig['s'];
     $s->keys(S::SIGN, $s->snap($stale), S::QUIT);
     $s->run();
 
-    expect($changes)->toBe(6)
-        ->and($stale)->toContain('The vault changed on disk since you last looked');
+    // the hashes are those of the frozen bytes, so the file that changed since is a conflict and was never signed
+    expect($changes)->toBeGreaterThanOrEqual(1)
+        ->and($stale)->toContain('The vault changed on disk since you last looked')
+        ->and($rig['session']->states()['staging']['good'])->toBeFalse();
+});
+
+it('keeps the hashes of the snapshot even when the files return to the version before the freeze', function (): void {
+    $rig = signRig();
+    $dir = $rig['dir'];
+    $vault = new Vault($dir);
+    $frozen = $vault->frozen();
+    $shown = $rig['session']->manifestHashes($frozen);
+    $original = (string) file_get_contents($dir.'/staging.env');
+
+    file_put_contents($dir.'/staging.env', "OTHER=1\n");
+
+    expect($rig['session']->manifestHashes($frozen))->toBe($shown)
+        ->and($rig['session']->manifestHashes()['staging'])->not->toBe($shown['staging']);
+
+    file_put_contents($dir.'/staging.env', $original);
+    expect($rig['session']->manifestHashes()['staging'])->toBe($shown['staging']);
 });

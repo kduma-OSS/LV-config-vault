@@ -9,6 +9,7 @@ use App\Editor\SignConflict;
 use App\Editor\SigningKeyTarget;
 use App\Editor\SigningSession;
 use App\Keys\SigningKeyResolver;
+use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use KDuma\LaravelConfigVault\Commands\OutputSafe;
 
@@ -61,20 +62,20 @@ final class SignAction
         $this->attention = $this->session->attention();
     }
 
-    /** The manifest hashes on disk right now. The editor reads them around building the matrix so that both describe the same files. @return array<string, string> */
-    public function currentHashes(): array
+    /** The manifest hashes of a frozen vault: the editor builds the matrix from the same snapshot, so both describe the same bytes. @return array<string, string> */
+    public function hashesOf(Vault $frozen): array
     {
-        return $this->session->manifestHashes();
+        return $this->session->manifestHashes($frozen);
     }
 
     /**
      * Recomputes the cached state, and takes the manifest hashes the grid showed. Call it exactly when the editor's matrix is (re)loaded.
      *
-     * @param  ?array<string, string>  $hashes  the hashes read before the matrix was built (see TuiEditor::load()); null: read now
+     * @param  ?array<string, string>  $hashes  the hashes of the snapshot the matrix was built from (see TuiEditor::load()); null: read now
      */
     public function refresh(?array $hashes = null): void
     {
-        $this->hashes = $hashes ?? $this->currentHashes();
+        $this->hashes = $hashes ?? $this->session->manifestHashes();
         $this->refreshState();
     }
 
