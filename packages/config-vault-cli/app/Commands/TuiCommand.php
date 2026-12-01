@@ -8,6 +8,7 @@ use App\Editor\CellRevealer;
 use App\Editor\ChangeSet;
 use App\Editor\KeyTtl;
 use App\Editor\SavePlan;
+use App\Editor\SaveWatch;
 use App\Editor\SigningSession;
 use App\Editor\UnlockTarget;
 use App\Keys\KeyTarget;
@@ -206,8 +207,8 @@ class TuiCommand extends VaultCommand
      * @param  array<string, ?string>  $etags
      * @return list<string> the files written
      */
-    protected function persist(SavePlan $plan, array $etags, ChangeSet $set): array
+    protected function persist(SavePlan $plan, array $etags, ChangeSet $set, ?SaveWatch $watch = null): array
     {
-        return $plan->save($etags, $set)->saved;
+        return $plan->save($etags, $set, $watch)->saved;
     }
 }

@@ -238,7 +238,7 @@ final class SignAction
             return false;
         }
 
-        $names = array_map(static fn (array $signed): string => $signed['env'], $result['signed']);
+        $names = array_map(static fn (array $signed): string => (string) $signed['env'], $result['signed']);
         if ($result['warning'] !== null) {
             // too long for the status line, and not to be missed
             $screen->show('Signed with an untrusted key', [OutputSafe::clean($result['warning']), '', 'The signatures were written; commit them only after adding the key to VAULT_SIGNING_PUBLIC_KEYS.'], null, [Style::YELLOW], ['Close' => Key::ENTER]);

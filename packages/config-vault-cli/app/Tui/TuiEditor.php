@@ -11,6 +11,7 @@ use App\Editor\SaveConflict;
 use App\Editor\SavePlan;
 use App\Editor\SaveRejected;
 use App\Editor\SaveResult;
+use App\Editor\SaveWatch;
 use App\Matrix\CellState;
 use App\Matrix\Matrix;
 use App\Matrix\MatrixCell;
@@ -52,7 +53,7 @@ final class TuiEditor
     private array $messages = [];
 
     /**
-     * @param  \Closure(SavePlan, array<string, ?string>, ChangeSet): (SaveResult|list<string>)  $persist  writes the plan (TuiCommand::persist())
+     * @param  \Closure(SavePlan, array<string, ?string>, ChangeSet, ?SaveWatch=): (SaveResult|list<string>)  $persist  writes the plan (TuiCommand::persist())
      * @param  ?\Closure(string, string, ?string, bool): void  $reveal  reveals one secret: column, name, environment of the column; null: no reveal action
      * @param  ?SignAction  $sign  signs after editing (the V key, the offer after a save, the footer state); null: signing is off
      */
@@ -1095,8 +1096,8 @@ final class TuiEditor
         }
 
         try {
-            // "changed in this session" means changed by this save: the signing session watches the write
-            $result = $this->sign !== null ? $this->sign->session()->trackSave(fn () => ($this->persist)($plan, $etags, $set)) : ($this->persist)($plan, $etags, $set);
+            // "changed in this session" means changed by this save: the signing session watches the files the write touches, under the vault lock
+            $result = $this->sign !== null ? $this->sign->session()->trackSave(fn (SaveWatch $watch) => ($this->persist)($plan, $etags, $set, $watch)) : ($this->persist)($plan, $etags, $set);
         } catch (SaveConflict $e) {
             $this->conflict($e);
 

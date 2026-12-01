@@ -15,6 +15,7 @@ use App\Editor\ChangeSet;
 use App\Editor\KeyTtl;
 use App\Editor\SavePlan;
 use App\Editor\SaveResult;
+use App\Editor\SaveWatch;
 use App\Tui\PosixTty;
 use App\Tui\Screen;
 use App\Tui\SecretReveal;
@@ -46,7 +47,7 @@ $reveal = new SecretReveal(
 $editor = new TuiEditor(
     $screen,
     new Vault($dir),
-    static fn (SavePlan $plan, array $etags, ChangeSet $set): SaveResult => $plan->save($etags, $set),
+    static fn (SavePlan $plan, array $etags, ChangeSet $set, ?SaveWatch $watch = null): SaveResult => $plan->save($etags, $set, $watch),
     $reveal->reveal(...),
 );
 $tty->start();

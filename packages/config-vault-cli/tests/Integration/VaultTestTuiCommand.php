@@ -8,6 +8,7 @@ use App\Commands\TuiCommand;
 use App\Editor\ChangeSet;
 use App\Editor\KeyTtl;
 use App\Editor\SavePlan;
+use App\Editor\SaveWatch;
 use App\Tui\KeyAccess;
 use App\Tui\Screen;
 use App\Tui\Tty;
@@ -65,13 +66,13 @@ class VaultTestTuiCommand extends TuiCommand
     }
 
     #[\Override]
-    protected function persist(SavePlan $plan, array $etags, ChangeSet $set): array
+    protected function persist(SavePlan $plan, array $etags, ChangeSet $set, ?SaveWatch $watch = null): array
     {
         if (self::$beforeSave !== null) {
             (self::$beforeSave)();
         }
 
-        return parent::persist($plan, $etags, $set);
+        return parent::persist($plan, $etags, $set, $watch);
     }
 
     #[\Override]

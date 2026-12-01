@@ -13,6 +13,7 @@ declare(strict_types=1);
 use App\Editor\ChangeSet;
 use App\Editor\SavePlan;
 use App\Editor\SaveResult;
+use App\Editor\SaveWatch;
 use App\Editor\SigningSession;
 use App\Editor\UnlockTarget;
 use App\Keys\SigningKeyResolver;
@@ -49,7 +50,7 @@ $access = new KeyAccess($screen, static fn (UnlockTarget $target): string => 'Un
 $editor = new TuiEditor(
     $screen,
     $vault,
-    static fn (SavePlan $plan, array $etags, ChangeSet $set): SaveResult => $plan->save($etags, $set),
+    static fn (SavePlan $plan, array $etags, ChangeSet $set, ?SaveWatch $watch = null): SaveResult => $plan->save($etags, $set, $watch),
     null,
     new SignAction($session, $access, $keys),
 );

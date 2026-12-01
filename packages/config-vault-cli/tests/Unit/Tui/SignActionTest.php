@@ -33,9 +33,9 @@ afterEach(function (): void {
 });
 
 /** @return array{s: S, session: SigningSession, key: SigningKey, dir: string, keys: SigningKeyResolver, access: ?KeyAccess} */
-function signRig(array $variables = [], array $signFirst = ['staging', 'production'], bool $verified = true, ?Closure $brokers = null, ?Closure $envelope = null, bool $sign = true, bool $keyInEnv = true, ?Closure $betweenLoads = null): array
+function signRig(array $variables = [], array $signFirst = ['staging', 'production'], bool $verified = true, ?Closure $brokers = null, ?Closure $envelope = null, bool $sign = true, bool $keyInEnv = true, ?Closure $betweenLoads = null, array $environments = ['production']): array
 {
-    $dir = TuiVault::seed([], ['production']);
+    $dir = TuiVault::seed([], $environments);
     $key = SigningKey::generate();
     $variables = ($keyInEnv && $variables === [] ? ['VAULT_SIGNING_KEY' => $key->seed()] : $variables);
     $keys = new SigningKeyResolver($dir, $envelope === null ? null : $envelope($dir), static fn (string $name): ?string => $variables[$name] ?? null, 20);
@@ -201,6 +201,19 @@ it('asks before signing environments that this editor\'s save did not make unsig
     expect($s->run())->toBe(0)
         ->and($done)->toContain('Signed staging, production as')->toContain('Commit vault/staging.sig, vault/production.sig')
         ->and(signedOk($rig, 'production'))->toBeTrue();
+});
+
+it('signs environments named 42 and 0 (int keys in PHP arrays): the footer, the review, the sign and the commit hint', function (): void {
+    $rig = signRig(signFirst: ['staging'], environments: ['production', '42', '0']);
+    $s = $rig['s'];
+    $s->keys(S::SIGN, B::ENTER, $s->snap($ask), S::YES, $s->snap($done), S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($ask)->toContain('I reviewed it: sign 0, 42, production?')
+        ->and($done)->toContain('Signed 0, 42, production as')->toContain('vault/42.sig')->toContain('vault/0.sig')
+        ->and(signedOk($rig, '42'))->toBeTrue()
+        ->and(signedOk($rig, '0'))->toBeTrue()
+        ->and($rig['session']->attention())->toBe(['session' => [], 'preexisting' => [], 'untrusted' => []]);
 });
 
 it('signs only the pre-existing environments after the confirmation when this session changed nothing', function (): void {

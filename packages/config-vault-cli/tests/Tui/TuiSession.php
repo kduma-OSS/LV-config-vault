@@ -7,6 +7,7 @@ namespace Tests\Tui;
 use App\Editor\ChangeSet;
 use App\Editor\SavePlan;
 use App\Editor\SaveResult;
+use App\Editor\SaveWatch;
 use App\Tui\PendingChanges;
 use App\Tui\Screen;
 use App\Tui\SignAction;
@@ -64,7 +65,7 @@ final class TuiSession
         $this->editor = new TuiEditor(
             $this->screen,
             new Vault($dir),
-            $persist ?? static fn (SavePlan $plan, array $etags, ChangeSet $set): SaveResult => $plan->save($etags, $set),
+            $persist ?? static fn (SavePlan $plan, array $etags, ChangeSet $set, ?SaveWatch $watch = null): SaveResult => $plan->save($etags, $set, $watch),
             $reveal !== false ? function (string $column, string $name, ?string $env, bool $disabled = false) use ($real): void {
                 $this->reveals[] = [$column, $name, $env];
 

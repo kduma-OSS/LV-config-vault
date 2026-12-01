@@ -12,6 +12,7 @@ declare(strict_types=1);
 use App\Editor\ChangeSet;
 use App\Editor\SavePlan;
 use App\Editor\SaveResult;
+use App\Editor\SaveWatch;
 use App\Tui\PosixTty;
 use App\Tui\Screen;
 use App\Tui\TuiEditor;
@@ -37,7 +38,7 @@ $tty = new PosixTty;
 $editor = new TuiEditor(
     new Screen($tty),
     new Vault($dir),
-    static fn (SavePlan $plan, array $etags, ChangeSet $set): SaveResult => $plan->save($etags, $set),
+    static fn (SavePlan $plan, array $etags, ChangeSet $set, ?SaveWatch $watch = null): SaveResult => $plan->save($etags, $set, $watch),
 );
 $tty->start();
 
