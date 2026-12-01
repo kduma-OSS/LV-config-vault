@@ -46,6 +46,9 @@ final readonly class VaultLoader
 
         $loaded = [];
         $loader = new Loader;
+        // ${VAR} is interpolated against a view that reads reserved names (key variables, trust settings) as unset,
+        // so no entry can copy key material into another variable: ${VAULT_DECRYPTION_KEY} stays literal text.
+        $target = new ReservedHidingRepository($this->repository);
 
         // An entry waits while a ${VAR} it references is still to be loaded from the vault (it may come from another layer).
         // Cycles make no progress: whatever is left is loaded as it is.
@@ -53,7 +56,7 @@ final readonly class VaultLoader
             $ready = array_filter($pending, fn (Entry $entry): bool => array_intersect_key(array_flip($references[$entry->getName()] ?? []), $pending) === []);
             $ready = $ready === [] ? $pending : $ready;
 
-            $loader->load($this->repository, array_values($ready));
+            $loader->load($target, array_values($ready));
             $pending = array_diff_key($pending, $ready);
             array_push($loaded, ...array_map(strval(...), array_keys($ready)));
         }

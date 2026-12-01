@@ -264,3 +264,16 @@ it('loads the frozen bytes of a vault that changed on disk after the freeze', fu
         ->and($this->repo->get('A'))->toBe('frozen')
         ->and($this->repo->get('C'))->toBeNull();
 });
+
+it('does not interpolate key material from the repository into another variable at boot', function (): void {
+    ($this->write)('production.env', "X=\"\${VAULT_DECRYPTION_KEY}\"\nY=\"\${VAULT_SIGNING_KEY}\"\nZ=\"\${PLAIN}\"\n");
+    $this->repo->set('VAULT_DECRYPTION_KEY', 'KEYKEYKEY');
+    $this->repo->set('VAULT_SIGNING_KEY', 'SEEDSEED');
+    $this->repo->set('PLAIN', 'ok');
+
+    ($this->bootPlain)()->load('production', null);
+
+    expect($this->repo->get('X'))->toBe('${VAULT_DECRYPTION_KEY}')
+        ->and($this->repo->get('Y'))->toBe('${VAULT_SIGNING_KEY}')
+        ->and($this->repo->get('Z'))->toBe('ok');
+});

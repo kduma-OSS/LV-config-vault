@@ -399,3 +399,12 @@ it('never prints a reserved name, not even from the real environment', function 
         expect($output)->not->toContain($seed)->not->toContain('VAULT_')->toContain('PLAIN');
     }
 });
+
+it('never interpolates key material from the environment', function (string $name): void {
+    ($this->write)("X=\"\${{$name}}\"\nY=\"a-\${{$name}}\"\n");
+
+    $out = json_decode(($this->export)([$name => 'SEEDSEEDSEED', 'VAULT_DECRYPTION_KEY' => 'KEYKEYKEY']), true);
+
+    expect(json_encode($out))->not->toContain('SEEDSEED')->not->toContain('KEYKEY')
+        ->and($out['X'])->toBe("\${{$name}}"); // unset: the reference stays literal text
+})->with(['VAULT_SIGNING_KEY', 'VAULT_DECRYPTION_KEY', 'VAULT_DECRYPTION_KEY_PRODUCTION', 'VAULT_SIGNING_KEY_COMMAND_X', 'VAULT_SIGNING_PUBLIC_KEYS']);
