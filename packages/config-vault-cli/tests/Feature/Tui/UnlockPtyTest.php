@@ -35,11 +35,9 @@ it('asks the PIN of the age envelope in the editor\'s masked field, shows the se
         $pty->waitFor('staging:');
         $pty->send("\r");
         $pty->waitFor('Reveal');
-        // one key per read: the panel of the cell is a picker, which drops bursts as pastes
-        foreach (["\e[B", "\e[B", "\e[B"] as $key) {
-            $pty->send($key);
-            usleep(150_000);
-        }
+        // one key repeated in one read moves; Enter comes in a read of its own once the counter shows Reveal (the fourth entry)
+        $pty->send("\e[B\e[B\e[B");
+        $pty->waitFor(' 4/');
         $pty->send("\r");
         $pty->waitFor('Unlocking');
         $prompt = $pty->waitFor('PIN', 20); // "Enter the test PIN" from the plugin, through age and the broker
@@ -81,11 +79,9 @@ it('keeps the raw stderr of age off the terminal while the panel is open, and sh
         $pty->send("\r");
         $pty->waitFor('Reveal');
 
-        foreach (["\e[B", "\e[B", "\e[B"] as $key) {
-            $pty->send($key);
-            usleep(150_000);
-        }
-
+        // one key repeated in one read moves; Enter comes in a read of its own once the counter shows Reveal (the fourth entry)
+        $pty->send("\e[B\e[B\e[B");
+        $pty->waitFor(' 4/');
         $pty->send("\r");
         $pty->waitFor('Unlocking');
         $pty->waitFor('PIN', 20);
@@ -94,7 +90,7 @@ it('keeps the raw stderr of age off the terminal while the panel is open, and sh
         $pty->send("\r");
         $pty->waitFor('Retry', 20);
         $pty->send("\r"); // Back
-        usleep(300_000);
+        $pty->waitFor('quit'); // the footer of the matrix again
         $pty->send('q');
         $code = $pty->wait(20);
         $output = $pty->output();

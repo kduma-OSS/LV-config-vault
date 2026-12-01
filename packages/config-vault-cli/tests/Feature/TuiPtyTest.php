@@ -25,10 +25,13 @@ it('edits a plain value and saves it to the vault file', function (): void {
         expect($project->read('vault/dev.env'))->toContain('FOO=bar');
 
         $pty->waitFor('SECRET');
-        // FOO in dev: the cell panel, "Set a plain value", the field cleared and filled
-        tuiPtyKeys($pty, "\e[C", "\r");
+        // FOO in dev: the cell panel, its first entry "Change the plain value", the field cleared and filled; outside a field every
+        // key waits for the screen to show the previous one (a read that mixes keys is dropped)
+        tuiPtyKeys($pty, "\e[C");
+        $pty->waitFor('dev:');
+        tuiPtyKeys($pty, "\r");
         $pty->waitFor('plain');
-        tuiPtyKeys($pty, 'p', 'l', 'a', 'i', 'n', "\r");
+        tuiPtyKeys($pty, "\r");
         $pty->waitFor('Value');
         tuiPtyKeys($pty, "\x15", 'b', 'a', 'z', "\r");
         $pty->waitFor('pending');
@@ -36,7 +39,9 @@ it('edits a plain value and saves it to the vault file', function (): void {
         $pty->waitFor('Review');
         tuiPtyKeys($pty, "\r");
         $pty->waitFor('changes?');
-        tuiPtyKeys($pty, "\e[B", "\r");
+        tuiPtyKeys($pty, "\e[B");
+        $pty->waitFor('2/2');
+        tuiPtyKeys($pty, "\r");
         $pty->waitFor('Saved:');
         tuiPtyKeys($pty, 'q');
 

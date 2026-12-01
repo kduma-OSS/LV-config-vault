@@ -16,6 +16,11 @@ use App\Commands\TuiCancelled;
  * selected by default or by the keyboard (a stray click must not answer "Discard?" or undo a change). Two clicks that arrive in one
  * read are a paste, not a person: the second never chooses. Any key in between, or the wheel, forgets the clicked option. Clicks elsewhere, on the box border or outside the box, do nothing.
  *
+ * Buttons (while the mouse is on, see App\Tui\Buttons): [ Choose ] is Enter, [ Cancel ] is Esc (for confirm() too: Esc is "No"
+ * there). [ Choose ] takes the selected option in one click, so a confirmation must preselect its harmless answer (confirm() does:
+ * "No" unless asked otherwise), and a list whose preselected option must not be taken by one click is made $deliberate: there
+ * [ Choose ] does nothing until an option was selected by hand (a click on it, a key, the wheel), which takes a press of another read.
+ *
  * @internal
  */
 final class ListPicker implements MouseView
@@ -44,6 +49,11 @@ final class ListPicker implements MouseView
     /** @var array{0: int, 1: int, 2: int} [row of the first option shown, left column, width] at the last draw */
     private array $list = [0, 0, 0];
 
+    /** An option was selected by hand since the list opened (see $deliberate). */
+    private bool $touched = false;
+
+    private readonly Buttons $buttons;
+
     /** @param  array<int|string, string>  $options */
     public function __construct(
         private readonly string $title,
@@ -51,7 +61,10 @@ final class ListPicker implements MouseView
         ?string $default = null,
         private readonly ?string $note = null,
         private readonly bool $filterable = true,
+        private readonly bool $deliberate = false,
     ) {
+        $this->buttons = new Buttons;
+
         foreach ($options as $key => $label) {
             $this->keys[] = (string) $key;
             $this->labels[] = $label;
@@ -65,9 +78,10 @@ final class ListPicker implements MouseView
     {
         $matches = $this->matches();
         // the filter row and (at most) three options always stay visible
-        $note = Box::clipNote(Box::lines($this->note ?? ''), $rows, ($this->filterable ? 1 : 0) + max(1, min(count($matches), 3)));
+        $buttonRow = $frame->mouse ? 1 : 0;
+        $note = Box::clipNote(Box::lines($this->note ?? ''), $rows, ($this->filterable ? 1 : 0) + max(1, min(count($matches), 3)) + $buttonRow);
         $widest = max(array_map(Text::width(...), [...$this->labels, ...$note, '']));
-        $chrome = 2 + count($note) + ($note === [] ? 0 : 1) + ($this->filterable ? 1 : 0);
+        $chrome = 2 + count($note) + ($note === [] ? 0 : 1) + ($this->filterable ? 1 : 0) + $buttonRow;
         [$top, $left, $width, $height] = Box::draw(
             $frame,
             $rows,
@@ -88,7 +102,8 @@ final class ListPicker implements MouseView
             $y++;
         }
 
-        $this->page = max(1, $top + $height - $y);
+        $this->page = max(1, $top + $height - $y - $buttonRow);
+        $this->buttons->row($frame, $top + $height - 1, $left, $width, ['Choose' => Key::ENTER, 'Cancel' => Key::ESC]);
         $this->scroll(count($matches));
         $this->list = [$y, $left, $width];
 
@@ -114,10 +129,23 @@ final class ListPicker implements MouseView
 
     public function mouse(Mouse $event, Screen $screen): ?Done
     {
+        $button = $this->buttons->hit($event);
+
+        if ($button !== null) {
+            if ($button->is(Key::ENTER) && $this->deliberate && ! $this->touched) {
+                $screen->status('Click an entry first, then Choose (or click the entry twice).');
+
+                return null;
+            }
+
+            return $this->handle($button, $screen);
+        }
+
         $matches = $this->matches();
 
         if ($event->wheel()) {
             $this->clicked = null;
+            $this->touched = true;
             $this->selected = max(0, min(count($matches) - 1, $this->selected + $event->vertical()));
 
             return null;
@@ -136,6 +164,7 @@ final class ListPicker implements MouseView
         }
 
         $this->selected = $at;
+        $this->touched = true;
         $this->clicked = $matches[$at];
         $this->clickedRead = $event->read;
 
@@ -150,6 +179,7 @@ final class ListPicker implements MouseView
     public function handle(Key $key, Screen $screen): ?Done
     {
         $this->clicked = null;
+        $this->touched = true;
         $matches = $this->matches();
         $last = max(0, count($matches) - 1);
 

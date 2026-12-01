@@ -11,7 +11,8 @@ use KDuma\LaravelConfigVault\Commands\OutputSafe;
  * A minimal multi-line field for comments (Screen::textarea()): Enter starts a new line, Ctrl+S or Ctrl+D submits, the arrows,
  * Home/End, Backspace/Delete edit, the view scrolls with the cursor. No wrapping: a long line scrolls sideways. Pastes keep their
  * line breaks and are refused with any other control character. An optional note is drawn above the text. A click on the text
- * moves the cursor there (past the end of a line: to its end; below the last line: nowhere), the wheel moves it three lines.
+ * moves the cursor there (past the end of a line: to its end; below the last line: nowhere), the wheel moves it three lines. While
+ * the mouse is on the box has the buttons [ Save ] (Ctrl+S) and [ Cancel ] (Esc) at the bottom.
  *
  * @internal
  */
@@ -36,6 +37,8 @@ final class TextArea implements MouseView
     /** @var array{0: int, 1: int, 2: int, 3: int} [top row, left column, width, text rows] at the last draw */
     private array $area = [0, 0, 0, 0];
 
+    private readonly Buttons $buttons;
+
     /** @param  ?\Closure(string): ?string  $validate */
     public function __construct(
         private readonly string $label,
@@ -44,6 +47,7 @@ final class TextArea implements MouseView
         private readonly ?string $hint = null,
         private readonly ?string $note = null,
     ) {
+        $this->buttons = new Buttons;
         $this->lines = array_map(static fn (string $l): array => mb_str_split($l, 1, 'UTF-8'), explode("\n", str_replace(["\r\n", "\r"], "\n", $default)));
         $this->row = count($this->lines) - 1;
         $this->col = count($this->lines[$this->row]);
@@ -52,18 +56,20 @@ final class TextArea implements MouseView
     public function draw(Frame $frame, int $rows): void
     {
         $count = count($this->lines);
-        // two text rows and the hint row always stay visible
-        $note = Box::clipNote(Box::lines($this->note ?? ''), $rows, 3);
+        // two text rows, the hint row and the buttons always stay visible
+        $buttonRow = $frame->mouse ? 1 : 0;
+        $note = Box::clipNote(Box::lines($this->note ?? ''), $rows, 3 + $buttonRow);
         $noteRows = count($note) + ($note === [] ? 0 : 1);
         $widest = max([0, ...array_map(Text::width(...), $note)]);
-        [$top, $left, $width, $height] = Box::draw($frame, $rows, max(72, $widest + 4), max(6, min(14, $count + 4)) + $noteRows, $this->label, 'line '.($this->row + 1).'/'.$count);
+        [$top, $left, $width, $height] = Box::draw($frame, $rows, max(72, $widest + 4), max(6, min(14, $count + 4)) + $noteRows + $buttonRow, $this->label, 'line '.($this->row + 1).'/'.$count);
+        $this->buttons->row($frame, $top + $height - 1, $left, $width, ['Save' => Key::ctrl('s'), 'Cancel' => Key::ESC]);
 
         foreach ($note as $i => $line) {
             $frame->put($top + $i, $left, Text::clip($line, $width));
         }
 
         $top += $noteRows;
-        $height = max(2, $height - $noteRows);
+        $height = max(2, $height - $noteRows - $buttonRow);
         $this->page = max(1, $height - 1);
 
         if ($this->row < $this->top) {
@@ -139,6 +145,12 @@ final class TextArea implements MouseView
 
     public function mouse(Mouse $event, Screen $screen): ?Done
     {
+        $button = $this->buttons->hit($event);
+
+        if ($button !== null) {
+            return $this->handle($button, $screen);
+        }
+
         if ($event->vertical() !== 0) {
             $this->moveTo($this->row + 3 * $event->vertical());
 

@@ -230,9 +230,16 @@ function tuiRevealScenario(?string $binary): void
 {
     $exit = tuiPtyScenario($binary, ['tui', '--reveal'], function (Pty $pty): void {
         $pty->waitFor('SECRET');
-        tuiPtyKeys($pty, "\e[B", "\e[C", "\r");
+        // outside a field every key waits for the screen to show the previous one (a read that mixes keys is dropped)
+        tuiPtyKeys($pty, "\e[B");
+        $pty->waitFor("\e[0;1;4mSECRET"); // the row name of the cursor is bold and underlined
+        tuiPtyKeys($pty, "\e[C");
+        $pty->waitFor('dev:');
+        tuiPtyKeys($pty, "\r");
         $pty->waitFor('Reveal');
-        tuiPtyKeys($pty, 'R', 'e', 'v', "\r");
+        tuiPtyKeys($pty, "\e[B\e[B\e[B"); // one key repeated in one read moves: Reveal is the fourth entry
+        $pty->waitFor(' 4/');
+        tuiPtyKeys($pty, "\r");
         $pty->waitFor('s3cret-value');
         tuiPtyKeys($pty, "\r");
         $pty->waitFor('hidden');

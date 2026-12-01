@@ -392,7 +392,7 @@ final class SecretReveal
         $this->expired = false;
 
         try {
-            $this->screen->show($label, $lines, 'Enter/Esc: hide', $styles);
+            $this->screen->show($label, $lines, 'Enter/Esc: hide', $styles, ['Hide' => Key::ENTER]);
         } finally {
             $this->showing = false;
             self::wipe($value);

@@ -38,7 +38,9 @@ it('edits and saves a value in a real terminal and quits with the terminal resto
         $step("\x15smtp.pty.test\r", 'smtp.pty.test');
         $step('s', 'Review');
         $step("\r", 'Save');
-        $step("\e[B\r", 'Saved:');
+        // one key per write outside a field: a read that mixes Down and Enter is dropped (the counter of the question shows Yes)
+        $step("\e[B", '2/2');
+        $step("\r", 'Saved:');
         $pty->send('q');
 
         expect($pty->wait(20))->toBe(0)

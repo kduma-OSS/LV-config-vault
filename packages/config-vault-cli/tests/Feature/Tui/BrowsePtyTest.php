@@ -82,3 +82,31 @@ it('selects a cell clicked with the mouse in a real terminal and leaves mouse re
         }
     }
 });
+
+it('quits on a real click on the footer button "q quit" with the terminal restored', function (): void {
+    $dir = TuiVault::sample();
+    // where the button is: the same screen drawn in-process at the same size
+    $local = Browser::open($dir, 100, 24, mouse: true);
+    $local->run();
+    [$x, $y] = Sgr::find($local->tty->screen(), 'q quit');
+    $out = tempnam(sys_get_temp_dir(), 'pty-');
+    $fixtures = dirname(__DIR__, 2).'/Fixtures/pty';
+    $pty = Pty::start(['sh', $fixtures.'/around.sh', $out, PHP_BINARY, $fixtures.'/browse.php', $dir, '--mouse'], 100, 24);
+
+    try {
+        $pty->waitFor("\e[?1000h\e[?1006h");
+        $pty->waitFor('MAIL_PORT');
+        $pty->waitFor('quit');
+        $pty->send(Sgr::click($x + 2, $y));
+
+        expect($pty->wait(20))->toBe(0)
+            ->and($pty->output())->toContain('Bye.')
+            ->and($pty->mouseLeftOff())->toBeTrue()
+            ->and(trim((string) file_get_contents($out.'.code')))->toBe('0')
+            ->and(trim((string) file_get_contents($out.'.after')))->toBe(trim((string) file_get_contents($out.'.before')));
+    } finally {
+        foreach (glob($out.'*') ?: [] as $file) {
+            unlink($file);
+        }
+    }
+});

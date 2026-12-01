@@ -23,9 +23,14 @@ use KDuma\LaravelConfigVault\Commands\OutputSafe;
  * safeguard against anything else a helper writes to the terminal, whenever the log changes the panel repaints the whole screen.
  * It stays: only the stderr pass-through is known to be off, not everything a plugin or age may do with the tty.
  *
+ * Mouse (only as far as the buttons need): while it is on the panel ends with a row of buttons, each handled as its key: [ Send ]
+ * (Enter), [ Cancel ] (Esc: the field is blanked as by the key) and [ Use the terminal ] (Ctrl+T) while a question is out, only the
+ * last two while the job works, [ Choose ] and [ Cancel ] after a failure. A click on an entry of a confirmation or of Retry / Back
+ * selects it (it never chooses); every other click and the wheel do nothing.
+ *
  * @internal
  */
-final class UnlockView implements View
+final class UnlockView implements MouseView
 {
     /** The key is memoised: go on with the reveal. */
     public const string DONE = 'done';
@@ -86,12 +91,19 @@ final class UnlockView implements View
 
     private string $signature = '';
 
+    private readonly Buttons $buttons;
+
+    /** @var list<array{0: int, 1: int, 2: int, 3: int}> [row, left column, width, entry index] of the entries at the last draw */
+    private array $entryRows = [];
+
     public function __construct(
         private readonly KeyUnlock $unlock,
         private readonly string $job,
         private readonly string $env,
         private ?int $triesLeft = null,
-    ) {}
+    ) {
+        $this->buttons = new Buttons;
+    }
 
     /**
      * Shows the panel until the job is done, cancelled or handed over, or a failure is answered with Retry or Back.
@@ -143,15 +155,22 @@ final class UnlockView implements View
     {
         $width = min(self::MAX_WIDTH, $frame->width - 2);
         $inner = max(4, $width - 4);
-        $content = $this->content($inner, max(1, $rows - 2));
+        $content = $this->content($inner, max(1, $rows - 2), $frame->mouse);
         [$top, $left, $boxWidth, $height] = Box::draw($frame, $rows, $width, count($content) + 2, 'Unlocking '.$this->env);
+        $this->buttons->clear();
+        $this->entryRows = [];
+        // too tall for the terminal: the top (the log first) gives way, the question, the choices and the buttons stay
+        $skip = max(0, count($content) - $height);
+        $entry = count(array_filter(array_slice($content, 0, $skip), static fn (array $row): bool => $row[0] === 'entry'));
 
-        // too tall for the terminal: the top (the log first) gives way, the question and the choices stay
-        foreach (array_slice($content, max(0, count($content) - $height)) as $i => $row) {
+        foreach (array_slice($content, $skip) as $i => $row) {
             if ($row[0] === 'field') {
                 $this->field?->drawField($frame, $top + $i, $left, $boxWidth);
             } elseif ($row[0] === 'entry') {
                 $frame->put($top + $i, $left, ($row[3] ? '› ' : '  ').Text::cell($row[1], $boxWidth - 2), $row[3] ? Style::REVERSE : Style::PLAIN);
+                $this->entryRows[] = [$top + $i, $left, $boxWidth, $entry++];
+            } elseif ($row[0] === 'buttons') {
+                $this->buttons->row($frame, $top + $i, $left, $boxWidth, $this->buttonKeys());
             } else {
                 $frame->put($top + $i, $left, Text::clip($row[1], $boxWidth), $row[2]);
             }
@@ -214,6 +233,35 @@ final class UnlockView implements View
         }
 
         return null;
+    }
+
+    public function mouse(Mouse $event, Screen $screen): ?Done
+    {
+        $button = $this->buttons->hit($event);
+
+        if ($button !== null) {
+            return $this->handle($button, $screen);
+        }
+
+        $prompt = $this->reply === null ? $this->prompt() : null;
+        $choosing = $this->state() === KeyUnlock::FAILED || $prompt !== null && $prompt['kind'] === 'confirm';
+
+        if (! $event->click() || ! $choosing) {
+            return null;
+        }
+
+        foreach ($this->entryRows as [$row, $left, $width, $index]) {
+            if ($event->in($row, $left, $width, 1)) {
+                $this->choice = $index;
+            }
+        }
+
+        return null;
+    }
+
+    public function mouseHints(): string
+    {
+        return $this->hints();
     }
 
     public function hints(): string
@@ -460,11 +508,40 @@ final class UnlockView implements View
     }
 
     /**
-     * The rows of the panel as [kind, text, style, selected]: kind 'text', 'field' (two rows: the field and its hint or error) or 'entry'.
+     * The buttons for the state the panel is in (label => Key name).
+     *
+     * @return array<string, string>
+     */
+    private function buttonKeys(): array
+    {
+        if ($this->state() === KeyUnlock::FAILED) {
+            return ['Choose' => Key::ENTER, 'Cancel' => Key::ESC];
+        }
+
+        $send = $this->reply === null && $this->prompt() !== null ? ['Send' => Key::ENTER] : [];
+
+        return [...$send, 'Cancel' => Key::ESC, 'Use the terminal' => Key::ctrl('t')];
+    }
+
+    /**
+     * The rows of the panel as [kind, text, style, selected]: kind 'text', 'field' (two rows: the field and its hint or error), 'entry'
+     * or 'buttons' (the last row, while the mouse is on).
      *
      * @return list<array{string, string, int, bool}>
      */
-    private function content(int $width, int $rows): array
+    private function content(int $width, int $rows, bool $mouse = false): array
+    {
+        $body = $this->body($width, $mouse ? $rows - 2 : $rows);
+
+        return $mouse ? [...$body, ['text', '', Style::PLAIN, false], ['buttons', '', Style::PLAIN, false]] : $body;
+    }
+
+    /**
+     * The rows of content() without the buttons.
+     *
+     * @return list<array{string, string, int, bool}>
+     */
+    private function body(int $width, int $rows): array
     {
         if ($this->state() === KeyUnlock::FAILED && $this->failure !== null) {
             $body = self::wrapped($this->failure['message'], $width, Style::RED | Style::BOLD);

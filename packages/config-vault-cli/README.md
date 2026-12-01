@@ -458,6 +458,7 @@ than 40×10 shows only "Terminal too small" until it is enlarged; resizing the w
 | `q` | Quit (asks first when changes are pending) |
 | `Ctrl+C` | Quit; pressed again after a declined quit, discards and quits |
 | `M` | Mouse on or off (while on, hold Shift to select text) |
+| `Tab` | Actions menu: every action, with its key |
 | `?` | This help |
 | `Esc` | Step back in a panel or field (nothing on the matrix) |
 
@@ -475,11 +476,17 @@ on the matrix discards the queue and quits with exit code 0 ("N pending change(s
 the editor ends with exit code 1 and nothing is written. The terminal is restored before the end messages are printed.
 
 Pasting works in fields: a value is one line (a trailing line break is dropped, a line break inside is refused), a comment may have several lines; on the matrix and in lists
-a paste does nothing, so a stray paste cannot trigger an action.
+a paste does nothing, and so do keys that arrive together (a paste on a terminal without bracketed paste) unless they are one moving key or
+one character repeated, so a stray paste cannot trigger an action.
 
 **Mouse.** The mouse is on by default: a click selects a cell (on a name: that row, on a column header: that column), a double click opens the cell panel like `Enter`,
 and the wheel moves the cursor three rows (Shift + wheel or a tilt: one column) and scrolls the diff, the help and a revealed value. In a list a click selects an entry
-and a second click on it chooses it; one click never chooses anything, and a click outside a panel does nothing. A click in a field moves the cursor. While the mouse is
+and a second click on it chooses it; one click on an entry never chooses it, and a click outside a panel does nothing. A click in a field moves the cursor. The footer is a
+row of buttons (`Enter open`, `s save`, `D discard`, … as many as fit, always `Tab menu` and `q quit`), every dialog has buttons at its bottom (`[ OK ]`, `[ Cancel ]`,
+`[ Choose ]`, `[ Save… ]`, `[ Back ]`, …), and `Tab menu` opens the Actions menu with every action of the matrix, so the editor can be used with the mouse alone except
+for typing. A button does exactly what its key does, and reacts only to a click that arrives alone, not together with other input such as a paste. A question that
+discards or saves has "No" preselected: `[ Choose ]` alone answers No, Yes needs a click on "Yes" first. In the cell panel and the undo list `[ Choose ]` works only
+after an entry was selected. While the mouse is
 on, the terminal's own text selection needs Shift held (Option on macOS) to select and copy text; `M` on the matrix turns the mouse off and on again, and
 `config-vault tui --no-mouse` starts with it off. The mouse is always switched off again when the editor leaves the screen.
 

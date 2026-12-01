@@ -6,7 +6,8 @@ namespace App\Tui;
 
 /**
  * One screen as a fixed grid of cells. Views put() text at absolute positions; the terminal draws diff() against the previous frame.
- * Rows and columns are 0-based. A wide glyph takes its cell and a continuation cell (an empty string) right of it.
+ * Rows and columns are 0-based. A wide glyph takes its cell and a continuation cell (an empty string) right of it. $mouse tells the
+ * views that the screen takes clicks: modals then draw their buttons (App\Tui\Buttons), which are not drawn while the mouse is off.
  *
  * @internal
  */
@@ -21,6 +22,7 @@ final class Frame
     public function __construct(
         public readonly int $width,
         public readonly int $height,
+        public readonly bool $mouse = false,
     ) {
         $this->cells = array_fill(0, max(0, $height), array_fill(0, max(0, $width), [' ', Style::PLAIN]));
     }

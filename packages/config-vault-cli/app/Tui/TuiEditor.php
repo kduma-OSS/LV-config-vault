@@ -208,7 +208,8 @@ final class TuiEditor
 
         $options['back'] = 'Back';
 
-        $action = $this->screen->pick($name.' in '.$columnId, $options, null, $this->cellNote($name, $column, $cell));
+        // deliberate: the first entry may undo a change or reveal a secret, which one click on [ Choose ] must not do
+        $action = $this->screen->pick($name.' in '.$columnId, $options, null, $this->cellNote($name, $column, $cell), deliberate: true);
 
         match ($action) {
             'undo' => $queue->undo($this->model->matrix, $columnId, $name),
@@ -611,7 +612,7 @@ final class TuiEditor
         }
 
         $options['back'] = 'Back';
-        $picked = $this->screen->pick('Undo which change', $options);
+        $picked = $this->screen->pick('Undo which change', $options, deliberate: true);
 
         if ($picked !== 'back') {
             $queue->dropAt((int) substr($picked, 1), $this->model->matrix);
@@ -702,7 +703,7 @@ final class TuiEditor
             $add('Saving is blocked until the changes no longer cause these problems.', Style::RED | Style::BOLD);
         }
 
-        $goOn = $this->screen->show('Review', $lines, $asks ? 'Enter: save…  Esc: back to the matrix' : null, $styles);
+        $goOn = $this->screen->show('Review', $lines, $asks ? 'Enter: save…  Esc: back to the matrix' : null, $styles, $asks ? ['Save…' => Key::ENTER, 'Back' => Key::ESC] : ['Close' => Key::ENTER]);
 
         if ($blocked) {
             $this->screen->status('Saving is blocked until the changes no longer cause these problems.', Screen::ERROR);

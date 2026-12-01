@@ -9,7 +9,9 @@ namespace App\Tui;
  * which is also the drawing area of every view (views draw from row 0 at full width; a modal hit-tests against the box it drew).
  * $double is set by Screen: a left press on the same cell as the previous one within Screen::DOUBLE_CLICK seconds, read in a later
  * read() than that one. $read is stamped by Screen too: the number of the read the report came from, so a view can tell two clicks that
- * arrived together (a paste) from two that were made one after the other.
+ * arrived together (a paste) from two that were made one after the other. $lone is set by Screen on a left press that was the only input
+ * of its read (besides mouse releases): no key, no paste, no wheel, no second press came with it. Only such a press works a button
+ * (App\Tui\Buttons), so a pasted escape sequence that "clicks" together with anything else never acts.
  *
  * @internal
  */
@@ -49,6 +51,7 @@ final readonly class Mouse
         public int $modifiers = 0,
         public bool $double = false,
         public int $read = 0,
+        public bool $lone = false,
     ) {}
 
     /** A press of the left button (the only button the UI reacts to). */
@@ -90,13 +93,19 @@ final readonly class Mouse
 
     public function doubled(): self
     {
-        return new self($this->kind, $this->x, $this->y, $this->button, $this->modifiers, true, $this->read);
+        return new self($this->kind, $this->x, $this->y, $this->button, $this->modifiers, true, $this->read, $this->lone);
+    }
+
+    /** The same event, marked as the only input of its read (see $lone). */
+    public function alone(): self
+    {
+        return new self($this->kind, $this->x, $this->y, $this->button, $this->modifiers, $this->double, $this->read, true);
     }
 
     /** The same event, stamped with the number of the read it came from. */
     public function readIn(int $read): self
     {
-        return new self($this->kind, $this->x, $this->y, $this->button, $this->modifiers, $this->double, $read);
+        return new self($this->kind, $this->x, $this->y, $this->button, $this->modifiers, $this->double, $read, $this->lone);
     }
 
     /** Whether the event lies in the rectangle [$top, $left, $width, $height] (as Box::draw() returns it). */

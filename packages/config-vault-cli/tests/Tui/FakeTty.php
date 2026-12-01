@@ -22,6 +22,9 @@ final class FakeTty implements Tty
 
     private int $emptyReads = 0;
 
+    /** @var ?array{0: int, 1: int} applied by the next read() that returns bytes, see resizeOnRead() */
+    private ?array $resizeOnRead = null;
+
     private bool $started = false;
 
     private bool $suspended = false;
@@ -92,6 +95,15 @@ final class FakeTty implements Tty
     {
         $this->columns = $columns;
         $this->rows = $rows;
+    }
+
+    /**
+     * The terminal takes this size as the next read() returns its bytes: after the UI drew and before it handles what it read, the way
+     * a click made just after a resize and before the repaint arrives (a script closure calls it, the next item is the input).
+     */
+    public function resizeOnRead(int $columns, int $rows): void
+    {
+        $this->resizeOnRead = [$columns, $rows];
     }
 
     /** Runs inside every following suspend(), before its closure (a test can call interrupt() from there or from code inside $fn). */
@@ -244,6 +256,11 @@ final class FakeTty implements Tty
             $item($this);
 
             return null;
+        }
+
+        if ($item !== null && $this->resizeOnRead !== null) {
+            [$this->columns, $this->rows] = $this->resizeOnRead;
+            $this->resizeOnRead = null;
         }
 
         return $item;

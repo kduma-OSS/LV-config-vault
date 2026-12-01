@@ -36,11 +36,15 @@ use App\Matrix\MatrixColumn;
  * Mouse (while on, see Screen::setMouse(); M toggles it): a click on a data cell moves the cursor there, on a variable name selects
  * that row in the current column, on a column header that column in the current row; a double click on a data cell also returns OPEN
  * (what Enter does). The wheel moves the cursor three rows (like j/k), Shift + wheel or a tilt one column (like h/l). Section rows,
- * the rule, the info line and empty space ignore clicks. Hit-testing uses the geometry of the last draw().
+ * the rule, the info line and empty space ignore clicks. Hit-testing uses the geometry of the last draw(). The footer is a row of
+ * buttons (footerButtons(), laid out by Screen), each handled as the key it shows.
+ *
+ * Tab (or the footer button "Tab menu") opens the Actions menu: every binding with a "menu" entry, built from BINDINGS, with its key;
+ * choosing one is handled as that key (handle() gets the key itself), so the menu does exactly what the key does.
  *
  * @internal
  */
-final class MatrixView implements MouseView
+final class MatrixView implements FooterButtons
 {
     public const string OPEN = 'open';
 
@@ -61,26 +65,29 @@ final class MatrixView implements MouseView
     /**
      * Every key of the matrix, in the order of the help screen. "keys" are Key names, or "char:<c>" for a typed character; a
      * binding with an "action" ends run() with that action, the others are handled here (see handle()). Later stages add rows here.
+     * "menu" is the entry of the binding in the Actions menu (Tab; its first key is what the entry presses), null for none: every
+     * binding that returns an action or opens something has one, moves and Ctrl+C (Quit is there) do not.
      */
     public const array BINDINGS = [
-        ['keys' => [Key::UP, Key::DOWN, Key::LEFT, Key::RIGHT, 'char:k', 'char:j', 'char:h', 'char:l'], 'label' => '↑ ↓ ← →  k j h l', 'help' => 'Move between cells', 'action' => null],
-        ['keys' => [Key::PAGE_UP, Key::PAGE_DOWN], 'label' => 'PgUp PgDn', 'help' => 'One screen up or down', 'action' => null],
-        ['keys' => [Key::HOME, Key::END], 'label' => 'Home End', 'help' => 'First or last column', 'action' => null],
-        ['keys' => ['char:g', 'char:G'], 'label' => 'g G', 'help' => 'First or last variable', 'action' => null],
-        ['keys' => ['char:/'], 'label' => '/', 'help' => 'Find a variable by name', 'action' => null],
-        ['keys' => ['char:c'], 'label' => 'c', 'help' => 'Columns: all, or default + one environment', 'action' => null],
-        ['keys' => ['char:m'], 'label' => 'm', 'help' => 'Show only the variables missing in a column', 'action' => null],
-        ['keys' => [Key::ENTER], 'label' => 'Enter', 'help' => 'Open the cell: change, remove, comment, reveal', 'action' => self::OPEN],
-        ['keys' => ['char:a'], 'label' => 'a', 'help' => 'Add a variable', 'action' => self::ADD],
-        ['keys' => ['char:S'], 'label' => 'S', 'help' => 'Sections: add or remove a section in a layer file', 'action' => self::SECTIONS],
-        ['keys' => ['char:u'], 'label' => 'u', 'help' => 'Undo a pending change', 'action' => self::UNDO],
-        ['keys' => ['char:D'], 'label' => 'D', 'help' => 'Discard all pending changes', 'action' => self::DISCARD],
-        ['keys' => ['char:s'], 'label' => 's', 'help' => 'Review the pending changes and save them', 'action' => self::SAVE],
-        ['keys' => ['char:q'], 'label' => 'q', 'help' => 'Quit (asks first when changes are pending)', 'action' => self::QUIT],
-        ['keys' => ['ctrl-c'], 'label' => 'Ctrl+C', 'help' => 'Quit; pressed again after a declined quit, discards and quits', 'action' => self::INTERRUPT],
-        ['keys' => ['char:M'], 'label' => 'M', 'help' => 'Mouse on or off (while on, hold Shift to select text)', 'action' => null],
-        ['keys' => ['char:?'], 'label' => '?', 'help' => 'This help', 'action' => null],
-        ['keys' => [], 'label' => 'Esc', 'help' => 'Step back in a panel or field (nothing on the matrix)', 'action' => null],
+        ['keys' => [Key::UP, Key::DOWN, Key::LEFT, Key::RIGHT, 'char:k', 'char:j', 'char:h', 'char:l'], 'label' => '↑ ↓ ← →  k j h l', 'help' => 'Move between cells', 'action' => null, 'menu' => null],
+        ['keys' => [Key::PAGE_UP, Key::PAGE_DOWN], 'label' => 'PgUp PgDn', 'help' => 'One screen up or down', 'action' => null, 'menu' => null],
+        ['keys' => [Key::HOME, Key::END], 'label' => 'Home End', 'help' => 'First or last column', 'action' => null, 'menu' => null],
+        ['keys' => ['char:g', 'char:G'], 'label' => 'g G', 'help' => 'First or last variable', 'action' => null, 'menu' => null],
+        ['keys' => ['char:/'], 'label' => '/', 'help' => 'Find a variable by name', 'action' => null, 'menu' => 'Find a variable'],
+        ['keys' => ['char:c'], 'label' => 'c', 'help' => 'Columns: all, or default + one environment', 'action' => null, 'menu' => 'Choose the columns'],
+        ['keys' => ['char:m'], 'label' => 'm', 'help' => 'Show only the variables missing in a column', 'action' => null, 'menu' => 'Show only missing variables'],
+        ['keys' => [Key::ENTER], 'label' => 'Enter', 'help' => 'Open the cell: change, remove, comment, reveal', 'action' => self::OPEN, 'menu' => 'Open the cell'],
+        ['keys' => ['char:a'], 'label' => 'a', 'help' => 'Add a variable', 'action' => self::ADD, 'menu' => 'Add a variable'],
+        ['keys' => ['char:S'], 'label' => 'S', 'help' => 'Sections: add or remove a section in a layer file', 'action' => self::SECTIONS, 'menu' => 'Sections'],
+        ['keys' => ['char:u'], 'label' => 'u', 'help' => 'Undo a pending change', 'action' => self::UNDO, 'menu' => 'Undo a pending change'],
+        ['keys' => ['char:D'], 'label' => 'D', 'help' => 'Discard all pending changes', 'action' => self::DISCARD, 'menu' => 'Discard all pending changes'],
+        ['keys' => ['char:s'], 'label' => 's', 'help' => 'Review the pending changes and save them', 'action' => self::SAVE, 'menu' => 'Review and save'],
+        ['keys' => ['char:q'], 'label' => 'q', 'help' => 'Quit (asks first when changes are pending)', 'action' => self::QUIT, 'menu' => 'Quit'],
+        ['keys' => ['ctrl-c'], 'label' => 'Ctrl+C', 'help' => 'Quit; pressed again after a declined quit, discards and quits', 'action' => self::INTERRUPT, 'menu' => null],
+        ['keys' => ['char:M'], 'label' => 'M', 'help' => 'Mouse on or off (while on, hold Shift to select text)', 'action' => null, 'menu' => 'Mouse on or off'],
+        ['keys' => [Key::TAB], 'label' => 'Tab', 'help' => 'Actions menu: every action, with its key', 'action' => null, 'menu' => null],
+        ['keys' => ['char:?'], 'label' => '?', 'help' => 'This help', 'action' => null, 'menu' => 'Help: every key'],
+        ['keys' => [], 'label' => 'Esc', 'help' => 'Step back in a panel or field (nothing on the matrix)', 'action' => null, 'menu' => null],
     ];
 
     private int $top = 0;
@@ -99,6 +106,9 @@ final class MatrixView implements MouseView
         ['label' => 'Double click', 'help' => 'Open the cell (like Enter)'],
         ['label' => 'Wheel', 'help' => 'Move 3 rows; Shift + wheel or tilt: one column'],
     ];
+
+    /** The line under the help table while the mouse is on. */
+    private const string BUTTON_HELP = 'Click a button, or use the key shown next to it.';
 
     /**
      * Geometry of the last draw, for hit-testing clicks.
@@ -210,6 +220,10 @@ final class MatrixView implements MouseView
             }
         }
 
+        if ($id === Key::TAB) {
+            return $this->menu($screen);
+        }
+
         $model = $this->model;
         $nav = $model->nav;
 
@@ -274,6 +288,21 @@ final class MatrixView implements MouseView
         return 'click select  double-click open  / find  ? help  M mouse off  q quit';
     }
 
+    public function footerButtons(): array
+    {
+        return [
+            ['key' => 'Enter', 'label' => 'open', 'press' => new Key(Key::ENTER), 'priority' => 3],
+            ['key' => 'a', 'label' => 'add', 'press' => new Key(Key::CHAR, 'a'), 'priority' => 6],
+            ['key' => 's', 'label' => 'save', 'press' => new Key(Key::CHAR, 's'), 'priority' => 2],
+            ['key' => 'u', 'label' => 'undo', 'press' => new Key(Key::CHAR, 'u'), 'priority' => 5],
+            ['key' => 'D', 'label' => 'discard', 'press' => new Key(Key::CHAR, 'D'), 'priority' => 4],
+            ['key' => '/', 'label' => 'find', 'press' => new Key(Key::CHAR, '/'), 'priority' => 7],
+            ['key' => '?', 'label' => 'help', 'press' => new Key(Key::CHAR, '?'), 'priority' => 8],
+            ['key' => 'Tab', 'label' => 'menu', 'press' => new Key(Key::TAB), 'priority' => 0],
+            ['key' => 'q', 'label' => 'quit', 'press' => new Key(Key::CHAR, 'q'), 'priority' => 1],
+        ];
+    }
+
     public function takesText(): bool
     {
         return false;
@@ -284,8 +313,55 @@ final class MatrixView implements MouseView
     {
         $rows = $mouse ? [...self::BINDINGS, ...self::MOUSE_HELP] : self::BINDINGS;
         $width = max(array_map(static fn (array $b): int => Text::width($b['label']), $rows));
+        $lines = array_map(static fn (array $b): string => Text::cell($b['label'], $width).'  '.$b['help'], $rows);
 
-        return array_map(static fn (array $b): string => Text::cell($b['label'], $width).'  '.$b['help'], $rows);
+        return $mouse ? [...$lines, '', self::BUTTON_HELP] : $lines;
+    }
+
+    /**
+     * The Actions menu, from BINDINGS: what changes something first, then what shows something, Quit last (in the order of BINDINGS
+     * within each group), every entry with its key.
+     *
+     * @return array<string, string> option key ("b" + index into BINDINGS) => label
+     */
+    public static function menuEntries(): array
+    {
+        $entries = array_filter(self::BINDINGS, static fn (array $b): bool => $b['menu'] !== null);
+        $group = static fn (array $b): int => match ($b['action']) {
+            null => 1,
+            self::QUIT => 2,
+            default => 0,
+        };
+        $order = array_keys($entries);
+        usort($order, static fn (int $a, int $b): int => [$group($entries[$a]), $a] <=> [$group($entries[$b]), $b]);
+        $width = max(array_map(static fn (array $b): int => Text::width((string) $b['menu']), $entries));
+        $options = [];
+
+        foreach ($order as $i) {
+            $options['b'.$i] = Text::cell((string) $entries[$i]['menu'], $width).'  '.$entries[$i]['label'];
+        }
+
+        return $options;
+    }
+
+    /** The key a binding's menu entry presses: its first key, as the terminal would have delivered it. */
+    public static function bindingKey(int $index): Key
+    {
+        $id = self::BINDINGS[$index]['keys'][0];
+
+        return str_starts_with($id, 'char:') ? new Key(Key::CHAR, substr($id, 5)) : new Key($id);
+    }
+
+    /** Opens the Actions menu and handles the chosen entry as its key; Esc closes the menu and changes nothing. */
+    private function menu(Screen $screen): ?Done
+    {
+        try {
+            $choice = $screen->pick('Actions', self::menuEntries());
+        } catch (TuiCancelled) {
+            return null;
+        }
+
+        return $this->handle(self::bindingKey((int) substr($choice, 1)), $screen);
     }
 
     private function toggleMouse(Screen $screen): void

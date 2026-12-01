@@ -16,6 +16,7 @@ use Tests\Tui\Browser as B;
 use Tests\Tui\FakeAge;
 use Tests\Tui\FakeTty;
 use Tests\Tui\RevealRig;
+use Tests\Tui\Sgr;
 use Tests\Tui\TuiSession as S;
 use Tests\Tui\TuiVault;
 
@@ -45,8 +46,9 @@ afterEach(function (): void {
  *
  * @param  array<string, string>  $variables  what the resolver sees besides (e.g. a key command)
  * @param  ?Closure(): ?PromptBroker  $brokers  default: FakeAge::brokers()
+ * @param  bool  $mouse  mouse reporting on (the panel draws its buttons)
  */
-function panelRig(string $identity, float $sleep = 2.0, int $ttl = 300, array $variables = [], ?Closure $brokers = null, ?string $dir = null): RevealRig
+function panelRig(string $identity, float $sleep = 2.0, int $ttl = 300, array $variables = [], ?Closure $brokers = null, ?string $dir = null, bool $mouse = false): RevealRig
 {
     $dir ??= TuiVault::sample();
     $age = FakeAge::current();
@@ -63,7 +65,7 @@ function panelRig(string $identity, float $sleep = 2.0, int $ttl = 300, array $v
         $made = new SecretReveal($screen, new CellRevealer(new Vault($dir), $keys, $clock->touch(...)), $keys, $clock, $ttl, static fn (string $env): string => sprintf(PANEL_HINT, $env), $brokers);
 
         return $made->reveal(...);
-    });
+    }, mouse: $mouse);
     $rig = new RevealRig($s, $keys, $dir);
     $rig->reveal = $made;
 
@@ -322,5 +324,61 @@ it('cancels the job and ends with code 1 when the input closes while the panel i
         ->and(is_dir(FakeAge::current()->brokerDirectory()))->toBeFalse()
         ->and(FakeAge::current()->pluginAlive())->toBeFalse()
         ->and($s->tty->suspends())->toBe(0);
+    panelExpectClean($s->tty);
+});
+
+// ---------- buttons (mouse on) ----------
+
+it('sends the PIN with [ Send ] and shows the buttons of each state', function (): void {
+    $rig = panelRig('AGE-PLUGIN-FAKE-1SLOW', sleep: 2.0, mouse: true);
+    $s = $rig->s;
+    $s->keys(panelRevealKeys($s), S::waitFor('Enter PIN'), $s->snap($prompt), PANEL_PIN, Sgr::at('[ Send ]'), S::waitFor('Touch'), $s->snap($touch));
+    $s->keys(S::waitFor('Enter/Esc: hide'), Sgr::at('[ Hide ]'), Sgr::at('q quit'));
+
+    expect($s->run())->toBe(0)
+        ->and($prompt)->toContain('│ [ Send ]  [ Cancel ]  [ Use the terminal ]')
+        ->and($touch)->toContain('│ [ Cancel ]  [ Use the terminal ]')->and($touch)->not->toContain('[ Send ]')
+        ->and($rig->keys->isResolved('staging'))->toBeTrue()
+        ->and($s->tty->suspends())->toBe(0);
+    panelExpectClean($s->tty);
+});
+
+it('cancels the job with [ Cancel ] as Esc does, the PIN field blanked', function (): void {
+    $rig = panelRig('AGE-PLUGIN-FAKE-1PIN', mouse: true);
+    $s = $rig->s;
+    $s->keys(panelRevealKeys($s), S::waitFor('Enter PIN'), '12', Sgr::at('[ Cancel ]'), $s->snap($back), S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($back)->toContain('Reading the private key for environment "staging" was cancelled.')
+        ->and($back)->not->toContain('Unlocking staging')
+        ->and(FakeAge::current()->pluginAlive())->toBeFalse()
+        ->and($rig->keys->isResolved('staging'))->toBeFalse();
+    panelExpectClean($s->tty);
+});
+
+it('hands the terminal over with [ Use the terminal ] as Ctrl+T does', function (): void {
+    $rig = panelRig('AGE-PLUGIN-FAKE-1PIN', mouse: true);
+    $s = $rig->s;
+    $s->keys(panelRevealKeys($s), S::waitFor('Enter PIN'), Sgr::at('[ Use the terminal ]'), B::ENTER, $s->snap($pick), B::ENTER, S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($s->tty->suspends())->toBe(1)
+        ->and($s->tty->printed())->toContain(sprintf(PANEL_HINT, 'staging'))
+        ->and($pick)->toContain('Key for staging');
+});
+
+it('retries after a failure by a click on Retry and [ Choose ]; one click on [ Choose ] takes Back', function (): void {
+    $rig = panelRig('AGE-PLUGIN-FAKE-1PIN', mouse: true);
+    $s = $rig->s;
+    $s->keys(panelRevealKeys($s), S::waitFor('Enter PIN'), '000000', B::ENTER, S::waitFor('Retry'), $s->snap($failure), Sgr::at('Retry'), $s->snap($selected), Sgr::at('[ Choose ]'), S::waitFor('Enter PIN'), $s->snap($again));
+    $s->keys('000000', B::ENTER, S::waitFor('Retry'), Sgr::at('[ Choose ]'), $s->snap($back), S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($failure)->toContain('│ [ Choose ]  [ Cancel ]')
+        ->and(S::entries($failure))->toBe(['Retry', '› Back'])
+        ->and(S::entries($selected))->toBe(['› Retry', 'Back'])
+        ->and($again)->toContain('Enter PIN for YubiKey')
+        ->and($back)->not->toContain('Unlocking staging')
+        ->and(FakeAge::current()->runs())->toBe(2);
     panelExpectClean($s->tty);
 });

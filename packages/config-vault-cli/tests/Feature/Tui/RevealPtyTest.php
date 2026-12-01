@@ -38,7 +38,7 @@ function revealPty(array $env = []): array
     $pty->send("\r");
     $pty->waitFor('Reveal');
     $pty->send("\e[B\e[B\e[B"); // Set a plain value, Replace the secret, Remove from this layer, Reveal the secret
-    usleep(200_000);
+    $pty->waitFor(' 4/'); // the counter of the panel: Enter must come in a read of its own
     $pty->send("\r");
     $pty->waitFor('Resolving');
     $pty->waitFor('PIN:');

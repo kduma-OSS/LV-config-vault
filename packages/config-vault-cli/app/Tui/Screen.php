@@ -18,9 +18,15 @@ use App\Commands\TuiCancelled;
  *
  * Mouse (setMouse(), Tty::mouse()): reports are decoded always and dropped while the mouse is off, so they are never typed. While it
  * is on, left presses and the wheel go to the top view if it is a MouseView (see there), in the frame cells it drew with; releases,
- * other buttons, reports over the status line or the footer, and reports read before a pending repaint after a resize are dropped.
+ * other buttons, reports over the status line or the footer (but for a click on a footer button, below), and reports read before a
+ * pending repaint after a resize are dropped.
  * Two left presses on the same cell within DOUBLE_CLICK seconds (by the injectable clock), the second from a later read, make the
  * second one a double click.
+ *
+ * Buttons (App\Tui\Buttons, only while the mouse is on): a modal draws its own (Frame::$mouse) and maps a click on one to its key; a
+ * base view that implements FooterButtons gets a row of buttons in the footer instead of its hints, laid out and hit-tested here, a
+ * click on one is handled as its key by the view. Only a left press that is the only input of its read works a button (Mouse::$lone,
+ * stamped in guard()).
  *
  * @internal
  */
@@ -44,6 +50,12 @@ final class Screen
 
     /** Seconds within which a second left press on the same cell is a double click. */
     public const float DOUBLE_CLICK = 0.4;
+
+    /**
+     * Keys that may repeat within one read outside a text field (key repeat over a slow link), besides a character: the ones that
+     * only move, and Backspace (it shortens a list's filter); never one that chooses, confirms or steps back.
+     */
+    private const array REPEATABLE = [Key::UP, Key::DOWN, Key::LEFT, Key::RIGHT, Key::PAGE_UP, Key::PAGE_DOWN, Key::HOME, Key::END, Key::BACKSPACE];
 
     private const array STATUS_STYLES = [self::INFO => Style::CYAN, self::WARNING => Style::YELLOW | Style::BOLD, self::ERROR => Style::RED | Style::BOLD];
 
@@ -85,6 +97,11 @@ final class Screen
     /** Rows that belong to the views at the last draw (the status line may cover some of the bottom ones). */
     private int $viewRows = 0;
 
+    /** The buttons of the footer at the last draw, and the view they belong to. */
+    private readonly Buttons $footerButtons;
+
+    private ?View $footerOwner = null;
+
     /** @var ?array{0: int, 1: int, 2: float, 3: int} [x, y, time, read] of the last left press that was not a double click */
     private ?array $lastPress = null;
 
@@ -97,6 +114,7 @@ final class Screen
         ?\Closure $clock = null,
     ) {
         $this->decoder = new KeyDecoder;
+        $this->footerButtons = new Buttons;
         $this->clock = $clock ?? static fn (): float => hrtime(true) / 1e9;
     }
 
@@ -221,13 +239,16 @@ final class Screen
     /**
      * A list of options; returns the key of the chosen one. Typing narrows the list (case-insensitive, by label).
      *
+     * $deliberate: the entry selected when the list opens is not chosen by its [ Choose ] button until an entry was selected by hand
+     * (a click, a key), for a list whose first entry undoes or reveals something: that must not come from a single click.
+     *
      * @param  array<int|string, string>  $options  key => label; keys come back as strings
      *
      * @throws TuiCancelled
      */
-    public function pick(string $title, array $options, ?string $default = null, ?string $note = null): string
+    public function pick(string $title, array $options, ?string $default = null, ?string $note = null, bool $deliberate = false): string
     {
-        return (string) $this->run(new ListPicker($title, $options, $default, $note));
+        return (string) $this->run(new ListPicker($title, $options, $default, $note, deliberate: $deliberate));
     }
 
     /**
@@ -280,14 +301,16 @@ final class Screen
 
     /**
      * Read-only text in a scrollable box (diff, help, messages, a revealed value). Closing it (Enter, Esc, q, Ctrl+C) is not a cancel;
-     * the result tells Enter (true: go on, e.g. to the save question) from the other ways out (false: back).
+     * the result tells Enter (true: go on, e.g. to the save question) from the other ways out (false: back). While the mouse is on,
+     * $buttons are drawn at the bottom of the box, each standing for a key (a caller that tells Enter from Esc names both).
      *
      * @param  list<string>|string  $lines
      * @param  array<int, int>  $styles  line index => Style flags (e.g. a diff's added and removed lines)
+     * @param  array<string, string>  $buttons  label => Key name, e.g. ['Save…' => Key::ENTER, 'Back' => Key::ESC]
      */
-    public function show(string $title, array|string $lines, ?string $hint = null, array $styles = []): bool
+    public function show(string $title, array|string $lines, ?string $hint = null, array $styles = [], array $buttons = ['Close' => Key::ENTER]): bool
     {
-        return $this->run(new ScrollView($title, is_string($lines) ? Box::lines($lines) : $lines, $hint, $styles)) === true;
+        return $this->run(new ScrollView($title, is_string($lines) ? Box::lines($lines) : $lines, $hint, $styles, $buttons)) === true;
     }
 
     private function pump(): mixed
@@ -345,10 +368,13 @@ final class Screen
 
     /**
      * Outside a text field, typed characters are hotkeys. A terminal without bracketed paste delivers pasted text as ordinary
-     * keys, so a read that holds a character together with any other key ("abc", "y\r") is taken for a paste (no one types two
-     * keys within one read) and dropped whole, Enter and all. Arrow keys repeating in one read have no character and pass, and so
-     * does one character repeated ("jjj": key repeat over a laggy link arrives in one read); bracketed pastes are dropped in
-     * dispatch().
+     * keys, and a paste that breaks out of bracketed paste does too, so outside a text field a read of two or more keys is taken for
+     * a paste (no one types two keys within one read) and dropped whole, unless it is one key repeated (REPEATABLE: an arrow,
+     * PgUp/PgDn, Home/End, Backspace) or one character repeated ("jjj", Down Down Down: key repeat over a laggy link arrives in one
+     * read). Two different keys ("abc", "y\r", Down + Enter) never pass, and neither does a read with Enter, Esc, Tab or a Ctrl key
+     * together with any other key, itself included: Down + Enter must not answer "Discard?" with Yes, Enter + Enter must
+     * not open a panel and choose in it. A text field takes every read as it comes (a typed burst, "value\r"). Bracketed pastes
+     * are dropped in dispatch().
      *
      * Mouse reports are not keys here: while the mouse is off they are dropped first; otherwise the test above looks only at the
      * other keys of the read, so a click or a stream of wheel reports never makes a read look like a paste, and keys with a click in
@@ -356,6 +382,9 @@ final class Screen
      * them (a read that looks pasted is not trusted to click either). Above a base view (a modal is open: a picker, a confirm) a read with
      * more than one left press is dropped the same way: a paste that broke out of bracketed paste, or any paste on a terminal without it,
      * must not answer a question by "clicking" it twice.
+     *
+     * A read that holds one left press and nothing else but mouse releases (a click as a person makes it) stamps the press as lone
+     * (Mouse::$lone): only such a press works a button.
      *
      * @param  list<Key>  $keys
      * @return list<Key>
@@ -367,6 +396,11 @@ final class Screen
         }
 
         $presses = array_filter($keys, static fn (Key $key): bool => $key->mouse?->click() === true);
+        $others = array_filter($keys, static fn (Key $key): bool => $key->mouse === null || ! $key->mouse->click() && $key->mouse->kind !== Mouse::RELEASE);
+
+        if (count($presses) === 1 && $others === []) {
+            return array_map(static fn (Key $key): Key => $key->mouse?->click() === true ? new Key(Key::MOUSE, '', $key->mouse->alone()) : $key, $keys);
+        }
 
         if (count($presses) > 1 && count($this->stack) > 1) {
             $keys = array_values(array_filter($keys, static fn (Key $key): bool => $key->name !== Key::MOUSE));
@@ -378,13 +412,10 @@ final class Screen
             return $keys;
         }
 
-        $chars = array_filter($typed, static fn (Key $key): bool => $key->name === Key::CHAR);
-
-        if ($chars === []) {
-            return $keys;
-        }
-
-        $repeated = count($chars) === count($typed) && count(array_unique(array_map(static fn (Key $key): string => $key->text, $chars))) === 1;
+        // only a repeat of one key that moves or is a character: never Enter, Esc, Tab, a Ctrl key or two different keys
+        $first = $typed[0];
+        $repeated = (in_array($first->name, self::REPEATABLE, true) || $first->name === Key::CHAR)
+            && array_filter($typed, static fn (Key $key): bool => $key->name !== $first->name || $key->text !== $first->text) === [];
 
         return $repeated ? $keys : [];
     }
@@ -418,11 +449,25 @@ final class Screen
 
     private function dispatchMouse(Mouse $event, View $top): ?Done
     {
-        if (! $this->mouse || ! ($event->click() || $event->wheel()) || $this->tooSmall() || $this->tty->size() !== $this->drawnSize || $event->y >= $this->viewRows) {
+        if (! $this->mouse || ! ($event->click() || $event->wheel()) || $this->tooSmall() || $this->tty->size() !== $this->drawnSize) {
             return null;
         }
 
         $event = $event->readIn($this->reads);
+        $button = $top === $this->footerOwner ? $this->footerButtons->hit($event) : null;
+
+        if ($button !== null) {
+            $this->lastPress = null;
+            $this->status = null;
+            $this->dirty = true;
+            $this->presses++;
+
+            return $top->handle($button, $this);
+        }
+
+        if ($event->y >= $this->viewRows) {
+            return null;
+        }
 
         if ($event->click()) {
             $now = ($this->clock)();
@@ -452,7 +497,9 @@ final class Screen
     {
         [$width, $height] = $this->drawnSize = $this->tty->size();
         $this->dirty = false;
-        $frame = new Frame($width, $height);
+        $frame = new Frame($width, $height, $this->mouse);
+        $this->footerButtons->clear();
+        $this->footerOwner = null;
 
         if ($this->tooSmall()) {
             $message = sprintf('Terminal too small (need %dx%d)', self::MIN_WIDTH, self::MIN_HEIGHT);
@@ -484,14 +531,58 @@ final class Screen
         $rightWidth = Text::width($right);
         $frame->put($height - 1, 0, str_repeat(' ', $width), Style::REVERSE);
         $top = $this->top();
-        $hints = $top instanceof MouseView && $this->mouse ? $top->mouseHints() : ($top?->hints() ?? '');
-        $frame->put($height - 1, 1, Text::clip($hints, $width - $rightWidth - 3), Style::REVERSE);
+
+        if ($this->mouse && $top instanceof FooterButtons) {
+            $this->drawFooterButtons($frame, $height - 1, $width - $rightWidth - 3, $top);
+        } else {
+            $hints = $top instanceof MouseView && $this->mouse ? $top->mouseHints() : ($top?->hints() ?? '');
+            $frame->put($height - 1, 1, Text::clip($hints, $width - $rightWidth - 3), Style::REVERSE);
+        }
 
         if ($right !== '') {
             $frame->put($height - 1, $width - $rightWidth - 1, $right, Style::REVERSE);
         }
 
         $this->tty->draw($frame);
+    }
+
+    /**
+     * The footer buttons of $view from column 1 of $row in at most $room columns: the ones of the lowest priorities that fit, in the
+     * order the view gives them. The key is drawn out of the reverse bar (bold, plain), the label in it, so the buttons stand out
+     * without colour; each "key label" pair is one button.
+     */
+    private function drawFooterButtons(Frame $frame, int $row, int $room, FooterButtons $view): void
+    {
+        $buttons = $view->footerButtons();
+        $order = array_keys($buttons);
+        usort($order, static fn (int $a, int $b): int => [$buttons[$a]['priority'], $a] <=> [$buttons[$b]['priority'], $b]);
+        $shown = [];
+        $used = 0;
+
+        foreach ($order as $i) {
+            $w = Text::width($buttons[$i]['key'].' '.$buttons[$i]['label']);
+
+            if ($used + ($shown === [] ? 0 : 2) + $w <= $room) {
+                $shown[$i] = true;
+                $used += ($used === 0 ? 0 : 2) + $w;
+            }
+        }
+
+        $x = 1;
+        $this->footerOwner = $view;
+
+        foreach ($buttons as $i => $button) {
+            if (! isset($shown[$i])) {
+                continue;
+            }
+
+            $keyWidth = Text::width($button['key']);
+            $width = $keyWidth + 1 + Text::width($button['label']);
+            $frame->put($row, $x, $button['key'], Style::BOLD);
+            $frame->put($row, $x + $keyWidth + 1, $button['label'], Style::REVERSE);
+            $this->footerButtons->add($row, $x, $width, $button['press']);
+            $x += $width + 2;
+        }
     }
 
     /**

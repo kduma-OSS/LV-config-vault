@@ -91,7 +91,7 @@ it('selects the clicked cell, row name and column header, and ignores section ro
         Sgr::click(30, 1), mouseCursor($b, $log),                  // the rule
         Sgr::click(30, 18), mouseCursor($b, $log),                 // below the last variable
         Sgr::click(5, 21), mouseCursor($b, $log),                  // the info line
-        Sgr::click(5, 23), mouseCursor($b, $log),                  // the footer
+        Sgr::click(0, 23), mouseCursor($b, $log),                  // the footer, left of its first button
         'q',
     );
 
@@ -207,15 +207,15 @@ it('toggles mouse reporting with M, says so and switches the hints and the help'
     $snap = static function () use ($b, &$snaps): void {
         $snaps[] = $b->screen();
     };
-    $b->tty->type($snap, 'M', $snap, '?', $snap, 'q', 'M', $snap, '?', $snap, 'q', 'q');
+    $b->tty->type($snap, 'M', $snap, '?', $snap, 'q', 'M', $snap, '?', 'G', $snap, 'q', 'q');   // G: the end of the help
 
     expect($b->run())->toBe(MatrixView::QUIT)
         ->and($b->tty->mouseSwitches())->toBe([true, false, true])
-        ->and($snaps[0])->toContain('double-click open')->toContain('M mouse off')
-        ->and($snaps[1])->toContain('Mouse off.', 'Enter open')->and($snaps[1])->not->toContain('double-click')
+        ->and($snaps[0])->toContain('Enter open  a add  s save')->toContain('Tab menu  q quit')
+        ->and($snaps[1])->toContain('Mouse off.', '↑↓←→ move  Enter open  / find  ? help  q quit')->and($snaps[1])->not->toContain('Tab menu')
         ->and($snaps[2])->toContain('Mouse on or off')->and($snaps[2])->not->toContain('Double click')
-        ->and($snaps[3])->toContain('Mouse on: hold Shift (Option on macOS) to select text.')->toContain('double-click open')
-        ->and($snaps[4])->toContain('Double click')->toContain('Open the cell (like Enter)');
+        ->and($snaps[3])->toContain('Mouse on: hold Shift (Option on macOS) to select text.')->toContain('Tab menu  q quit')
+        ->and($snaps[4])->toContain('Double click')->toContain('Open the cell (like Enter)')->toContain('Click a button, or use the key shown next to it.');
 });
 
 // ---------- lists, scroll views, fields ----------
@@ -291,7 +291,7 @@ it('keeps a secret field secret: a click moves the cursor, no report reaches a f
     ], static fn (Screen $s): string => $s->secret('Secret'));
 
     expect($result)->toBe('QZWJK')
-        ->and($tty->transcript())->not->toMatch('/[QZJK<]|65;/')
+        ->and(str_replace('[ OK ]', '', $tty->transcript()))->not->toMatch('/[QZJK<]|65;/')
         ->and($tty->transcript())->toContain('•••••');
 });
 

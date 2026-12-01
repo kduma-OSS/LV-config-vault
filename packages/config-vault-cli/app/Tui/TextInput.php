@@ -12,7 +12,8 @@ use KDuma\LaravelConfigVault\Commands\OutputSafe;
  * UTF-8 characters, not bytes. Masked, the frame only ever gets one "•" per character, and the buffer is blanked when the field
  * closes. A paste may end with one line break (dropped); one with a line break inside is refused, a value is one line; so is one with control characters (tab included). An optional
  * note is drawn above the field. A click on the field moves the cursor before the character under it (after the last one past
- * the end); the wheel does nothing. Mouse events never insert anything.
+ * the end); the wheel does nothing. Mouse events never insert anything. While the mouse is on the box has the buttons [ OK ] (Enter)
+ * and [ Cancel ] (Esc: the buffer is blanked as by the key) under the field; they never change what is drawn of the value.
  *
  * @internal
  */
@@ -33,6 +34,8 @@ final class TextInput implements MouseView
     /** @var array{0: int, 1: int, 2: int} [row, first column of the text, its width] of the field at the last draw */
     private array $field = [0, 0, 0];
 
+    private readonly Buttons $buttons;
+
     /** @param  ?\Closure(string): ?string  $validate */
     public function __construct(
         private readonly string $label,
@@ -42,22 +45,25 @@ final class TextInput implements MouseView
         private readonly bool $masked = false,
         private readonly ?string $note = null,
     ) {
+        $this->buttons = new Buttons;
         $this->chars = mb_str_split($default, 1, 'UTF-8');
         $this->cursor = count($this->chars);
     }
 
     public function draw(Frame $frame, int $rows): void
     {
-        // the field row and the row under it (error or hint) always stay visible
-        $note = Box::clipNote(Box::lines($this->note ?? ''), $rows, 2);
+        // the field row and the row under it (error or hint) always stay visible, and so do the buttons under them
+        $buttonRow = $frame->mouse ? 1 : 0;
+        $note = Box::clipNote(Box::lines($this->note ?? ''), $rows, 2 + $buttonRow);
         $noteRows = count($note) + ($note === [] ? 0 : 1);
         $widest = max([0, ...array_map(Text::width(...), $note)]);
-        [$top, $left, $width] = Box::draw($frame, $rows, max(60, Text::width($this->label) + 8, $widest + 4), 4 + $noteRows, $this->label);
+        [$top, $left, $width, $height] = Box::draw($frame, $rows, max(60, Text::width($this->label) + 8, $widest + 4), 4 + $noteRows + $buttonRow, $this->label);
 
         foreach ($note as $i => $line) {
             $frame->put($top + $i, $left, Text::clip($line, $width));
         }
 
+        $this->buttons->row($frame, $top + $height - 1, $left, $width, ['OK' => Key::ENTER, 'Cancel' => Key::ESC]);
         $this->drawField($frame, $top + $noteRows, $left, $width);
     }
 
@@ -141,6 +147,12 @@ final class TextInput implements MouseView
 
     public function mouse(Mouse $event, Screen $screen): ?Done
     {
+        $button = $this->buttons->hit($event);
+
+        if ($button !== null) {
+            return $this->handle($button, $screen);
+        }
+
         [$row, $x, $width] = $this->field;
 
         if (! $event->click() || ! $event->in($row, $x, $width, 1)) {

@@ -135,7 +135,7 @@ it('starts with mouse reporting on and says once how to select text', function (
     expect($code)->toBe(0)
         ->and($tty->mouseSwitches())->toBe([true])
         ->and($first)->toContain('Mouse on: hold Shift (Option on macOS) to select text, M turns it off.')
-        ->and($first)->toContain('M mouse off');
+        ->and($first)->toContain('Tab menu  q quit');
 });
 
 it('starts without mouse reporting with --no-mouse until M turns it on', function (): void {
