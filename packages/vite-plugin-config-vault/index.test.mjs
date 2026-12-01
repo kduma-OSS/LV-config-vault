@@ -23,7 +23,7 @@ const run = (options = {}, mode = 'production', userConfig = {}) => configVault(
 
 beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'config-vault-'));
-    for (const key of ['APP_ENV', 'VAULT_VARIANT', 'VITE_OWN', 'VITE_API_URL', 'VAULT_LOADED', 'OTHER', 'FAKE_FAIL', 'FAKE_STDERR', 'FAKE_FAIL_OUTPUT', 'VITE_INHERITED', 'MIX_Y']) delete process.env[key];
+    for (const key of ['APP_ENV', 'VAULT_VARIANT', 'VITE_OWN', 'VITE_API_URL', 'VAULT_LOADED', 'OTHER', 'FAKE_FAIL', 'FAKE_STDERR', 'FAKE_FAIL_OUTPUT', 'VITE_INHERITED', 'MIX_Y', 'VAULT_SIGNATURE_MODE']) delete process.env[key];
     process.env.FAKE_JSON = '{"VITE_TITLE":"Hello \\"w\\"","VITE_OWN":"vault","MIX_X":"1"}';
 });
 afterEach(() => {
@@ -414,6 +414,45 @@ test('an older Laravel package that does not know --strict gets the update hint'
 
     process.env.FAKE_FAIL_OUTPUT = 'The "--bogus" option does not exist.';
     assert.throws(() => run({ env: 'local' }), (error) => !error.message.includes('too old'));
+});
+
+test('passes --require-signature when the build environment enforces signatures or the option asks for it', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+
+    run({ env: 'local' });
+    assert.doesNotMatch(readArgs(), /--require-signature/);
+
+    for (const mode of ['off', 'warn', '']) {
+        process.env.VAULT_SIGNATURE_MODE = mode;
+        run({ env: 'local' });
+        assert.doesNotMatch(readArgs(), /--require-signature/);
+    }
+
+    for (const mode of ['enforce', ' Enforce ', 'ENFORCE']) {
+        process.env.VAULT_SIGNATURE_MODE = mode;
+        run({ env: 'local' });
+        assert.match(readArgs(), / --public --strict --require-signature --format=json$/);
+    }
+
+    delete process.env.VAULT_SIGNATURE_MODE;
+    run({ env: 'local', requireSignature: true });
+    assert.match(readArgs(), / --public --strict --require-signature --format=json$/);
+    assert.throws(() => run({ env: 'local', requireSignature: 'yes' }), /requireSignature/);
+});
+
+test('an older Laravel package that does not know --require-signature gets the signature hint', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.FAKE_FAIL = '1';
+    process.env.VAULT_SIGNATURE_MODE = 'enforce';
+    process.env.FAKE_FAIL_OUTPUT = '\n  The "--require-signature" option does not exist.  \n';
+
+    const hint = 'The installed kduma/laravel-config-vault is too old to verify signatures; update it.';
+    assert.throws(() => run({ env: 'local' }), (error) => error.message.endsWith(`\n${hint}`) && error.message.split('\n').filter((line) => line === hint).length === 1);
+
+    process.env.FAKE_FAIL_OUTPUT = 'The "--strict" option does not exist.';
+    assert.throws(() => run({ env: 'local' }), (error) => !error.message.includes('too old to verify'));
 });
 
 test('passes --allow-ref=NAME after --public --strict only when allowedReferences is set', () => {

@@ -10,6 +10,7 @@ use KDuma\ConfigVault\Exporter;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use KDuma\LaravelConfigVault\ConfigVault;
+use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
 class ExportCommand extends VaultCommand
@@ -100,7 +101,9 @@ class ExportCommand extends VaultCommand
     #[\Override]
     protected function writeError(string $line): void
     {
-        (new Factory(new OutputStyle($this->input, $this->output->getErrorOutput())))->error($line);
+        $raw = $this->output->getOutput();
+
+        (new Factory(new OutputStyle($this->input, $raw instanceof ConsoleOutputInterface ? $raw->getErrorOutput() : $raw)))->error($line);
     }
 
     private function requireOrVerifySignature(string $env, Vault $vault): void
