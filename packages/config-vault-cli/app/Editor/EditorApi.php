@@ -41,6 +41,8 @@ final class EditorApi
         private readonly int $idleSeconds = 900,
         ?KeyUnlock $unlock = null,
         private readonly ?SigningSession $signing = null,
+        /** @var ?\Closure(): void called between building the matrix and re-reading the manifest hashes (a seam for tests: a change that lands right then) */
+        private readonly ?\Closure $betweenReads = null,
     ) {
         $this->assets = $assets ?? new Assets;
         $this->revealer = $keys !== null ? new CellRevealer($vault, $keys, $onReveal) : null;
@@ -111,17 +113,19 @@ final class EditorApi
     {
         $directory = $this->vault->directory();
 
+        [$matrix, $hashes] = $this->consistentRead();
+
         $data = [
             'csrf' => $csrf,
             'vault' => ['directory' => basename(dirname($directory)).'/'.basename($directory)],
-            'matrix' => VaultMatrix::build($this->vault)->toArray(),
+            'matrix' => $matrix,
             'problems' => $this->vault->check(),
             'idleSeconds' => $this->idleSeconds,
             'reveal' => $this->keys !== null,
         ];
 
         if ($this->signing !== null) {
-            $data['signatures'] = $this->signatures();
+            $data['signatures'] = $this->signatures($hashes);
         }
 
         if ($this->unlock !== null && ! $this->revealKeyIssued) {
@@ -300,19 +304,50 @@ final class EditorApi
         [$etags, $changes] = $this->body($request);
         $plan = new SavePlan($this->vault);
         // "changed in this session" means changed by a save here: the signing session watches this write
-        $result = $this->signing !== null ? $this->signing->trackSave(static fn (): SaveResult => $plan->save($etags, $changes)) : $plan->save($etags, $changes);
+        $result = $this->signing !== null ? $this->signing->trackSave(static fn (SaveWatch $watch): SaveResult => $plan->save($etags, $changes, $watch)) : $plan->save($etags, $changes);
 
-        $data = ['saved' => $result->saved, 'matrix' => VaultMatrix::build($this->vault)->toArray()];
+        [$matrix, $hashes] = $this->consistentRead();
+        $data = ['saved' => $result->saved, 'matrix' => $matrix];
 
         if ($this->signing !== null) {
-            $data['signatures'] = $this->signatures();
+            $data['signatures'] = $this->signatures($hashes);
         }
 
         return Response::json(200, $data);
     }
 
-    /** @return array<string, mixed> the signing block of the matrix and of the save and sign responses */
-    private function signatures(): array
+    /**
+     * The grid and the manifest hashes of the same files: the hashes are read before and after the grid is built, and the build is
+     * repeated while they differ (a few times). The hashes kept are those read before, so even when the files keep changing the grid is
+     * at least as new as the hashes, and a sign with them finds a conflict instead of vouching for content that was never shown.
+     *
+     * @return array{0: array<string, mixed>, 1: ?array<string, string>} the matrix and, with signing on, the hashes
+     */
+    private function consistentRead(): array
+    {
+        if ($this->signing === null) {
+            return [VaultMatrix::build($this->vault)->toArray(), null];
+        }
+
+        for ($attempt = 1; ; $attempt++) {
+            $before = $this->signing->manifestHashes();
+            $matrix = VaultMatrix::build($this->vault)->toArray();
+
+            if ($this->betweenReads !== null) {
+                ($this->betweenReads)();
+            }
+
+            if ($attempt >= 3 || $before === $this->signing->manifestHashes()) {
+                return [$matrix, $before];
+            }
+        }
+    }
+
+    /**
+     * @param  ?array<string, string>  $hashes  the hashes that belong to the grid sent with it (null: current ones, for a response without a grid)
+     * @return array<string, mixed> the signing block of the matrix and of the save and sign responses
+     */
+    private function signatures(?array $hashes = null): array
     {
         $session = $this->signing ?? throw new \LogicException('Signing is off.');
 
@@ -322,7 +357,7 @@ final class EditorApi
             'canSign' => $session->canSign(),
             'cannotSignReason' => $session->cannotSignReason(),
             'verified' => $session->verified(),
-            'envs' => $session->states(),
+            'envs' => (object) $session->states($hashes), // an object also for an environment named 0 (a list otherwise)
             'attention' => $session->attention(),
             'warnings' => $session->warnings(),
         ];
@@ -367,11 +402,11 @@ final class EditorApi
         }
 
         $envs = $data['envs'] ?? null;
-        $expected = $data['expected'] ?? null;
+        $expected = $this->expectedHashes($request);
         $confirm = $data['confirmReview'] ?? false;
 
         if (! is_array($envs) || $envs === [] || ! array_is_list($envs) || array_filter($envs, static fn (mixed $env): bool => ! is_string($env)) !== []
-            || ! is_array($expected) || ($expected !== [] && array_is_list($expected)) || array_filter($expected, static fn (mixed $hash): bool => ! is_string($hash)) !== []
+            || $expected === null
             || ! is_bool($confirm) || ! is_bool($data['pending'] ?? false)) {
             throw new VaultException('Vault: signing needs "envs" (a list), "expected" (environment => manifest hash) and optionally "confirmReview".');
         }
@@ -425,6 +460,37 @@ final class EditorApi
             'commit' => $session->commitHint($envs),
             'signatures' => $this->signatures(),
         ]);
+    }
+
+    /**
+     * The "expected" map of a sign request: environment => hash. A JSON object only (an empty object, or one with the keys "0", "1", ...
+     * decodes to a PHP list, so it is read as an object, not as an array), every value a string; null when it is anything else.
+     *
+     * @return ?array<int|string, string> keys are environment names (a numeric name such as 42 becomes an int key in PHP; lookups by the string work)
+     */
+    private function expectedHashes(Request $request): ?array
+    {
+        try {
+            $raw = json_decode($request->body, false, 8, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return null;
+        }
+
+        if (! $raw instanceof \stdClass || ! ($raw->expected ?? null) instanceof \stdClass) {
+            return null;
+        }
+
+        $expected = [];
+
+        foreach ((array) $raw->expected as $env => $hash) {
+            if (! is_string($hash)) {
+                return null;
+            }
+
+            $expected[$env] = $hash;
+        }
+
+        return $expected;
     }
 
     private function quit(): Response

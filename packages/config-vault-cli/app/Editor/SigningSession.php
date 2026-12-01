@@ -134,45 +134,126 @@ final class SigningSession
      * created), together with their manifest hash after the save. Only these count as "changed in this session", and only while
      * their manifest still has that hash. A write that throws notes nothing.
      *
+     * Only the environments of the files the write touched are looked at, and their state is read under the vault lock, right
+     * before and right after the write, through the {@see SaveWatch} that $save receives (pass it to {@see SavePlan::save()}): a
+     * change by another process to another environment is never taken for the editor's. A $save that ignores the watch gets the
+     * old behaviour (every environment, read outside any lock).
+     *
+     * An environment that was already "session" (saved here, not signed since, still with the hash of that save) stays so after a
+     * further save, with the hash of the new one.
+     *
      * @template T
      *
-     * @param  \Closure(): T  $save
+     * @param  \Closure(SaveWatch): T  $save  (a closure without parameters is accepted too: see above)
      * @return T
      */
     public function trackSave(\Closure $save): mixed
     {
-        $before = $this->snapshot();
-        $result = $save(); // a save that throws (a SaveConflict, a failure half way) records nothing: what is on disk is then not known to be the editor's
+        if ((new \ReflectionFunction($save))->getNumberOfParameters() === 0) {
+            // a caller that cannot hand the watch to the write: the whole vault, outside the lock
+            $before = $this->snapshot();
+            $result = $save(new SaveWatch(static fn (array $files) => null, static fn (array $files) => null));
+            $this->record($before, $this->snapshot());
 
-        foreach ($this->snapshot() as $env => $now) {
-            // it was good (or signed here by an untrusted key: nothing left to review) before, and is neither after
-            $settled = ! isset($before[$env]) || $before[$env]['good'] || $before[$env]['untrusted'];
+            return $result;
+        }
+
+        $before = [];
+        $after = [];
+        $watch = new SaveWatch(
+            function (array $files) use (&$before): void {
+                $before = $this->snapshot($this->environmentsOf($files));
+            },
+            function (array $files) use (&$after): void {
+                $after = $this->snapshot($this->environmentsOf($files));
+            },
+        );
+        $result = $save($watch); // a save that throws (a SaveConflict, a failure half way) records nothing: what is on disk is then not known to be the editor's
+        $this->record($before, $after);
+
+        return $result;
+    }
+
+    /**
+     * @param  array<string, array{good: bool, untrusted: bool, sha256: ?string}>  $before
+     * @param  array<string, array{good: bool, untrusted: bool, sha256: ?string}>  $after
+     */
+    private function record(array $before, array $after): void
+    {
+        foreach ($after as $env => $now) {
+            $env = (string) $env;
+            $was = $before[$env] ?? null;
+            // it was good, or signed here by an untrusted key (nothing left to review), or already this session's change (the hash of the last save), and is neither good nor untrusted now
+            $settled = $was === null || $was['good'] || $was['untrusted'] || (array_key_exists($env, $this->savedStale) && $this->savedStale[$env] === $was['sha256']);
 
             if ($settled && ! $now['good'] && ! $now['untrusted']) {
                 // bound to the content right after the save: a later change by anyone else makes it a pre-existing one again
                 $this->savedStale[$env] = $now['sha256'];
             }
         }
+    }
 
-        return $result;
+    /**
+     * The environments whose manifest a write of these files can change: {env}.env and {env}.{variant}.env their own, default.env,
+     * config.json (and anything unknown) all of them.
+     *
+     * @param  list<string>  $files
+     * @return list<string>
+     */
+    private function environmentsOf(array $files): array
+    {
+        $known = $this->vault->environments();
+        $envs = [];
+
+        foreach ($files as $file) {
+            if (preg_match('/\A([A-Za-z0-9_-]+)(?:\.[A-Za-z0-9_-]+)?\.env\z/', $file, $m) === 1 && $m[1] !== 'default') {
+                $envs[] = $m[1];
+            } else {
+                return $known;
+            }
+        }
+
+        return array_values(array_unique($envs));
     }
 
     /**
      * status is valid|missing|stale|untrusted|invalid when verified(), in_step|out_of_step|missing|unreadable when not.
      *
-     * @return array<string, array{status: string, good: bool, sessionStale: bool, sha256: ?string, signedBy: ?string, message: string}>
+     * Keys are environment names; PHP turns a numeric one (42) into an int key, so callers that iterate cast it back to a string.
+     *
+     * @param  ?array<string, string>  $hashes  the manifest hashes the caller showed with its grid ({@see self::manifestHashes()}, read before the grid was built): reported as `sha256` instead of the current ones (an environment missing there gets null), so a later sign compares against what was shown
+     * @return array<int|string, array{status: string, good: bool, sessionStale: bool, sha256: ?string, signedBy: ?string, message: string}>
      */
-    public function states(): array
+    public function states(?array $hashes = null): array
     {
         $states = [];
 
         foreach ($this->vault->environments() as $env) {
             $state = $this->evaluate($env);
             $state['sessionStale'] = ! $state['good'] && array_key_exists($env, $this->savedStale) && $this->savedStale[$env] === $state['sha256'] && ! $this->untrustedNow($env, $state['sha256']);
+
+            if ($hashes !== null) {
+                $state['sha256'] = $hashes[$env] ?? null;
+            }
+
             $states[$env] = $state;
         }
 
         return $states;
+    }
+
+    /** @return array<string, string> environment => manifest hash right now (environments whose manifest cannot be built are left out); cheaper than states() */
+    public function manifestHashes(): array
+    {
+        $hashes = [];
+
+        foreach ($this->vault->environments() as $env) {
+            if (($sha256 = $this->currentSha256($env)) !== null) {
+                $hashes[$env] = $sha256;
+            }
+        }
+
+        return $hashes;
     }
 
     /**
@@ -183,6 +264,8 @@ final class SigningSession
         $attention = ['session' => [], 'preexisting' => [], 'untrusted' => []];
 
         foreach ($this->states() as $env => $state) {
+            $env = (string) $env; // an environment named 42 is an int key
+
             if ($state['good']) {
                 continue;
             }
@@ -200,6 +283,8 @@ final class SigningSession
         $warnings = [];
 
         foreach ($this->states() as $env => $state) {
+            $env = (string) $env;
+
             if (! $state['good'] && $this->untrustedNow($env, $state['sha256'])) {
                 $warnings[] = sprintf('%s: %s', $env, self::untrustedWarning($this->untrusted[$env]['kid']));
             }
@@ -333,12 +418,15 @@ final class SigningSession
         return 'Commit '.implode(', ', array_map(static fn (string $env): string => 'vault/'.$env.'.sig', $envs));
     }
 
-    /** @return array<string, array{good: bool, untrusted: bool, sha256: ?string}> */
-    private function snapshot(): array
+    /**
+     * @param  ?list<string>  $only  null: every environment
+     * @return array<string, array{good: bool, untrusted: bool, sha256: ?string}>
+     */
+    private function snapshot(?array $only = null): array
     {
         $snapshot = [];
 
-        foreach ($this->vault->environments() as $env) {
+        foreach ($only === null ? $this->vault->environments() : array_values(array_intersect($this->vault->environments(), $only)) as $env) {
             $state = $this->evaluate($env);
             $snapshot[$env] = ['good' => $state['good'], 'untrusted' => ! $state['good'] && $this->untrustedNow($env, $state['sha256']), 'sha256' => $state['sha256']];
         }

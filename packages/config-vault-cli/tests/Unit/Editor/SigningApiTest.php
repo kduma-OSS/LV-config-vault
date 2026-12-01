@@ -15,6 +15,7 @@ use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Signing\SigningKey;
 use KDuma\ConfigVault\Signing\TrustedKeys;
 use KDuma\ConfigVault\Vault;
+use Tests\Tui\FakeUnlockTarget;
 
 /** @return array{int, array<string, mixed>|null, string} */
 function sgnCall(EditorApi $api, string $path, ?array $body, ?string $token, string $method = 'POST'): array
@@ -458,4 +459,109 @@ it('forgets an unlocked signing key nobody signed with after its own deadline, n
     $callback(new EnvKeyTarget(new KeyResolver($this->dir, static fn (): ?string => null), 'dev'));
 
     expect($deadline2->expired(0))->toBeFalse()->and($ttl2->expired(0))->toBeTrue();
+});
+
+it('keeps numeric environment names working in the matrix and in a sign, and the per-env map an object', function (): void {
+    unlink($this->dir.'/dev.env');
+    unlink($this->dir.'/prod.env');
+    file_put_contents($this->dir.'/0.env', "A=1\n");
+    [$api, $token, , $matrix] = sgnApi($this, $this->env);
+    [, , $raw] = sgnCall($api, '/api/matrix', null, null, 'GET');
+
+    expect($matrix['signatures']['envs'])->toHaveKey('0')
+        ->and($raw)->toContain('"envs":{"0":{')
+        ->and($matrix['signatures']['attention']['preexisting'])->toBe(['0']);
+
+    file_put_contents($this->dir.'/42.env', "A=1\n");
+    [, $matrix] = sgnCall($api, '/api/matrix', null, null, 'GET');
+    $expected = (object) ['0' => $matrix['signatures']['envs']['0']['sha256'], '42' => $matrix['signatures']['envs']['42']['sha256']];
+    [$status, $signed] = sgnCall($api, '/api/sign', ['envs' => ['0', '42'], 'expected' => $expected, 'confirmReview' => true], $token);
+
+    expect($status)->toBe(200)->and($signed['signed'])->toBe(['0', '42'])
+        ->and($signed['signatures']['attention'])->toBe(['session' => [], 'preexisting' => [], 'untrusted' => []]);
+
+    // "expected" must be an object (a list, or the keys 0, 1 of a list, is not an environment => hash map)
+    [$status] = sgnCall($api, '/api/sign', ['envs' => ['0'], 'expected' => [$expected->{'0'}], 'confirmReview' => true], $token);
+    expect($status)->toBe(422);
+});
+
+it('binds the grid and the hashes to one read: a change between the steps is retried', function (): void {
+    $calls = 0;
+    $session = new SigningSession($this->vault, TrustedKeys::fromString($this->key->publicKey()), new SigningKeyResolver($this->dir, null, fn (string $n): ?string => $n === 'VAULT_SIGNING_KEY' ? $this->key->seed() : null));
+    $api = new EditorApi($this->vault, unlock: new KeyUnlock, signing: $session, betweenReads: function () use (&$calls): void {
+        if ($calls++ === 0) {
+            file_put_contents($this->dir.'/dev.env', "A=changed-between\n");
+        }
+    });
+    [, $data] = sgnCall($api, '/api/matrix', null, null, 'GET');
+
+    expect(json_encode($data['matrix']))->toContain('changed-between')
+        ->and($data['signatures']['envs']['dev']['sha256'])->toBe($session->manifestHashes()['dev'])
+        ->and($calls)->toBe(2);
+});
+
+it('never sends hashes newer than the grid, so a sign with them is a conflict', function (): void {
+    $calls = 0;
+    $session = new SigningSession($this->vault, TrustedKeys::fromString($this->key->publicKey()), new SigningKeyResolver($this->dir, null, fn (string $n): ?string => $n === 'VAULT_SIGNING_KEY' ? $this->key->seed() : null));
+    $api = new EditorApi($this->vault, unlock: new KeyUnlock, signing: $session, betweenReads: function () use (&$calls): void {
+        file_put_contents($this->dir.'/dev.env', 'A=churn-'.(++$calls)."\n"); // never settles
+    });
+    [, $data] = sgnCall($api, '/api/matrix', null, null, 'GET');
+    $token = $data['revealKey'];
+
+    // the hashes are those read before the grid, not the current ones
+    expect($data['signatures']['envs']['dev']['sha256'])->not->toBe($session->manifestHashes()['dev'])
+        ->and($calls)->toBe(3);
+
+    [$status] = sgnCall($api, '/api/sign', sgnBody($data, ['dev'], ['confirmReview' => true]), $token);
+    expect($status)->toBe(409);
+});
+
+it('reads the save response from one consistent version too', function (): void {
+    $calls = 0;
+    $session = new SigningSession($this->vault, TrustedKeys::fromString($this->key->publicKey()), new SigningKeyResolver($this->dir, null, fn (string $n): ?string => $n === 'VAULT_SIGNING_KEY' ? $this->key->seed() : null));
+    $api = new EditorApi($this->vault, unlock: new KeyUnlock, signing: $session, betweenReads: function () use (&$calls): void {
+        if (++$calls === 1) {
+            file_put_contents($this->dir.'/prod.env', "A=behind-the-back\n");
+        }
+    });
+    $etags = ['dev.env' => hash('sha256', (string) file_get_contents($this->dir.'/dev.env'))];
+    [$status, $saved] = sgnCall($api, '/api/save', ['etags' => $etags, 'changes' => [['op' => 'set', 'column' => 'dev', 'name' => 'A', 'value' => 'saved']]], null);
+
+    expect($status)->toBe(200)
+        ->and(json_encode($saved['matrix']))->toContain('behind-the-back')
+        ->and($saved['signatures']['envs']['prod']['sha256'])->toBe($session->manifestHashes()['prod']);
+});
+
+it('enforces each key deadline on its own while another key is being unlocked', function (): void {
+    $resolver = new SigningKeyResolver($this->dir, null, fn (string $n): ?string => $n === 'VAULT_SIGNING_KEY' ? $this->key->seed() : null);
+    $session = new SigningSession($this->vault, TrustedKeys::fromString($this->key->publicKey()), $resolver);
+    $reveal = new KeyResolver($this->dir, static fn (): ?string => null);
+    $ttl = new KeyTtl;
+    $deadline = new KeyTtl;
+    $unlock = new KeyUnlock(Editor::unlockCallback($ttl, $deadline), static fn () => null);
+
+    // the signing key is unlocked (its deadline runs), then a longer env-key job starts
+    $resolver->resolve();
+    $deadline->touch();
+    $unlock->begin(new FakeUnlockTarget('dev', 'sleep 5'));
+
+    expect($unlock->running())->toBeTrue()->and($unlock->runningLabel())->toBe('dev');
+
+    Editor::housekeeping($unlock, $ttl, 3600, $reveal, $deadline, 0, $session);
+
+    // the signing seed went at its own deadline although the env-key job still runs
+    expect($resolver->isResolved())->toBeFalse()->and($unlock->running())->toBeTrue();
+
+    // and the other way round: the env-key clock is paused only while that key is being unlocked, not while the signing key is
+    $unlock->shutdown();
+    $ttl->touch();
+    $unlock->begin(new FakeUnlockTarget('signing.key', 'sleep 5'));
+    $deadline->touch();
+    $resolver->resolve();
+    Editor::housekeeping($unlock, $ttl, 0, $reveal, $deadline, 0, $session);
+
+    expect($ttl->expired(0))->toBeFalse() // already consumed by housekeeping: the reveal TTL ran out during the signing unlock
+        ->and($resolver->isResolved())->toBeTrue(); // the signing clock is paused while it is being unlocked
+    $unlock->shutdown();
 });

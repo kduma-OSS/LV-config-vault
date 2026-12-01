@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+use App\Editor\ChangeSet;
+use App\Editor\SavePlan;
+use App\Editor\SaveWatch;
 use App\Editor\SignConflict;
 use App\Editor\SigningSession;
 use App\Keys\SigningKeyResolver;
@@ -280,4 +283,75 @@ it('is in use with a .sig, a key file, an anchor, a key source or a warn/enforce
         $s = new SigningSession($this->vault, null, ($this->resolver)(null), $policy);
         expect($s->inUse())->toBe($expected);
     }
+});
+
+/** A real SavePlan save of one value through the session, so the watch is told the files under the lock. */
+function sessionSave(object $t, SigningSession $s, string $column, string $value, ?Closure $beforeWrite = null): void
+{
+    $file = $column.'.env';
+    $etags = [$file => hash('sha256', (string) file_get_contents($t->dir.'/'.$file))];
+    $changes = ChangeSet::parse([['op' => 'set', 'column' => $column, 'name' => 'A', 'value' => $value]], $t->vault);
+    $s->trackSave(static fn (SaveWatch $watch) => (new SavePlan($t->vault, beforeWrite: $beforeWrite))->save($etags, $changes, $watch));
+}
+
+it('does not take another process\'s save to another environment for its own', function (): void {
+    $s = ($this->session)();
+    $s->sign(['dev', 'prod'], ($this->hashes)($s), confirmReview: true);
+
+    // a second editor saves prod right while this one saves dev (after the etag check, under the lock of this one)
+    sessionSave($this, $s, 'dev', 'mine', static fn () => file_put_contents(test()->dir.'/prod.env', "A=theirs\n"));
+
+    expect($s->attention())->toBe(['session' => ['dev'], 'preexisting' => ['prod'], 'untrusted' => []])
+        ->and($s->reviewRequired(['dev', 'prod']))->toBe(['prod']);
+});
+
+it('attributes a save of default.env to every environment', function (): void {
+    $s = ($this->session)();
+    $s->sign(['dev', 'prod'], ($this->hashes)($s), confirmReview: true);
+    $etags = ['default.env' => hash('sha256', (string) file_get_contents($this->dir.'/default.env'))];
+    $changes = ChangeSet::parse([['op' => 'set', 'column' => 'default', 'name' => 'A', 'value' => '9']], $this->vault);
+    $s->trackSave(fn (SaveWatch $watch) => (new SavePlan($this->vault))->save($etags, $changes, $watch));
+
+    expect($s->attention())->toBe(['session' => ['dev', 'prod'], 'preexisting' => [], 'untrusted' => []]);
+});
+
+it('keeps an environment a session one across a second save without signing in between', function (): void {
+    $s = ($this->session)();
+    $s->sign(['dev', 'prod'], ($this->hashes)($s), confirmReview: true);
+
+    sessionSave($this, $s, 'dev', 'one');
+    sessionSave($this, $s, 'dev', 'two');
+
+    expect($s->attention())->toBe(['session' => ['dev'], 'preexisting' => [], 'untrusted' => []])
+        ->and($s->reviewRequired(['dev']))->toBe([])
+        ->and($s->sign(['dev'], ($this->hashes)($s))['signed'])->toHaveCount(1);
+
+    // a change behind the editor's back between two saves still makes it a pre-existing one
+    sessionSave($this, $s, 'prod', 'one');
+    file_put_contents($this->dir.'/prod.env', "A=pulled\n");
+    sessionSave($this, $s, 'prod', 'two');
+
+    expect($s->attention()['preexisting'])->toBe(['prod']);
+});
+
+it('keeps numeric environment names strings', function (): void {
+    file_put_contents($this->dir.'/42.env', "A=1\n");
+    file_put_contents($this->dir.'/0.env', "A=1\n");
+    $s = ($this->session)();
+
+    expect($s->attention()['preexisting'])->toBe(['0', '42', 'dev', 'prod'])
+        ->and($s->warnings())->toBe([])
+        ->and($s->reviewRequired(['42', '0']))->toBe(['42', '0']);
+
+    $s->sign(['42', '0'], ($this->hashes)($s), confirmReview: true);
+    sessionSave($this, $s, '42', 'saved');
+
+    expect($s->attention())->toBe(['session' => ['42'], 'preexisting' => ['dev', 'prod'], 'untrusted' => []])
+        ->and(array_keys($s->manifestHashes()))->toContain(42);
+
+    // signed with a key that the anchor lacks: the untrusted bucket and the warnings
+    $other = ($this->session)(true, ($this->resolver)(SigningKey::generate()));
+    $other->sign(['0'], ($this->hashes)($other), confirmReview: true);
+    file_put_contents($this->dir.'/0.env', "A=changed\n");
+    expect($other->attention()['preexisting'])->toContain('0');
 });

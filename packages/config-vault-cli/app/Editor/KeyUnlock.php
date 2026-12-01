@@ -131,6 +131,12 @@ final class KeyUnlock
         return $this->state === self::RUNNING;
     }
 
+    /** The label of the key that the running job unlocks (null when nothing runs). */
+    public function runningLabel(): ?string
+    {
+        return $this->state === self::RUNNING ? $this->target?->label() : null;
+    }
+
     /** Non-blocking: finishes the job when its command is done. */
     public function pump(): void
     {

@@ -8,6 +8,7 @@ use App\Editor\Http\Request;
 use App\Editor\Http\Response;
 use App\Editor\Http\Server;
 use App\Editor\Security\Guard;
+use App\Keys\KeyTarget;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
 
@@ -65,21 +66,23 @@ final class Editor
 
     /**
      * What the server does between requests: finishes a key job, forgets the reveal key after its TTL and the signing key after its
-     * own (short) deadline when nobody signed with it. Nothing is forgotten while a key job is running.
+     * own (short) deadline when nobody signed with it. Each key has its own clock, paused only while that very key is being unlocked:
+     * a long env-key unlock does not keep the signing seed in memory past its deadline, nor the other way round.
      */
     public static function housekeeping(KeyUnlock $unlock, KeyTtl $ttl, int $keyTtlSeconds, ?KeyResolver $reveal, KeyTtl $signingDeadline, int $signingKeySeconds, ?SigningSession $signing): void
     {
         $unlock->pump();
 
-        if ($unlock->running()) {
-            return;
+        $unlocking = $unlock->runningLabel();
+
+        if ($unlocking === KeyTarget::SIGNING || $unlocking === null) {
+            // not while an env key is being unlocked (its clock is paused)
+            if ($ttl->expired($keyTtlSeconds)) {
+                $reveal?->forget();
+            }
         }
 
-        if ($ttl->expired($keyTtlSeconds)) {
-            $reveal?->forget();
-        }
-
-        if ($signingDeadline->expired($signingKeySeconds)) {
+        if ($unlocking !== KeyTarget::SIGNING && $signingDeadline->expired($signingKeySeconds)) {
             $signing?->forgetKey(); // an unlocked signing key nobody signed with
         }
     }

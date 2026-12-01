@@ -68,12 +68,13 @@ final readonly class SavePlan
 
     /**
      * @param  array<string, ?string>  $etags
+     * @param  ?SaveWatch  $watch  told the files before and after the write, under the lock
      *
      * @throws SaveConflict
      * @throws SaveRejected when the result does not pass Vault::check() (nothing is written then)
      * @throws VaultException
      */
-    public function save(array $etags, ChangeSet $changes): SaveResult
+    public function save(array $etags, ChangeSet $changes, ?SaveWatch $watch = null): SaveResult
     {
         $lock = VaultLock::acquire($this->vault->directory());
 
@@ -86,7 +87,9 @@ final readonly class SavePlan
 
             $this->assertEtags($etags, [...array_column($rendered, 'file'), ...$this->vanished($etags)]); // again, right before writing
             ($this->beforeWrite)?->__invoke();
+            $watch?->before(array_column($rendered, 'file'));
             $this->writeAll($rendered);
+            $watch?->after(array_column($rendered, 'file'));
         } finally {
             $lock->release();
         }

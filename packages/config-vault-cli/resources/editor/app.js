@@ -3594,7 +3594,14 @@
     if (state.queue.length) return;
     const attention = signAttention();
     if (attention.preexisting.length || !(state.signatures && state.signatures.verified)) { offerSign(''); return; }
-    await runSign(attention.session, false);
+    await runSign(attention.session, false, signHashes(state.signatures, attention.session));
+  }
+
+  /** The manifest hashes of the rendered state, taken when the user picks: what is signed is what was on screen then, not what a background refresh fetched since. */
+  function signHashes(sig, envs) {
+    const expected = {};
+    for (const env of envs) expected[env] = sig && sig.envs && sig.envs[env] ? sig.envs[env].sha256 : null;
+    return expected;
   }
 
   /** The selection dialog: this session's environments are ticked, the pre-existing ones need an explicit tick. */
@@ -3609,6 +3616,7 @@
     const go = $('sign-go');
     go.hidden = !sig.canSign;
     if (!sig.canSign) nodes.push(el('p', { class: 'msg-error', text: sig.cannotSignReason || 'There is no signing key.' }));
+    const shown = signHashes(sig, envs); // captured when the dialog opens: a change after that is a 409, not a new hash
     const boxes = [];
     const update = () => { go.disabled = !boxes.some((b) => b.checked); };
     if (sig.canSign) {
@@ -3631,18 +3639,17 @@
       const chosen = boxes.filter((b) => b.checked).map((b) => b.value);
       if (!chosen.length) return;
       $('sign-dialog').close();
-      guarded(() => runSign(chosen, !sig.verified || chosen.some((e) => attention.preexisting.includes(e) || attention.untrusted.includes(e))));
+      guarded(() => runSign(chosen, !sig.verified || chosen.some((e) => attention.preexisting.includes(e) || attention.untrusted.includes(e)), Object.fromEntries(chosen.map((e) => [e, shown[e]]))));
     };
     if (!$('sign-dialog').open) $('sign-dialog').showModal();
   }
 
-  async function runSign(envs, confirmReview) {
+  async function runSign(envs, confirmReview, expected) {
     const sig = state.signatures;
     if (!sig || !envs.length) return;
     if (state.queue.length) { toast('Save or discard your pending changes first.', true); return; }
     if (!state.revealKey) { toast('Restart the editor to sign.', true); return; }
-    const expected = {};
-    for (const env of envs) expected[env] = sig.envs && sig.envs[env] ? sig.envs[env].sha256 : null;
+    expected = expected || signHashes(sig, envs);
     const token = ++signInFlight;
     closeKeyDialog();
     await requestSign(token, envs, expected, confirmReview);
