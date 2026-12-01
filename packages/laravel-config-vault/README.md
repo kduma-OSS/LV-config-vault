@@ -426,10 +426,9 @@ Order matters:
 - The sealed box gives confidentiality for anyone with the public key, not authenticity: whoever can push to the repository can replace a value. Review changes of `vault/` like code.
   With signed manifests and `VAULT_SIGNATURE_MODE=enforce` authenticity is covered too, **but only where the mode and `VAULT_SIGNING_PUBLIC_KEYS` are set in the real environment**: servers, `config:cache`, CI preflights and the Vite build. Anywhere else (a laptop, a build without them, cached config built elsewhere) nothing is checked. The trust anchor must never be readable from, or writable through, the repository. See [Signed vaults](#signed-vaults) for what is not covered.
 
-## Upgrading to 0.6.0
+## Upgrading to 0.7.0
 
 - `vault:check` now flags `VAULT_DECRYPTION_KEY*`, `VAULT_SIGNING_*`, `VAULT_SIGNATURE_MODE` and `VAULT_LOADED` defined inside a layer, and the boot never loads these names from the vault into the environment (they belong to the real environment). Move them out of `vault/*.env`.
-- Signed vaults: the signed manifest hashes the public key (`public_key_sha256`) and only valid layer file names are part of it. A `.sig` made by a pre-release build has to be signed again.
 
 ## Upgrading to 0.4.0
 
