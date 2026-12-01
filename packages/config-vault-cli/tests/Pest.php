@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Tests\CliProject;
 use Tests\EditorSession;
 use Tests\TestCase;
+use Tests\Tui\Pty;
 
 uses(TestCase::class)->in('Integration');
 
@@ -168,4 +169,82 @@ function yubikeyScenario(?string $binary = null): void
 
         rmdir($bin);
     }
+}
+
+/**
+ * `config-vault tui` on a real pseudo-terminal in a seeded project (dev has FOO and the secret SECRET; the matrix has the columns
+ * default and dev, the cursor starts on FOO in default). $session gets the Pty and the project; the terminal settings are
+ * measured from outside (around.sh) and must be the same after the command. Returns the exit code of the command.
+ *
+ * @param  list<string>  $arguments
+ * @param  Closure(Pty, CliProject): void  $session
+ */
+function tuiPtyScenario(?string $binary, array $arguments, Closure $session): int
+{
+    $project = seededProject($binary);
+    $out = tempnam(sys_get_temp_dir(), 'pty-');
+    $pty = Pty::start(['sh', __DIR__.'/Fixtures/pty/around.sh', $out, ...$project->terminalCommand($arguments)], 100, 24, cwd: $project->path());
+
+    try {
+        $session($pty, $project);
+        $pty->wait(20);
+
+        expect(trim((string) file_get_contents($out.'.after')))->toBe(trim((string) file_get_contents($out.'.before')))
+            ->and($pty->output())->toContain("\e[?1049l")
+            // the mouse is on unless --no-mouse, and always off again at the end
+            ->and($pty->mouseEnabled())->toBe(! in_array('--no-mouse', $arguments, true))
+            ->and($pty->mouseLeftOff())->toBeTrue()
+            ->and(substr((string) strrchr($pty->output(), "\e[?1049l"), 0))->not->toContain('s3cret-value'); // after the alternate screen is left, nothing shows the value
+
+        return (int) trim((string) file_get_contents($out.'.code'));
+    } finally {
+        foreach (glob($out.'*') ?: [] as $file) {
+            unlink($file);
+        }
+    }
+}
+
+/** Types keys one by one: a burst of characters in one read is a paste to the editor. */
+function tuiPtyKeys(Pty $pty, string ...$keys): void
+{
+    foreach ($keys as $key) {
+        $pty->send($key);
+        usleep(60_000);
+    }
+}
+
+/** `tui` opens, shows the seeded names and quits with q; the terminal is the same afterwards. */
+function tuiOpenScenario(?string $binary): void
+{
+    $exit = tuiPtyScenario($binary, ['tui'], function (Pty $pty): void {
+        $pty->waitFor('SECRET');
+        $pty->waitFor('quit');
+        tuiPtyKeys($pty, 'q');
+    });
+
+    expect($exit)->toBe(0);
+}
+
+/** `tui --reveal`: the secret is shown in a view, hidden again, and the editor quits. */
+function tuiRevealScenario(?string $binary): void
+{
+    $exit = tuiPtyScenario($binary, ['tui', '--reveal'], function (Pty $pty): void {
+        $pty->waitFor('SECRET');
+        // outside a field every key waits for the screen to show the previous one (a read that mixes keys is dropped)
+        tuiPtyKeys($pty, "\e[B");
+        $pty->waitFor("\e[0;1;4mSECRET"); // the row name of the cursor is bold and underlined
+        tuiPtyKeys($pty, "\e[C");
+        $pty->waitFor('dev:');
+        tuiPtyKeys($pty, "\r");
+        $pty->waitFor('Reveal');
+        tuiPtyKeys($pty, "\e[B\e[B\e[B"); // one key repeated in one read moves: Reveal is the fourth entry
+        $pty->waitFor(' 4/');
+        tuiPtyKeys($pty, "\r");
+        $pty->waitFor('s3cret-value');
+        tuiPtyKeys($pty, "\r");
+        $pty->waitFor('hidden');
+        tuiPtyKeys($pty, 'q');
+    });
+
+    expect($exit)->toBe(0);
 }

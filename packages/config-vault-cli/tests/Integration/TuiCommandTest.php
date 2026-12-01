@@ -8,28 +8,33 @@ use Illuminate\Support\Facades\Artisan;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
-use Laravel\Prompts\Key;
-use Laravel\Prompts\Prompt;
+use Symfony\Component\Console\Output\BufferedOutput;
 use Tests\Integration\VaultTestTuiCommand;
+use Tests\Tui\Browser as B;
+use Tests\Tui\FakeTty;
+use Tests\Tui\TuiSession as S;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
 require_once __DIR__.'/AgeHelpers.php';
 require_once __DIR__.'/VaultTestTuiCommand.php';
 
+/*
+ * The wiring of the tui command: preconditions, options, the terminal lifecycle and the exit codes, on a scripted terminal
+ * (Tests\Tui\FakeTty). What the editor does with keys is tested in tests/Unit/Tui; here only that the command connects the parts.
+ */
+
 const TUI_SECRET = 'tui-existing-secret-7d41';
+
+const TUI_HINT = 'Resolving the private key for staging… the terminal or YubiKey may ask for a PIN or touch.';
 
 beforeEach(function (): void {
     vaultTestSetup();
-    VaultTestTuiCommand::$tty = true;
-    VaultTestTuiCommand::$beforeSave = null;
-    VaultTestTuiCommand::$closed = null;
-    VaultTestTuiCommand::$windows = false;
-    VaultTestTuiCommand::$realPrompts = false;
+    VaultTestTuiCommand::reset();
     app(Kernel::class)->registerCommand(new VaultTestTuiCommand);
 });
 afterEach(function (): void {
-    VaultTestTuiCommand::$beforeSave = null;
-    VaultTestTuiCommand::$closed = null;
+    VaultTestTuiCommand::reset();
+    Env::getRepository()->clear('VAULT_DECRYPTION_KEY_COMMAND_STAGING');
     vaultTestTeardown();
 });
 
@@ -44,741 +49,308 @@ function tuiSeed(): KeyPair
     return $pair;
 }
 
-it('registers tui', function (): void {
-    expect(array_keys(Artisan::all()))->toContain('tui');
+/** Puts a scripted terminal under the command; the script is made with the keys helper of the editor tests. */
+function tuiTerminal(string|Closure|array|null ...$script): FakeTty
+{
+    $keys = new S(vaultTestDir());
+    $items = [];
+
+    foreach ($script as $item) {
+        $items = [...$items, ...(is_array($item) ? $item : [$item])];
+    }
+
+    return VaultTestTuiCommand::$fake = new FakeTty(array_map(static fn ($i) => $i instanceof Closure ? $i($keys) : $i, $items), 120, 30);
+}
+
+/** A script item (for tuiTerminal()) that stores the screen at that moment in $into. */
+function tuiSnap(?string &$into): Closure
+{
+    return static function () use (&$into): Closure {
+        return static function (FakeTty $tty) use (&$into): void {
+            $into = implode("\n", array_map(rtrim(...), $tty->screen()));
+        };
+    };
+}
+
+/** @return list<string|null> */
+function tuiOpen(string $name, string $column): array
+{
+    return (new S(vaultTestDir()))->open($name, $column);
+}
+
+/** Keys that reveal API_TOKEN in staging. */
+function tuiRevealKeys(): array
+{
+    return [...tuiOpen('API_TOKEN', 'staging'), ...S::choose('Reveal')];
+}
+
+/**
+ * Runs the command with an output that records whether the terminal was still in the TUI mode when something was written.
+ *
+ * @param  array<string, mixed>  $options
+ * @return array{0: int, 1: string, 2: list<bool>} exit code, output, and for every write whether the terminal was started
+ */
+function tuiRun(array $options = [], ?FakeTty $tty = null): array
+{
+    $writes = [];
+    $output = new class($tty ?? VaultTestTuiCommand::$fake, $writes) extends BufferedOutput
+    {
+        /** @param  list<bool>  $writes */
+        public function __construct(private readonly ?FakeTty $tty, private array &$writes)
+        {
+            parent::__construct();
+        }
+
+        #[Override]
+        protected function doWrite(string $message, bool $newline): void
+        {
+            $this->writes[] = $this->tty?->started() ?? false;
+            parent::doWrite($message, $newline);
+        }
+    };
+    $code = Artisan::call('tui', $options, $output);
+
+    return [$code, $output->fetch(), $writes];
+}
+
+it('is registered as tui with --reveal and --key-ttl', function (): void {
+    $definition = Artisan::all()['tui']->getDefinition();
+
+    expect(array_keys(Artisan::all()))->toContain('tui')
+        ->and($definition->hasOption('reveal'))->toBeTrue()
+        ->and($definition->getOption('reveal')->acceptValue())->toBeFalse()
+        ->and($definition->getOption('key-ttl')->getDefault())->toBe('5')
+        ->and($definition->hasOption('no-mouse'))->toBeTrue()
+        ->and($definition->getOption('no-mouse')->acceptValue())->toBeFalse()
+        ->and($definition->hasOption('mouse'))->toBeFalse();
 });
 
-it('refuses without a terminal', function (): void {
+it('starts with mouse reporting on and says once how to select text', function (): void {
+    tuiSeed();
+    $first = null;
+    $tty = tuiTerminal(tuiSnap($first), S::QUIT);
+
+    [$code] = tuiRun();
+
+    expect($code)->toBe(0)
+        ->and($tty->mouseSwitches())->toBe([true])
+        ->and($first)->toContain('Mouse on: hold Shift (Option on macOS) to select text, M turns it off.')
+        ->and($first)->toContain('Tab menu  q quit');
+});
+
+it('starts without mouse reporting with --no-mouse until M turns it on', function (): void {
+    tuiSeed();
+    $first = $toggled = null;
+    $tty = tuiTerminal(tuiSnap($first), 'M', tuiSnap($toggled), S::QUIT);
+
+    [$code] = tuiRun(['--no-mouse' => true]);
+
+    expect($code)->toBe(0)
+        ->and($tty->mouseSwitches())->toBe([true])
+        ->and($first)->not->toContain('Mouse on')->toContain('Enter open')
+        ->and($toggled)->toContain('Mouse on: hold Shift (Option on macOS) to select text.');
+});
+
+it('ignores clicks with --no-mouse: they are never typed and never select', function (): void {
+    tuiSeed();
+    $last = null;
+    $tty = tuiTerminal("\e[<0;5;6M\e[<0;5;6m", "\e[<0;5;6M\e[<0;5;6m", "\e[<65;5;5M", tuiSnap($last), S::QUIT);
+
+    [$code] = tuiRun(['--no-mouse' => true]);
+
+    expect($code)->toBe(0)->and($tty->mouseSwitches())->toBe([])
+        ->and($last)->toContain('APP_NAME in default: Vault')->not->toContain('<0;')->not->toContain('5;6');
+});
+
+it('refuses without a terminal and never touches it', function (): void {
     tuiSeed();
     VaultTestTuiCommand::$tty = false;
+    $tty = tuiTerminal();
 
-    $this->artisan('tui')->expectsOutputToContain('The terminal UI needs an interactive terminal (TTY).')->assertExitCode(1);
+    [$code, $output] = tuiRun();
+
+    expect($code)->toBe(1)->and($output)->toContain('The terminal UI needs an interactive terminal (TTY).')
+        ->and($tty->started())->toBeFalse()->and($tty->frames())->toBe([]);
 });
 
-it('refuses on Windows', function (): void {
+it('refuses on Windows before anything else and never touches the terminal or a key', function (): void {
     tuiSeed();
+    app()->forgetInstance(KeyResolver::class);
     VaultTestTuiCommand::$windows = true;
+    $tty = tuiTerminal();
 
-    $this->artisan('tui')->expectsOutputToContain('The terminal UI is not supported on Windows; use `config-vault edit`.')->assertExitCode(1);
+    [$code, $output] = tuiRun(['--reveal' => true]);
+
+    expect($code)->toBe(1)->and($output)->toContain('The terminal UI is not supported on Windows; use `config-vault edit`.')
+        ->and($tty->started())->toBeFalse()->and($tty->frames())->toBe([])
+        ->and(app()->resolved(KeyResolver::class))->toBeFalse();
 });
 
 it('refuses without a vault', function (): void {
-    $this->artisan('tui')->expectsOutputToContain('No vault in')->assertFailed();
+    $tty = tuiTerminal();
+
+    [$code, $output] = tuiRun();
+
+    expect($code)->toBe(1)->and($output)->toContain('No vault in')->and($tty->started())->toBeFalse();
 });
 
-it('shows the matrix without any plaintext secret and quits', function (): void {
+it('refuses on a system that cannot drive a terminal', function (): void {
     tuiSeed();
+    VaultTestTuiCommand::$supported = false;
+    $tty = tuiTerminal();
 
-    $this->artisan('tui')
-        ->expectsOutputToContain('APP_NAME')
-        ->doesntExpectOutputToContain(TUI_SECRET)
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
+    [$code, $output] = tuiRun();
+
+    expect($code)->toBe(1)
+        ->and($output)->toContain('The terminal UI needs a POSIX terminal with stty. Use `config-vault edit` (the editor in the browser) instead.')->not->toContain('Windows')
+        ->and($tty->started())->toBeFalse()->and($tty->frames())->toBe([]);
 });
 
-it('edits a plain value and saves it', function (): void {
-    tuiSeed();
-
-    $this->artisan('tui')
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST'])
-        ->expectsQuestion('Column', 'staging')
-        ->expectsQuestion('MAIL_HOST in staging', 'value')
-        ->expectsQuestion('Value of MAIL_HOST in staging', 'smtp.changed.test')
-        ->expectsQuestion('Action', 'review')
-        ->expectsOutputToContain('+MAIL_HOST=smtp.changed.test')
-        ->expectsConfirmation('Save these changes?', 'yes')
-        ->expectsOutputToContain('Saved: staging.env')
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
-
-    expect(file_get_contents(vaultTestDir().'/staging.env'))->toContain('MAIL_HOST=smtp.changed.test')->not->toContain('smtp.example.com');
-});
-
-it('sets a secret through a hidden prompt and never prints it', function (): void {
-    $pair = tuiSeed();
-    $typed = 'typed-secret-value-93ab';
-
-    $this->artisan('tui')
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST'])
-        ->expectsQuestion('Column', 'staging')
-        ->expectsQuestion('MAIL_HOST in staging', 'secret')
-        ->expectsQuestion('Secret for MAIL_HOST in staging', $typed)
-        ->expectsQuestion('Action', 'review')
-        ->expectsConfirmation('Save these changes?', 'yes')
-        ->expectsQuestion('Action', 'quit')
-        ->doesntExpectOutputToContain($typed)
-        ->assertSuccessful();
-
-    $raw = (new Vault(vaultTestDir()))->entries('staging', null)['MAIL_HOST']->rawValue;
-
-    expect($raw)->toStartWith('vault:v1:')
-        ->and($pair->open('staging', 'MAIL_HOST', $raw))->toBe($typed)
-        ->and(file_get_contents(vaultTestDir().'/staging.env'))->not->toContain($typed);
-});
-
-it('removes a variable from a layer', function (): void {
-    tuiSeed();
-
-    $this->artisan('tui')
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST'])
-        ->expectsQuestion('Column', 'staging')
-        ->expectsQuestion('MAIL_HOST in staging', 'remove')
-        ->expectsQuestion('Action', 'review')
-        ->expectsConfirmation('Save these changes?', 'yes')
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
-
-    expect(file_get_contents(vaultTestDir().'/staging.env'))->not->toContain('MAIL_HOST')->toContain('API_TOKEN');
-});
-
-it('adds a variable in a new section', function (): void {
-    tuiSeed();
-
-    $this->artisan('tui')
-        ->expectsQuestion('Action', 'add')
-        ->expectsQuestion('Name of the new variable', 'CACHE_TTL')
-        ->expectsQuestion('Column', 'staging')
-        ->expectsQuestion('Section', 'new')
-        ->expectsQuestion('Section name', 'Cache')
-        ->expectsQuestion('Kind of value', 'plain')
-        ->expectsQuestion('Value of CACHE_TTL in staging', '60')
-        ->expectsQuestion('Comment on CACHE_TTL in staging (optional)', 'Cache TTL')
-        ->expectsQuestion('Action', 'review')
-        ->expectsConfirmation('Save these changes?', 'yes')
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
-
-    expect(file_get_contents(vaultTestDir().'/staging.env'))->toMatch('/# == Cache ==\nCACHE_TTL=60 # Cache TTL\n/');
-});
-
-it('keeps the pending changes and writes nothing when a file changed on disk', function (): void {
-    tuiSeed();
-    $before = file_get_contents(vaultTestDir().'/staging.env');
-    VaultTestTuiCommand::$beforeSave = fn () => file_put_contents(vaultTestDir().'/staging.env', $before."OTHER=1\n");
-
-    $this->artisan('tui')
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST'])
-        ->expectsQuestion('Column', 'staging')
-        ->expectsQuestion('MAIL_HOST in staging', 'value')
-        ->expectsQuestion('Value of MAIL_HOST in staging', 'lost.example.com')
-        ->expectsQuestion('Action', 'review')
-        ->expectsConfirmation('Save these changes?', 'yes')
-        ->expectsOutputToContain('Files changed on disk since they were read: staging.env')
-        ->expectsQuestion('Action', 'quit')
-        ->expectsConfirmation('Discard 1 pending change(s) and quit?', 'yes')
-        ->assertSuccessful();
-
-    expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe($before."OTHER=1\n");
-});
-
-it('reveals exactly one value with --reveal', function (): void {
-    tuiSeed();
-
-    $this->artisan('tui', ['--reveal' => true])
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'API_TOKEN', 'API', ['API_TOKEN'])
-        ->expectsQuestion('Column', 'staging')
-        ->expectsQuestion('API_TOKEN in staging', 'reveal')
-        ->expectsOutputToContain(TUI_SECRET)
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
-});
-
-it('shows a revealed value exactly once with the real prompts', function (): void {
-    tuiSeed();
-    VaultTestTuiCommand::$realPrompts = true;
-
-    Prompt::fake([
-        Key::ENTER, // Edit a variable
-        'A', 'P', 'I', Key::DOWN, Key::ENTER, // search API_TOKEN
-        Key::DOWN, Key::ENTER, // column staging
-        Key::DOWN, Key::DOWN, Key::DOWN, Key::ENTER, // reveal (value, secret, remove, reveal)
-        Key::UP, Key::ENTER, // Quit
-    ]);
-
-    expect(Artisan::call('tui', ['--reveal' => true]))->toBe(0)
-        ->and(substr_count(Prompt::strippedContent(), TUI_SECRET))->toBe(1);
-});
-
-it('warns when a revealed value had control characters replaced', function (): void {
-    tuiSeed();
-    file_put_contents(vaultTestDir().'/staging.env', 'API_TOKEN='.app(Vault::class)->encrypt('staging', 'API_TOKEN', "ab\x07c\x1bd")."\n");
-    VaultTestTuiCommand::$realPrompts = true;
-
-    Prompt::fake([
-        Key::ENTER,
-        'A', 'P', 'I', Key::DOWN, Key::ENTER,
-        Key::DOWN, Key::ENTER,
-        Key::DOWN, Key::DOWN, Key::DOWN, Key::ENTER,
-        Key::UP, Key::ENTER,
-    ]);
-
-    expect(Artisan::call('tui', ['--reveal' => true]))->toBe(0)
-        ->and(Prompt::strippedContent())->toContain('ab?c?d', '2 control character(s) are shown as ?; use export for the exact value.');
-});
-
-it('refuses to edit a non-UTF-8 value in its own layer and leaves the file alone', function (): void {
-    tuiSeed();
-    file_put_contents(vaultTestDir().'/default.env', "LATIN=\"caf\xE9 ol\xE9\"\nAPP_NAME=Vault\n");
-    $bytes = file_get_contents(vaultTestDir().'/default.env');
-
-    [$plain] = tuiRun([
-        Key::ENTER,
-        'L', 'A', 'T', Key::DOWN, Key::ENTER,
-        Key::ENTER, // column default
-        Key::UP, Key::ENTER, // back at the menu: Quit (no pending change, so no confirmation)
-    ]);
-
-    expect($plain)->toContain('LATIN in default is not valid UTF-8; edit the file by hand.')
-        ->not->toContain('Value of LATIN')->not->toContain('Change the plain value')
-        ->and(file_get_contents(vaultTestDir().'/default.env'))->toBe($bytes);
-});
-
-it('labels a non-UTF-8 value in the table, also when inherited, and does not count it as missing', function (): void {
-    tuiSeed();
-    file_put_contents(vaultTestDir().'/default.env', "LATIN=\"caf\xE9\"\nAPP_NAME=Vault\n");
-
-    [$plain] = tuiRun([
-        Key::DOWN, Key::DOWN, Key::DOWN, Key::DOWN, Key::ENTER, // Filter: missing in...
-        Key::DOWN, Key::DOWN, Key::ENTER, // Missing in staging
-        Key::UP, Key::ENTER,
-    ]);
-
-    expect($plain)->toContain('(not UTF-8)', "\u{2191} default (not UTF-8)");
-    $afterFilter = substr($plain, (int) strrpos($plain, 'Show only variables that are'));
-    expect($afterFilter)->not->toContain('LATIN');
-});
-
-it('never prints a plaintext secret with the real prompts and no --reveal', function (): void {
-    tuiSeed();
-    VaultTestTuiCommand::$realPrompts = true;
-
-    Prompt::fake([Key::UP, Key::ENTER]); // Quit
-
-    expect(Artisan::call('tui'))->toBe(0)
-        ->and(Prompt::strippedContent())->toContain("\u{1F512} ", 'smtp.example.com', '§ Mail', 'APP_NAME', 'staging')->not->toContain(TUI_SECRET);
-});
-
-it('never resolves a private key without --reveal', function (): void {
+it('rejects an invalid --key-ttl before any key is looked up', function (string $value): void {
     tuiSeed();
     app()->forgetInstance(KeyResolver::class);
+    $tty = tuiTerminal();
 
-    $this->artisan('tui')->expectsQuestion('Action', 'quit')->assertSuccessful();
+    [$code, $output] = tuiRun(['--reveal' => true, '--key-ttl' => $value]);
 
-    expect(app()->resolved(KeyResolver::class))->toBeFalse();
-});
+    expect($code)->toBe(1)->and($output)->toContain('--key-ttl must be a whole number of minutes between 1 and 1440.')
+        ->and(app()->resolved(KeyResolver::class))->toBeFalse()->and($tty->started())->toBeFalse();
+})->with(['0', '1441', 'abc', '9223372036854775807']);
 
-it('has no reveal action without --reveal and prints no plaintext', function (): void {
+it('validates --key-ttl without --reveal as well', function (): void {
     tuiSeed();
+    tuiTerminal();
 
-    $this->artisan('tui')
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'API_TOKEN', 'API', ['API_TOKEN'])
-        ->expectsQuestion('Column', 'staging')
-        ->expectsChoice('API_TOKEN in staging', 'back', [
-            'value' => 'Set a plain value',
-            'secret' => 'Replace the secret',
-            'remove' => 'Remove from this layer',
-            'comment' => 'Add a comment',
-            'back' => 'Back',
-        ])
-        ->expectsQuestion('Action', 'quit')
-        ->doesntExpectOutputToContain(TUI_SECRET)
-        ->assertSuccessful();
+    [$code, $output] = tuiRun(['--key-ttl' => '0']);
+
+    expect($code)->toBe(1)->and($output)->toContain('--key-ttl must be');
 });
 
-it('reveals an inherited secret in the column that defines it', function (): void {
+it('runs a whole session: edit a value, review, save, quit', function (): void {
     tuiSeed();
-    file_put_contents(vaultTestDir().'/staging.web.env', "OTHER=1\n");
+    $tty = tuiTerminal(
+        [...tuiOpen('MAIL_HOST', 'staging'), ...S::choose('plain value'), S::CTRL_U, 'smtp.changed.test', B::ENTER],
+        S::SAVE, B::ENTER, S::YES, S::QUIT,
+    );
 
-    $this->artisan('tui', ['--reveal' => true])
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'API_TOKEN', 'API', ['API_TOKEN'])
-        ->expectsQuestion('Column', 'staging.web')
-        ->expectsQuestion('API_TOKEN in staging.web', 'reveal')
-        ->expectsOutputToContain(TUI_SECRET)
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
+    [$code, $output, $writes] = tuiRun();
+
+    expect($code)->toBe(0)
+        ->and(file_get_contents(vaultTestDir().'/staging.env'))->toContain('MAIL_HOST=smtp.changed.test')
+        ->and($tty->started())->toBeFalse()
+        ->and($tty->transcript())->toContain('MAIL_HOST', 'Saved: staging.env')->not->toContain(TUI_SECRET)
+        ->and($output)->not->toContain(TUI_SECRET);
 });
 
-/** @return array{0: string, 1: string} the plain and the raw (escape sequences included) output of the real prompts */
-function tuiRun(array $keys): array
-{
-    VaultTestTuiCommand::$realPrompts = true;
-    Prompt::fake($keys);
-
-    expect(Artisan::call('tui'))->toBe(0);
-
-    return [Prompt::strippedContent(), Prompt::content()];
-}
-
-it('does not hand an unsafe current value to the editable default', function (): void {
+it('never resolves a private key without --reveal and offers no reveal action', function (): void {
     tuiSeed();
-    file_put_contents(vaultTestDir().'/default.env', "EVIL=\"a\e[31mRED<error>x</error>b\"\nAPP_NAME=Vault\n");
+    app()->forgetInstance(KeyResolver::class);
+    $tty = tuiTerminal(tuiOpen('API_TOKEN', 'staging'), S::QUIT);
 
-    [$plain, $raw] = tuiRun([
-        Key::ENTER, // Edit a variable
-        'E', 'V', Key::DOWN, Key::ENTER, // search EVIL
-        Key::ENTER, // column default
-        Key::ENTER, // Set a plain value
-        Key::ENTER, // text: the default must be empty
-        Key::UP, Key::ENTER, // Quit
-        'y', Key::ENTER, // discard the pending change
-    ]);
+    tuiRun();
 
-    expect($raw)->not->toContain("\e[31m")
-        ->and($plain)->toContain('Current value:', 'RED', '‹error›x‹/error›');
-    expect(substr_count($plain, 'Value of EVIL in default'))->toBeGreaterThan(0);
+    expect(app()->resolved(KeyResolver::class))->toBeFalse()
+        ->and($tty->transcript())->toContain('API_TOKEN')->not->toContain('Reveal')->not->toContain(TUI_SECRET);
 });
 
-it('does not interpret console tags in the current value', function (): void {
-    tuiSeed();
-    file_put_contents(vaultTestDir().'/default.env', "TEAM=\"Ops <info>Team</info>\"\n");
-
-    [$plain] = tuiRun([Key::ENTER, 'T', 'E', Key::DOWN, Key::ENTER, Key::ENTER, Key::ENTER, Key::ENTER, Key::UP, Key::ENTER, 'y', Key::ENTER]);
-
-    expect($plain)->toContain('Ops ‹info›Team‹/info›')->not->toContain('Ops Team');
-});
-
-it('keeps the in-place default for a safe value', function (): void {
-    tuiSeed();
-
-    [$plain] = tuiRun([
-        Key::ENTER,
-        'M', 'A', 'I', Key::DOWN, Key::ENTER,
-        Key::DOWN, Key::ENTER, // staging
-        Key::ENTER, // Set a plain value
-        Key::ENTER, // accept the default as is
-        Key::UP, Key::ENTER, 'y', Key::ENTER,
-    ]);
-
-    expect($plain)->toContain('smtp.example.com')->not->toContain('Current value:');
-});
-
-it('renders values and file names with tags and escapes safely in the table and the picker', function (): void {
-    tuiSeed();
-    file_put_contents(vaultTestDir().'/default.env', "A=\"x\e[31mR<error>y</error>\u{9b}1m\u{202E}z\"\n");
-
-    [$plain, $raw] = tuiRun([Key::UP, Key::ENTER]);
-
-    expect($raw)->not->toContain("\e[31m")->not->toContain("\u{9b}")->not->toContain("\u{202E}")
-        ->and($plain)->toContain('x [31mR‹error›y‹/error› 1m z');
-});
-
-it('tells "0" and "" apart from a missing value in the table and the column picker', function (): void {
-    tuiSeed();
-    file_put_contents(vaultTestDir().'/default.env', "ZERO=0\nEMPTY=\n");
-
-    $this->artisan('tui')
-        ->expectsOutputToContain('(empty)')
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'ZERO', 'ZERO', ['ZERO'])
-        ->expectsChoice('Column', 'default', ['default' => 'default: 0', 'staging' => 'staging: ↑ default'])
-        ->expectsQuestion('ZERO in default', 'back')
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'EMPTY', 'EMPTY', ['EMPTY'])
-        ->expectsChoice('Column', 'default', ['default' => 'default: (empty)', 'staging' => 'staging: ↑ default'])
-        ->expectsQuestion('EMPTY in default', 'back')
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
-});
-
-it('offers a queued add-section in "Add a variable" for the chosen column only', function (): void {
-    tuiSeed();
-
-    $this->artisan('tui')
-        ->expectsQuestion('Action', 'sections')
-        ->expectsQuestion('Sections', 'add')
-        ->expectsQuestion('Layer file', 'staging')
-        ->expectsQuestion('Section name', 'Queue')
-        ->expectsQuestion('Action', 'add')
-        ->expectsQuestion('Name of the new variable', 'JOB_TTL')
-        ->expectsQuestion('Column', 'staging')
-        ->expectsChoice('Section', 'none', ['none' => '(no section)', 'new' => 'New section...', 's0' => 'Mail', 's1' => 'Queue'])
-        ->expectsQuestion('Kind of value', 'plain')
-        ->expectsQuestion('Value of JOB_TTL in staging', '5')
-        ->expectsQuestion('Comment on JOB_TTL in staging (optional)', '')
-        ->expectsQuestion('Action', 'add')
-        ->expectsQuestion('Name of the new variable', 'OTHER_TTL')
-        ->expectsQuestion('Column', 'default')
-        ->expectsChoice('Section', 'none', ['none' => '(no section)', 'new' => 'New section...', 's0' => 'App'])
-        ->expectsQuestion('Value of OTHER_TTL in default', '5')
-        ->expectsQuestion('Comment on OTHER_TTL in default (optional)', '')
-        ->expectsQuestion('Action', 'quit')
-        ->expectsConfirmation('Discard 3 pending change(s) and quit?', 'yes')
-        ->assertSuccessful();
-});
-
-it('prints the reason of every read-only column', function (): void {
-    tuiSeed();
-    file_put_contents(vaultTestDir().'/staging.web.env', "ML=\"one\ntwo\"\n");
-
-    $this->artisan('tui')
-        ->expectsOutputToContain('staging.web is read-only: a value spans several lines')
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
-});
-
-it('shows pending section operations and lets any queued change be undone', function (): void {
-    tuiSeed();
-
-    $this->artisan('tui')
-        ->expectsQuestion('Action', 'sections')
-        ->expectsQuestion('Sections', 'add')
-        ->expectsQuestion('Layer file', 'staging')
-        ->expectsQuestion('Section name', 'Queue')
-        ->expectsOutputToContain('Pending: Add section Queue in staging')
-        ->expectsQuestion('Action', 'undo')
-        ->expectsChoice('Undo which change', 'c0', ['c0' => 'Add section Queue in staging', 'back' => 'Back'])
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
-});
-
-it('lists the queued changes with undo and quits without a prompt after the undo', function (): void {
-    tuiSeed();
-
-    $this->artisan('tui')
-        ->expectsQuestion('Action', 'sections')
-        ->expectsQuestion('Sections', 'add')
-        ->expectsQuestion('Layer file', 'default')
-        ->expectsQuestion('Section name', 'Zed')
-        ->expectsQuestion('Action', 'undo')
-        ->expectsQuestion('Undo which change', 'c0')
-        ->expectsOutputToContain('No pending changes.')
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
-});
-
-it('works with an environment named "0"', function (): void {
-    vaultTestKeys('0');
-    file_put_contents(vaultTestDir().'/default.env', "APP_NAME=Vault\n");
-    file_put_contents(vaultTestDir().'/0.env', "MAIL_HOST=smtp.example.com\n");
-
-    $this->artisan('tui')
-        ->expectsOutputToContain('MAIL_HOST')
-        ->expectsQuestion('Action', 'columns')
-        ->expectsChoice('Columns', 'e:0', ['__all' => 'All columns (wide)', 'e:0' => 'default + 0 and its variants'])
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST'])
-        ->expectsChoice('Column', '0', ['0' => '0: smtp.example.com', 'default' => 'default: missing'])
-        ->expectsQuestion('MAIL_HOST in 0', 'back')
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
-});
-
-it('offers a saved empty section for its own column only', function (): void {
-    tuiSeed();
-    file_put_contents(vaultTestDir().'/staging.env', "# == Mail ==\nMAIL_HOST=smtp.example.com\n# == Empty ==\n");
-
-    $this->artisan('tui')
-        ->expectsQuestion('Action', 'add')
-        ->expectsQuestion('Name of the new variable', 'JOB_TTL')
-        ->expectsQuestion('Column', 'staging')
-        ->expectsChoice('Section', 'none', ['none' => '(no section)', 'new' => 'New section...', 's0' => 'Mail', 's1' => 'Empty'])
-        ->expectsQuestion('Kind of value', 'plain')
-        ->expectsQuestion('Value of JOB_TTL in staging', '5')
-        ->expectsQuestion('Comment on JOB_TTL in staging (optional)', '')
-        ->expectsQuestion('Action', 'add')
-        ->expectsQuestion('Name of the new variable', 'OTHER_TTL')
-        ->expectsQuestion('Column', 'default')
-        ->expectsChoice('Section', 'none', ['none' => '(no section)', 'new' => 'New section...', 's0' => 'App'])
-        ->expectsQuestion('Value of OTHER_TTL in default', '5')
-        ->expectsQuestion('Comment on OTHER_TTL in default (optional)', '')
-        ->expectsQuestion('Action', 'quit')
-        ->expectsConfirmation('Discard 2 pending change(s) and quit?', 'yes')
-        ->assertSuccessful();
-});
-
-it('keeps all-digit variable names as strings', function (): void {
-    tuiSeed();
-    file_put_contents(vaultTestDir().'/default.env', "123=x\n");
-
-    $this->artisan('tui')
-        ->expectsOutputToContain('123')
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', '123', '12', ['123'])
-        ->expectsQuestion('Column', 'default')
-        ->expectsQuestion('123 in default', 'value')
-        ->expectsQuestion('Value of 123 in default', 'y')
-        ->expectsQuestion('Action', 'review')
-        ->expectsQuestion('Action', 'quit')
-        ->expectsConfirmation('Discard 1 pending change(s) and quit?', 'yes')
-        ->assertSuccessful();
-});
-
-it('keeps the queue when Ctrl+C cancels the quit confirmation', function (): void {
-    tuiSeed();
-
-    [$plain] = tuiRun([
-        Key::ENTER, // Edit a variable
-        'M', 'A', 'I', Key::DOWN, Key::ENTER,
-        Key::DOWN, Key::ENTER, // staging
-        Key::ENTER, // Set a plain value
-        'x', Key::ENTER,
-        Key::UP, Key::ENTER, // Quit
-        Key::CTRL_C, // cancel the confirmation: back to the menu
-        Key::UP, Key::ENTER, // Quit again
-        'y', Key::ENTER, // discard
-    ]);
-
-    expect(substr_count($plain, 'Discard 1 pending change(s) and quit?'))->toBeGreaterThanOrEqual(2);
-});
-
-it('keeps the queue when Ctrl+C cancels the discard and save confirmations', function (): void {
-    tuiSeed();
-
-    [$plain] = tuiRun([
-        Key::ENTER,
-        'M', 'A', 'I', Key::DOWN, Key::ENTER,
-        Key::DOWN, Key::ENTER,
-        Key::ENTER,
-        'x', Key::ENTER,
-        Key::UP, Key::UP, Key::ENTER, // Discard changes
-        Key::CTRL_C,
-        Key::UP, Key::UP, Key::UP, Key::ENTER, // Review & save
-        Key::CTRL_C,
-        Key::UP, Key::ENTER, 'y', Key::ENTER, // Quit, discard
-    ]);
-
-    expect($plain)->toContain('Discard 1 pending change(s)?', 'Save these changes?')
-        ->and(vaultTestDir().'/staging.env')->toBeFile();
-    expect(file_get_contents(vaultTestDir().'/staging.env'))->toContain('MAIL_HOST=smtp.example.com');
-});
-
-it('defaults a re-edit of a queued expression to expression mode', function (): void {
-    tuiSeed();
-
-    [$plain] = tuiRun([
-        Key::ENTER,
-        'M', 'A', 'I', Key::DOWN, Key::ENTER,
-        Key::DOWN, Key::ENTER,
-        Key::ENTER,
-        '$', '{', 'A', 'P', 'P', '_', 'N', 'A', 'M', 'E', '}', Key::ENTER,
-        Key::DOWN, Key::ENTER, // Expression
-        Key::ENTER, // Edit a variable
-        'M', 'A', 'I', Key::DOWN, Key::ENTER,
-        Key::DOWN, Key::ENTER,
-        Key::DOWN, Key::ENTER, // Set a plain value (after "Undo the pending change"), text prefilled with the queued one
-        Key::ENTER, // accept the text
-        Key::ENTER, // accept the default mode
-        Key::UP, Key::UP, Key::UP, Key::ENTER, // Review & save
-        Key::ENTER, // do not save
-        Key::UP, Key::ENTER, 'y', Key::ENTER,
-    ]);
-
-    // Both mode prompts end on "Expression" (the second was only accepted, not changed).
-    expect(substr_count($plain, '│ Expression (${VAR} is expanded when loaded)'))->toBe(2);
-});
-
-it('does not count a removed override as missing while an ancestor still defines it', function (): void {
-    tuiSeed();
-    file_put_contents(vaultTestDir().'/default.env', "APP_NAME=Vault\nDB=base\n");
-    file_put_contents(vaultTestDir().'/staging.env', "DB=over\n");
-
-    [$plain] = tuiRun([
-        Key::ENTER, // edit
-        'D', 'B', Key::DOWN, Key::ENTER,
-        Key::DOWN, Key::ENTER, // staging
-        Key::DOWN, Key::DOWN, Key::ENTER, // remove from this layer
-        Key::DOWN, Key::DOWN, Key::DOWN, Key::DOWN, Key::ENTER, // Filter: missing in...
-        Key::DOWN, Key::DOWN, Key::ENTER, // Missing in staging
-        Key::UP, Key::ENTER, 'y', Key::ENTER,
-    ]);
-
-    $afterFilter = substr($plain, (int) strrpos($plain, 'Show only variables that are'));
-
-    expect($plain)->toContain('x removed')
-        ->and($afterFilter)->not->toContain('DB');
-});
-
-it('discards and quits on a second Ctrl+C at the menu after a cancelled quit confirmation', function (): void {
-    tuiSeed();
-    $before = file_get_contents(vaultTestDir().'/staging.env');
-
-    [$plain] = tuiRun([
-        Key::ENTER,
-        'M', 'A', 'I', Key::DOWN, Key::ENTER,
-        Key::DOWN, Key::ENTER,
-        Key::ENTER,
-        'x', Key::ENTER,
-        Key::CTRL_C, // menu cancel -> confirmation
-        Key::CTRL_C, // confirmation cancelled -> back to the menu with a hint
-        Key::CTRL_C, // second consecutive cancel -> discard and quit
-    ]);
-
-    expect($plain)->toContain('Press Ctrl+C again at the menu to discard the changes and quit.', '1 pending change(s) were discarded.')
-        ->and(file_get_contents(vaultTestDir().'/staging.env'))->toBe($before);
-});
-
-it('resets the double Ctrl+C counter on any other action', function (): void {
-    tuiSeed();
-
-    [$plain] = tuiRun([
-        Key::ENTER,
-        'M', 'A', 'I', Key::DOWN, Key::ENTER,
-        Key::DOWN, Key::ENTER,
-        Key::ENTER,
-        'x', Key::ENTER,
-        Key::UP, Key::ENTER, // Quit -> confirmation
-        Key::CTRL_C, // back to the menu
-        Key::DOWN, Key::DOWN, Key::DOWN, Key::DOWN, Key::DOWN, Key::ENTER, // Undo a pending change
-        Key::CTRL_C, // cancelled picker: not a menu cancel
-        Key::UP, Key::ENTER, 'y', Key::ENTER, // Quit and confirm
-    ]);
-
-    expect($plain)->not->toContain('pending change(s) were discarded.');
-});
-
-it('stops with a warning and exit code 1 when the input is gone with queued changes', function (): void {
-    tuiSeed();
-    $before = file_get_contents(vaultTestDir().'/staging.env');
-    $calls = 0;
-    VaultTestTuiCommand::$closed = static function () use (&$calls): bool {
-        return ++$calls >= 2;
-    };
-    VaultTestTuiCommand::$realPrompts = true;
-    Prompt::fake([
-        Key::ENTER,
-        'M', 'A', 'I', Key::DOWN, Key::ENTER,
-        Key::DOWN, Key::ENTER,
-        Key::ENTER,
-        'x', Key::ENTER,
-        // the keys run out here
-    ]);
-
-    expect(Artisan::call('tui'))->toBe(1)
-        ->and(Prompt::strippedContent())->toContain('Input closed; 1 pending change(s) were discarded, nothing was written.')
-        ->and(file_get_contents(vaultTestDir().'/staging.env'))->toBe($before);
-});
-
-it('notes that a key command is running before the first reveal', function (): void {
-    $pair = tuiSeed();
-    Env::getRepository()->set('VAULT_DECRYPTION_KEY_COMMAND_STAGING', 'echo '.escapeshellarg($pair->secretKey()));
-
-    try {
-        $this->artisan('tui', ['--reveal' => true])
-            ->expectsQuestion('Action', 'edit')
-            ->expectsSearch('Variable', 'API_TOKEN', 'API', ['API_TOKEN'])
-            ->expectsQuestion('Column', 'staging')
-            ->expectsQuestion('API_TOKEN in staging', 'reveal')
-            ->expectsOutputToContain('Resolving the private key for staging… the terminal or YubiKey may ask for a PIN or touch.')
-            ->expectsOutputToContain(TUI_SECRET)
-            ->expectsQuestion('Action', 'quit')
-            ->assertSuccessful();
-    } finally {
-        Env::getRepository()->clear('VAULT_DECRYPTION_KEY_COMMAND_STAGING');
-    }
-});
-
-it('reveals through the age envelope with the note', function (): void {
+it('reveals with a plain key in a frame, never prints the value and leaves cleanly', function (): void {
     $pair = tuiSeed();
     unlink(vaultTestDir().'/staging.decrypt.key');
+    Env::getRepository()->set('VAULT_DECRYPTION_KEY_STAGING', $pair->secretKey());
+    $tty = tuiTerminal(tuiRevealKeys(), B::ENTER, S::QUIT);
+
+    try {
+        [$code, $output] = tuiRun(['--reveal' => true]);
+    } finally {
+        Env::getRepository()->clear('VAULT_DECRYPTION_KEY_STAGING');
+    }
+
+    expect($code)->toBe(0)
+        ->and($tty->transcript())->toContain(TUI_SECRET)
+        ->and($tty->suspends())->toBe(0)
+        ->and($tty->started())->toBeFalse()
+        ->and($output)->not->toContain(TUI_SECRET)
+        ->and($tty->printed())->not->toContain(TUI_SECRET)
+        ->and(app(KeyResolver::class)->isResolved('staging'))->toBeFalse();
+});
+
+it('reveals through a key command: leaves the screen once, prints the hint', function (): void {
+    $pair = tuiSeed();
+    Env::getRepository()->set('VAULT_DECRYPTION_KEY_COMMAND_STAGING', 'echo '.escapeshellarg($pair->secretKey()));
+    $tty = tuiTerminal(tuiRevealKeys(), B::ENTER, S::QUIT);
+
+    [$code] = tuiRun(['--reveal' => true]);
+
+    expect($code)->toBe(0)
+        ->and($tty->suspends())->toBe(1)
+        ->and($tty->printed())->toContain(TUI_HINT)
+        ->and($tty->transcript())->toContain(TUI_SECRET)
+        ->and(app(KeyResolver::class)->isResolved('staging'))->toBeFalse();
+});
+
+it('reveals through the age envelope in the editor\'s unlock panel, without leaving the screen', function (): void {
+    $pair = tuiSeed();
+    unlink(vaultTestDir().'/staging.decrypt.key');
+    // a stand-in age that prints the key at once and asks nothing: the panel only shows the job running, then the value follows
     vaultTestEnvelope('staging', $pair);
+    $shown = static fn (): Closure => S::waitFor('Enter/Esc: hide');
+    $tty = tuiTerminal(tuiRevealKeys(), $shown, B::ENTER, tuiRevealKeys(), B::ENTER, S::QUIT);
 
-    $this->artisan('tui', ['--reveal' => true])
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'API_TOKEN', 'API', ['API_TOKEN'])
-        ->expectsQuestion('Column', 'staging')
-        ->expectsQuestion('API_TOKEN in staging', 'reveal')
-        ->expectsOutputToContain('Resolving the private key for staging')
-        ->expectsOutputToContain(TUI_SECRET)
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
+    [$code, $output] = tuiRun(['--reveal' => true]);
 
-    expect(vaultTestAgeCalls())->toBe(1);
+    expect($code)->toBe(0)
+        ->and($tty->suspends())->toBe(0)
+        ->and($tty->printed())->toBe('')
+        ->and($tty->transcript())->toContain('Unlocking staging')
+        ->and($tty->transcript())->toContain(TUI_SECRET)
+        ->and($output)->not->toContain(TUI_SECRET)
+        ->and(vaultTestAgeCalls())->toBe(1)
+        ->and(app(KeyResolver::class)->isResolved('staging'))->toBeFalse();
 });
 
-it('adds, changes and removes comments through the editor and saves them', function (): void {
+it('discards on a second Ctrl+C after the terminal is restored and exits 0', function (): void {
     tuiSeed();
-    file_put_contents(vaultTestDir().'/staging.env', "# == Mail ==\nMAIL_HOST=smtp.example.com # old\nMAIL_PORT=25\n");
+    $before = file_get_contents(vaultTestDir().'/staging.env');
+    $tty = tuiTerminal(
+        [...tuiOpen('MAIL_HOST', 'staging'), ...S::choose('plain value'), S::CTRL_U, 'x', B::ENTER],
+        B::CTRL_C, B::CTRL_C, B::CTRL_C,
+    );
 
-    $this->artisan('tui')
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST', 'MAIL_PORT'])
-        ->expectsQuestion('Column', 'staging')
-        ->expectsOutputToContain('Comment: old')
-        ->expectsQuestion('MAIL_HOST in staging', 'comment')
-        ->expectsQuestion('Comment on MAIL_HOST in staging', 'SMTP server')
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'MAIL_PORT', 'MAIL', ['MAIL_HOST', 'MAIL_PORT'])
-        ->expectsQuestion('Column', 'staging')
-        ->expectsQuestion('MAIL_PORT in staging', 'comment')
-        ->expectsQuestion('Comment on MAIL_PORT in staging', 'Port')
-        ->expectsQuestion('Action', 'review')
-        ->expectsConfirmation('Save these changes?', 'yes')
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
+    [$code, $output, $writes] = tuiRun();
 
-    expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe("# == Mail ==\nMAIL_HOST=smtp.example.com # SMTP server\nMAIL_PORT=25 # Port\n");
+    expect($code)->toBe(0)
+        ->and($output)->toContain('1 pending change(s) were discarded.')
+        ->and($writes)->not->toBe([])->and(in_array(true, $writes, true))->toBeFalse()
+        ->and($tty->started())->toBeFalse()
+        ->and(file_get_contents(vaultTestDir().'/staging.env'))->toBe($before);
 });
 
-it('starts the comment field from a sanitised default when the stored comment has unsafe characters', function (): void {
+it('reports closed input after the terminal is restored and exits 1', function (): void {
     tuiSeed();
-    file_put_contents(vaultTestDir().'/staging.env', "MAIL_HOST=smtp.example.com # use <b>x</b>\n");
+    $before = file_get_contents(vaultTestDir().'/staging.env');
+    $tty = tuiTerminal([...tuiOpen('MAIL_HOST', 'staging'), ...S::choose('plain value'), S::CTRL_U, 'x', B::ENTER]);
 
-    $this->artisan('tui')
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST'])
-        ->expectsQuestion('Column', 'staging')
-        ->expectsQuestion('MAIL_HOST in staging', 'comment')
-        ->expectsOutputToContain('The field differs from the stored comment')
-        ->expectsQuestion('Comment on MAIL_HOST in staging', 'plain')
-        ->expectsQuestion('Action', 'review')
-        ->expectsConfirmation('Save these changes?', 'yes')
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
+    [$code, $output, $writes] = tuiRun();
 
-    expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe("MAIL_HOST=smtp.example.com # plain\n");
+    expect($code)->toBe(1)
+        ->and($output)->toContain('Input closed; 1 pending change(s) were discarded, nothing was written.')
+        ->and(in_array(true, $writes, true))->toBeFalse()
+        ->and($tty->started())->toBeFalse()
+        ->and(file_get_contents(vaultTestDir().'/staging.env'))->toBe($before);
 });
 
-it('removes a comment through the editor', function (): void {
+it('restores the terminal before it prints the error of an exception in the session', function (): void {
     tuiSeed();
-    file_put_contents(vaultTestDir().'/staging.env', "# above\nMAIL_HOST=smtp.example.com # old\n");
+    VaultTestTuiCommand::$beforeSave = static fn () => throw new RuntimeException('disk exploded');
+    $tty = tuiTerminal(
+        [...tuiOpen('MAIL_HOST', 'staging'), ...S::choose('plain value'), S::CTRL_U, 'x', B::ENTER],
+        S::SAVE, B::ENTER, S::YES, S::QUIT,
+    );
 
-    $this->artisan('tui')
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST'])
-        ->expectsQuestion('Column', 'staging')
-        ->expectsQuestion('MAIL_HOST in staging', 'uncomment')
-        ->expectsQuestion('Action', 'review')
-        ->expectsConfirmation('Save these changes?', 'yes')
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
+    [$code, $output, $writes] = tuiRun();
 
-    expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe("MAIL_HOST=smtp.example.com\n");
-});
-
-it('drops a pending comment when the variable is queued for removal', function (): void {
-    tuiSeed();
-
-    $this->artisan('tui')
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST'])
-        ->expectsQuestion('Column', 'staging')
-        ->expectsQuestion('MAIL_HOST in staging', 'comment')
-        ->expectsQuestion('Comment on MAIL_HOST in staging', 'tell-nobody')
-        ->expectsQuestion('Action', 'undo')
-        ->expectsQuestion('Undo which change', 'back')
-        ->expectsQuestion('Action', 'edit')
-        ->expectsSearch('Variable', 'MAIL_HOST', 'MAIL', ['MAIL_HOST'])
-        ->expectsQuestion('Column', 'staging')
-        ->expectsOutputToContain('Comment (pending): tell-nobody')
-        ->expectsQuestion('MAIL_HOST in staging', 'remove')
-        ->expectsQuestion('Action', 'review')
-        ->expectsConfirmation('Save these changes?', 'yes')
-        ->expectsQuestion('Action', 'quit')
-        ->assertSuccessful();
-
-    expect(file_get_contents(vaultTestDir().'/staging.env'))->not->toContain('MAIL_HOST')->not->toContain('tell-nobody');
-});
-
-it('labels a comment change without its text', function (): void {
-    $label = new ReflectionMethod(VaultTestTuiCommand::class, 'changeLabel');
-
-    expect($label->invoke(new VaultTestTuiCommand, ['op' => 'comment', 'column' => 'staging', 'name' => 'MAIL_HOST', 'comment' => 'tell-nobody']))->toBe('Comment on MAIL_HOST in staging')
-        ->and($label->invoke(new VaultTestTuiCommand, ['op' => 'comment', 'column' => 'staging', 'name' => 'MAIL_HOST', 'comment' => null]))->toBe('Remove the comment on MAIL_HOST in staging');
+    expect($code)->toBe(1)
+        ->and($output)->toContain('Vault: unexpected error (RuntimeException')
+        ->and($writes)->not->toBe([])->and(in_array(true, $writes, true))->toBeFalse()
+        ->and($tty->started())->toBeFalse();
 });

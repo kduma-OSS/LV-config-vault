@@ -117,7 +117,8 @@ config-vault edit --open                      # local web editor on 127.0.0.1 (s
 config-vault edit --reveal --key-ttl=5        # also allow revealing single secrets in the browser (needs the private key; a YubiKey PIN is asked in the browser)
 config-vault yubikey setup                    # once per machine: save your YubiKey identity for reading age-wrapped keys and print your recipient (works outside a project)
 config-vault yubikey status                   # identities file, stored identities, age/age-plugin-yubikey availability, environments with an age-wrapped key
-config-vault tui                              # terminal UI on the same model as the editor (needs a TTY; --reveal allows revealing single secrets)
+config-vault tui                              # full-screen terminal editor on the same model as the web editor (needs an interactive POSIX terminal)
+config-vault tui --reveal --key-ttl=5         # also allow revealing single secrets (the key stays in memory 5 minutes after its last use; the YubiKey PIN of the age envelope is asked in the editor)
 ```
 
 The editor sends an in-memory page key in the `X-Vault-Page` header alongside its session cookie on every API request, including CSV downloads. The idle timer resets on successful authenticated API requests. After refreshing the tab, restart `config-vault edit` and open the new URL.
@@ -132,7 +133,7 @@ The editor sends an in-memory page key in the `X-Vault-Page` header alongside it
 | `show` | `vault:list` | List the effective entries, their layers and comments (`list` is the built-in command listing commands) |
 | `export` | `vault:export` | Export the merged, decrypted vault |
 | `check` | `vault:check` | Check consistency (and decryptability with `--decrypt`) |
-| `tui` | CLI only | Terminal UI of the vault (table, edit, comment, add, sections, review and save); `--reveal` allows revealing single secrets; needs a terminal (TTY) |
+| `tui` | CLI only | Full-screen terminal editor of the vault (matrix, edit, comment, add, sections, review and save); `--reveal` allows revealing single secrets, `--key-ttl=` sets how long the key stays in memory; needs an interactive POSIX terminal |
 | `yubikey` | CLI only | `setup` saves the identities of your YubiKey (age-plugin-yubikey) into the identities file and prints your recipient, `status` shows what is set up; needs no vault or key |
 | `edit` | CLI only | Local web editor of the vault (`--open`, `--idle=`, `--port=`, `--reveal`, `--key-ttl=`); needs no private key and never shows secrets unless `--reveal` |
 
@@ -153,7 +154,7 @@ Same order as in Laravel (first match wins): `VAULT_DECRYPTION_KEY_{ENV}`, `VAUL
 `vault/{env}.decrypt.key`, then `vault/{env}.decrypt.key.age` read with your age identities from `~/.config/config-vault/identities.txt`
 (`$XDG_CONFIG_HOME/config-vault/`, Windows `%APPDATA%\config-vault\`; a plain age identity file, for a YubiKey
 `config-vault yubikey setup` fills it, or by hand `age-plugin-yubikey --identity >> ~/.config/config-vault/identities.txt` and `chmod 600`). The envelope may ask for a PIN or touch
-once per command (nothing is cached on disk), `tui --reveal` and `edit --reveal` keep the key in memory. The variables come from the real environment or from the `.env` of the project, read exactly like
+once per command (nothing is cached on disk); `tui --reveal` and `edit --reveal` keep the key in memory until `--key-ttl` minutes (default 5) after its last use. The variables come from the real environment or from the `.env` of the project, read exactly like
 `artisan` does (real environment variables win over `.env`, `.env.{APP_ENV}` is read too). `APP_ENV` and `VAULT_VARIANT` are the defaults
 of `check --decrypt`.
 
@@ -292,7 +293,7 @@ Creating it needs the `age` binary (`keys --wrap-age`, `access`, `keys --rewrap`
 - Every command that needs the private key reads the envelope this way: `show --reveal`, `export`, `check --decrypt`, `keys --rotate` and `keys --rewrap`, `access`
   (it re-wraps the key), and the reveal of `edit --reveal` and `tui --reveal`.
 - Every such command is a new process, so it asks for the PIN and the touch again; the key is not cached on disk. For many reads use `tui --reveal` or `edit --reveal`
-  (one resolution, kept in memory).
+  (one resolution, kept in memory until `--key-ttl` minutes after the last reveal).
 
 **The Laravel application never uses the envelope.** Neither the application boot nor `php artisan vault:*` discover or read it, so the envelope never makes `artisan serve`, php-fpm,
 queue workers or `migrate` wait for a PIN or a touch. `vault:list --reveal`, `vault:export` and `vault:check --decrypt` need one of the other key sources, for example a key command
@@ -305,7 +306,7 @@ VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION="age -d -i ~/.config/age/yubikey-identit
 Such a key command also runs at boot whenever an encrypted value is loaded, and with a YubiKey it blocks until the PIN or touch is given: keep it to developer machines, never unattended servers, queue workers or CI.
 
 `gpg -d vault/production.decrypt.key.gpg`, `op read 'op://Vault/production/private-key'` and `security find-generic-password -s my-vault-production -w` work the same way.
-The key command runs in the background in the web editor, which asks for the PIN and the touch in the browser; other commands keep asking in the terminal.
+The key command runs in the background in the web editor, which asks for the PIN and the touch in the browser; other commands keep asking in the terminal (`tui` leaves its screen for it).
 
 ## Web editor
 
@@ -395,8 +396,8 @@ Without `--reveal` the route `POST /api/reveal` does not exist (404, exactly lik
   Up to 16 KB of stderr is kept and redacted first, then cut to ~20 lines / 4 KB (a partial first line is dropped). This is the editor path only; terminal commands and exception
   messages are unchanged. The directory is removed when the job ends, is cancelled, or the editor stops.
 - Fallback: on Windows, or when `PHP_BINARY` is unusable, there are no shims: the job is still async and the log is shown, but age asks in the terminal. Commands other than age/rage with a plugin
-  (gpg, op, pass) keep their prompts in the terminal (the same for the envelope when age is not Go `age`/`rage`); the browser shows the live log and the hint "the key command may be waiting for input in the terminal". `tui` and every other command are
-  unchanged: they resolve keys synchronously and the terminal asks.
+  (gpg, op, pass) keep their prompts in the terminal (the same for the envelope when age is not Go `age`/`rage`); the browser shows the live log and the hint "the key command may be waiting for input in the terminal". The other commands resolve keys synchronously and the
+  terminal asks; `tui` asks the age envelope's questions in its own unlock panel through the same shims, and leaves its screen for a key command (see [Terminal UI](#terminal-ui)).
 
 ### CSV export
 
@@ -427,17 +428,100 @@ In the diff of a preview, bytes that are not valid UTF-8 are shown as U+FFFD (di
 
 ## Terminal UI
 
-`config-vault tui` is a terminal UI on the same matrix model as the [web editor](#web-editor). It needs an interactive terminal and refuses to start without one.
-It shows the matrix of names × layers as a table (by default `default` plus one environment and its variants; "Columns..." switches the environment), grouped by section: plain values
-(truncated), `🔒 <kid> <fingerprint>` for encrypted ones, `↑ <layer>` for inherited ones, empty for missing ones. Changes (`*`) are queued in memory: edit a variable (plain value as
-literal or `${...}` expression, secret through a hidden prompt, remove), comment it (add, change or remove the comment; a pending comment change is marked `*` on its cell),
-add a variable (name, section, layer, optional comment), add or remove sections, filter "missing in...", then "Review & save" prints the diffs and the problems of the result, asks for
-confirmation and writes atomically (same rules as the web editor: a file that changed on disk meanwhile is a conflict, nothing is written and the queue is kept; problems the vault
-did not have before block the save). Ctrl+C steps back to the menu. New secrets are encrypted with the public key only and live in memory until saved or discarded; plaintext secrets are never printed.
+`config-vault tui` is a full-screen terminal editor on the same matrix model as the [web editor](#web-editor). It works without any private key.
 
-`--reveal` adds a "Reveal" action for single encrypted cells (inherited ones are revealed in the layer that defines them): the value is printed once, never queued or kept, and the
-private key (found like everywhere else, including key commands and the age envelope) is dropped from memory when the command ends. Without `--reveal` no private key is ever looked up.
-Values are shown for display only: control characters are replaced and `<`/`>` are shown as typographic quotes in the table.
+```bash
+config-vault tui                      # edit names and values, review the diff, save
+config-vault tui --reveal --key-ttl=5 # also reveal single secrets (see below)
+```
+
+The screen is the matrix of names × layers: one row per variable, grouped under `§ section` rows, one column per layer (`default`, each environment and each
+variant). The name column and the header stay in place while you scroll in either direction. All layers are shown at first; `c` narrows the matrix to `default` plus one
+environment and its variants. A cell shows the plain value (`(empty)` for an empty one), `🔒 <kid> <fingerprint>` for an encrypted one, `↑ <layer>` for an inherited
+one, nothing for a missing one, and `*` for a pending change. The footer shows the keys, the number of pending changes and the active filter. A terminal smaller
+than 40×10 shows only "Terminal too small" until it is enlarged; resizing the window redraws the screen.
+
+| Key | Action |
+| --- | --- |
+| `↑ ↓ ← →  k j h l` | Move between cells |
+| `PgUp PgDn` | One screen up or down |
+| `Home End` | First or last column |
+| `g G` | First or last variable |
+| `/` | Find a variable by name |
+| `c` | Columns: all, or default + one environment |
+| `m` | Show only the variables missing in a column |
+| `Enter` | Open the cell: change, remove, comment, reveal |
+| `a` | Add a variable |
+| `S` | Sections: add or remove a section in a layer file |
+| `u` | Undo a pending change |
+| `D` | Discard all pending changes |
+| `s` | Review the pending changes and save them |
+| `q` | Quit (asks first when changes are pending) |
+| `Ctrl+C` | Quit; pressed again after a declined quit, discards and quits |
+| `M` | Mouse on or off (while on, hold Shift to select text) |
+| `Tab` | Actions menu: every action, with its key |
+| `?` | This help |
+| `Esc` | Step back in a panel or field (nothing on the matrix) |
+
+`Enter` opens the **cell panel** of the cell under the cursor: set a plain value (literal or `${...}` expression), set a secret (typed hidden, encrypted with the public key
+only), remove the entry, add, change or remove its comment, and, with `--reveal`, reveal the secret. The panel also says why a cell cannot be edited: an inherited cell is
+changed in the layer that defines it, a value that is not valid UTF-8 is edited by hand, and a layer file that is a symbolic link or holds a multi-line value is read-only. Changes are queued in memory
+and nothing is written until you save; secrets in the queue are blanked when they are saved or discarded.
+
+`s` shows the diff of every file that would change and the problems of the result, then asks for confirmation. The write is atomic and follows the rules of the web editor:
+a file that changed on disk in the meantime is a conflict (nothing is written, the vault is reloaded, the queue is kept), and problems the vault did not have before block
+the save.
+
+`q` leaves at once when nothing is pending, otherwise it asks whether to discard the changes. Ctrl+C does the same; when that question was declined or cancelled, a second Ctrl+C
+on the matrix discards the queue and quits with exit code 0 ("N pending change(s) were discarded."). When the input closes (the terminal is gone, the SSH session dropped),
+the editor ends with exit code 1 and nothing is written. The terminal is restored before the end messages are printed.
+
+Pasting works in fields: a value is one line (a trailing line break is dropped, a line break inside is refused), a comment may have several lines; on the matrix and in lists
+a paste does nothing, and so do keys that arrive together (a paste on a terminal without bracketed paste) unless they are one moving key or
+one character repeated, so a stray paste cannot trigger an action.
+
+**Mouse.** The mouse is on by default: a click selects a cell (on a name: that row, on a column header: that column), a double click opens the cell panel like `Enter`,
+and the wheel moves the cursor three rows (Shift + wheel or a tilt: one column) and scrolls the diff, the help and a revealed value. In a list a click selects an entry
+and a second click on it chooses it; one click on an entry never chooses it, and a click outside a panel does nothing. A click in a field moves the cursor. The footer is a
+row of buttons (`Enter open`, `s save`, `D discard`, … as many as fit, always `Tab menu` and `q quit`), every dialog has buttons at its bottom (`[ OK ]`, `[ Cancel ]`,
+`[ Choose ]`, `[ Save… ]`, `[ Back ]`, …), and `Tab menu` opens the Actions menu with every action of the matrix, so the editor can be used with the mouse alone except
+for typing. A button does exactly what its key does, and reacts only to a click that arrives alone, not together with other input such as a paste. A question that
+discards or saves has "No" preselected: `[ Choose ]` alone answers No, Yes needs a click on "Yes" first. In the cell panel and the undo list `[ Choose ]` works only
+after an entry was selected. While the mouse is
+on, the terminal's own text selection needs Shift held (Option on macOS) to select and copy text; `M` on the matrix turns the mouse off and on again, and
+`config-vault tui --no-mouse` starts with it off. The mouse is always switched off again when the editor leaves the screen.
+
+**Requirements.** An interactive terminal on a POSIX system with `stty` (Linux, macOS, WSL; the native binaries for Linux and macOS included). Without a terminal, or
+without a working `stty`, the command refuses to start; on native Windows (also the Windows binary) it refuses too ([see above](#windows)): use WSL, or
+[`config-vault edit`](#web-editor), the editor in the browser. The `pcntl` extension is optional. With it the window size is followed at once and Ctrl+C while a key prompt
+is open on the normal screen (below) cancels only that prompt. Without it a resize is noticed within a second, and Ctrl+C during such a prompt ends the editor and discards the pending changes (the
+prompt says so). If the terminal is left in a bad state after the process was killed (for example with `kill -9`), run `stty sane`.
+
+### Reveal
+
+`--reveal` adds a "Reveal" action to the panel of an encrypted cell (an inherited secret is revealed in the layer that defines it). `--key-ttl=MIN` (1 to 1440, default 5) is the
+number of minutes the private key stays in memory after its last use; then it is forgotten and the next reveal looks it up again. The key is only looked up when a value is
+revealed, never when the editor starts, and without `--reveal` no private key is ever looked up. It is forgotten when the editor ends, in every case.
+
+When the key comes from the age envelope (`vault/{env}.decrypt.key.age`, e.g. a YubiKey), the editor asks for it in an **unlock panel** over the matrix, without
+leaving its screen. `age` runs in the background with the prompt shims of the [web editor](#key-commands-pin-and-yubikey-in-the-browser): the PIN is typed into a masked
+field (only `•` is drawn, and the field is blanked once Enter is pressed), another question gets a plain field, and a confirmation ("Please insert YubiKey with serial N")
+two entries with the plugin's own labels. While the plugin is silent after a PIN the panel says "Touch your YubiKey…", and messages of age and the plugin are shown
+above. The 120-second limit does not count while a question waits for an answer (a single question waits at most 120 seconds). A failure shows the message, every
+detail line and the PIN tries left (e.g. `Invalid PIN (2 tries remaining before it is blocked)`, with a warning when one try is left); the tries left stay visible while
+the next PIN is typed. Then you choose Retry or Back (Back is the default); it is never retried automatically, and a locked PIN offers only Back. Esc (or Ctrl+C) cancels:
+age and the plugin are stopped, and the editor returns to the same cell with the queue intact. Ctrl+T hands the terminal over instead: the job is cancelled and the reveal
+continues on the normal screen as described next. Use it when something asks where the panel cannot see it (for example a passphrase-protected identity file).
+
+A key command (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`: gpg, op, pass, a script around age, ...) asks on the terminal itself, so for it the editor leaves its
+screen first, prints a hint, and the prompt happens in the normal terminal; then the editor returns to the same cell with the queue intact. The same happens for the
+envelope where the shims cannot work (without a usable `PHP_BINARY`). The command may run for 120 seconds, and there that limit also counts while you type
+the PIN. If it fails, its output stays readable until you press Enter, then you choose Retry or Back; it is never retried automatically. A key that is already in memory,
+or comes from a variable or a key file, is used without asking.
+
+The value is shown in a view of its own, one at a time, and is removed from the screen when the view is closed with Enter or Esc (it also closes when the key's time to live runs out).
+It is never queued and never printed: it is drawn only on the editor's own screen, so it does not end up in the scrollback. Values are shown for display only: control characters
+are replaced.
 
 ## Development
 

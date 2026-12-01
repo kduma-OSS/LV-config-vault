@@ -8,6 +8,7 @@ declare(strict_types=1);
  *   CONFIRM  asks to insert the device first (yes = go on, no/fail = skip the device and fail)
  *   REASK    asks for the PIN once more (with "Second question. " in front) after a failed first question instead of giving up
  *   SLOW     after the right PIN (123456) it stays silent for FAKE_PLUGIN_SLEEP seconds (a device waiting for a touch)
+ *   LOCKED   a wrong PIN was the last try: "0 tries remaining" instead of 2
  * It asks for the PIN (re-asking with "PIN was too short." below 6 characters); the right PIN yields file-key 0 carrying FAKE_PLUGIN_KEY,
  * any other makes it send "error internal" like the real plugin.
  */
@@ -93,7 +94,7 @@ while (true) {
 }
 
 if ($answer['body'] !== '123456') {
-    $fail('Invalid PIN (2 tries remaining before it is blocked)');
+    $fail(sprintf('Invalid PIN (%d tries remaining before it is blocked)', str_contains($identity, 'LOCKED') ? 0 : 2));
 }
 
 if (str_contains($identity, 'SLOW')) {
