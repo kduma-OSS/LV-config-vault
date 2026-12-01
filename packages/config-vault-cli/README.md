@@ -400,6 +400,7 @@ private key is sent to the browser.
 - `--reveal` allows revealing single secrets one at a time in the browser. It needs the private key, found like everywhere else, including key commands, which run in the
   background (see [below](#key-commands-pin-and-yubikey-in-the-browser)); it prints a warning when on. `--key-ttl` is the number of minutes the key stays in memory after the
   last reveal (1 to 1440, default 5).
+- Signing is on by default: after a save the editor offers to sign what the save made unsigned (see [Signing in the web editor](#signing-in-the-web-editor)). `--no-sign` switches it off.
 - The editor sends an in-memory page key in the `X-Vault-Page` header alongside its session cookie on every API request, including CSV downloads. After refreshing the tab,
   restart `config-vault edit` and open the new URL.
 
@@ -480,6 +481,19 @@ the editor. A layer that cannot be read is a column with `editable = false` and 
   again, every file is staged in a temporary file and then renamed; when a rename fails the files already replaced are restored and the save fails with "nothing was saved". Concurrent saves are serialised by the lock,
   the later one gets a 409. The UI saves exactly the changes that the shown preview was made from: any change of the queue after the preview closes it and requires a new preview.
 
+### Signing in the web editor
+
+With the default `--no-sign` unset, `config-vault edit` tracks the signature state of every environment (`vault/{env}.sig`, see the signing section above) and makes signing the obvious next step after editing.
+
+- After a successful save that left environments unsigned, a dialog says "Saved. dev, prod are now unsigned" with the environments ticked and **Sign now** / **Later**. Signing is an offer, never automatic.
+- A banner under the problems box lists the unsigned environments and their state, with a **Sign** button. It is hidden when everything is good. **Sign** is disabled while changes are queued ("Save or discard your pending changes first").
+- Environments that this session's save made unsigned are signed by default. Environments that were not validly signed when the editor opened need an explicit tick: review `git diff vault/` before you vouch for them.
+- With `VAULT_SIGNING_PUBLIC_KEYS` set the states are verified. Without it the banner says "unverified — set VAULT_SIGNING_PUBLIC_KEYS to verify": only the hash in the `.sig` is compared, which anyone can forge, so nothing is shown as signed.
+- The signing key comes from `VAULT_SIGNING_KEY`, `VAULT_SIGNING_KEY_COMMAND`, `vault/signing.key` or `vault/signing.key.age`. A key command or age envelope that asks for a PIN or a touch uses the same unlock dialog as reveal ("Unlocking the signing key"). Without a key source the banner says why. The key is forgotten right after each sign and when the editor stops; it has no TTL. It shares the one key-job slot with reveal (`409 key_busy` while the other unlocks).
+- The client sends the manifest hash it showed per environment; the server recomputes it under the vault lock and answers 409 `conflict` if the vault changed meanwhile (the editor reloads). Environments with `check` problems are refused (422). One signing touch signs every selected environment; the result reads "Signed dev, prod as ab12cd34 — Commit vault/dev.sig, vault/prod.sig".
+- Quitting with environments left unsigned by your save asks first.
+- The sign and key routes use the same capability token (`X-Vault-Reveal`) as reveal; it is issued when reveal or signing is on. With `--no-sign` and no `--reveal` it is not issued and `POST /api/sign` is a 404.
+
 ### Reveal (opt-in)
 
 The reveal path is the single place that decrypts one cell; the web editor and the terminal UI (`tui --reveal`) both use it. It accepts only a column of the matrix (never `default`),
@@ -539,11 +553,12 @@ All routes in the table require the session cookie and the `X-Vault-Page` header
 
 | Route | Description |
 | --- | --- |
-| `GET /api/matrix` | `{csrf, vault, matrix, problems, idleSeconds, reveal, revealKey?}` (the UI pings every `min(60, max(5, idleSeconds/3))` s while changes are queued); the matrix columns carry the etag of their file and `matrix.layout.etags` lists the etag of every layer file; `revealKey` only in the first response, with reveal |
+| `GET /api/matrix` | `{csrf, vault, matrix, problems, idleSeconds, reveal, revealKey?, signatures?}` (the UI pings every `min(60, max(5, idleSeconds/3))` s while changes are queued); the matrix columns carry the etag of their file and `matrix.layout.etags` lists the etag of every layer file; `revealKey` only in the first response, with reveal or signing; `signatures` (absent with `--no-sign`) is `{enabled, canSign, cannotSignReason, verified, envs: {env: {status, good, sessionStale, sha256, signedBy, message}}, attention: {session, preexisting}}` |
 | `GET /api/export.csv` | the matrix as CSV (see above) |
+| `POST /api/sign` | signing only; body `{envs, expected: {env: sha256}, confirmPreexisting?, pending?}` + header `X-Vault-Reveal` -> `200 {signed, kid, commit, signatures}`; `202 {pending, job, env: "signing.key"}` when the key needs an unlock (poll `/api/key/status`, answer through `/api/key/answer`, post again); 409 `conflict` (the vault changed) or `key_busy`; 422 `{error: "invalid", messages}` (pending changes, pre-existing environments without `confirmPreexisting`, check problems, no key) |
 | `POST /api/reveal` | reveal only; body `{column, name, disabled?}` + header `X-Vault-Reveal` -> `{column, name, value, notUtf8?}` (`notUtf8`: the plaintext is not valid UTF-8 and `value` shows U+FFFD in place of those bytes) |
 | `POST /api/preview` | body `{etags, changes}` -> `{files: [{file, diff}], problems}` |
-| `POST /api/save` | same body -> `{saved, matrix}`; 409 `{error: "conflict", files}`; 422 `{error: "invalid", messages}` |
+| `POST /api/save` | same body -> `{saved, matrix, signatures?}`; 409 `{error: "conflict", files}`; 422 `{error: "invalid", messages}` |
 | `GET /api/ping` | keep-alive: empty `204`; counts as activity. The UI calls it every 60 s while changes are queued (and the tab is visible) and warns when the server stops answering |
 | `POST /api/quit` | `{}` and the server stops |
 
