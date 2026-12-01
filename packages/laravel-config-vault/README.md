@@ -294,7 +294,7 @@ Servers and CI only hold the **public** keys (`VAULT_SIGNING_PUBLIC_KEYS`) and c
 - Off by default: with `VAULT_SIGNATURE_MODE` unset nothing is read or checked, and a vault without signing files keeps working.
 - Verification costs a parse of every layer of the environment and one Ed25519 verification per boot. With cached config nothing is verified at request time, so run `config:cache` in production (the check then runs once, when the cache is built).
 - `enforce` with an empty or invalid `VAULT_SIGNING_PUBLIC_KEYS` fails closed (`no trusted signing keys`).
-- The `kid` in the file is only a label for people: every signature is tried under every trusted key, so rotating signers means adding the new key to the anchor, re-signing, then removing the old key.
+- The `kid` in the file is only a label for people: every signature is tried under every trusted key, so rotating signers means adding the new key to the anchor (keeping the old one), re-signing and deploying everywhere, and only then removing the old key; removing it earlier makes enforcing servers reject the release that is still live.
 
 Consequences worth knowing:
 

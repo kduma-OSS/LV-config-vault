@@ -231,8 +231,13 @@ It resolves the key through the usual sources (a YubiKey may ask for a PIN or to
   `config-vault access init signing.key name=age1...`.
 - It refuses to overwrite an existing `signing.key` or `signing.key.age` without `--force`, which asks first. `--force` with an existing envelope needs `--wrap-age` again.
 - `--rewrap --wrap-age=...` re-encrypts the current seed for a new recipient set (the key itself does not change), `--public` prints only the base64 public key and a newline on stdout (`VAULT_SIGNING_PUBLIC_KEYS="$(config-vault keys signing.key --public)"`; anything else it says goes to stderr).
-- `--rotate` is refused: nothing is encrypted with the signing key. To replace it: `keys signing.key --force`, add the new public key to `VAULT_SIGNING_PUBLIC_KEYS` next to the old one and deploy,
-  remove the old key from it, then `config-vault sign --all` and commit the `vault/*.sig` files. Until then the old signatures verify only under the old key.
+- `--rotate` is refused: nothing is encrypted with the signing key. To replace it, in this order (the old public key leaves the anchor **last**, otherwise enforcing servers reject the release that is live in between):
+  1. `keys signing.key --force` (with `--wrap-age` again for a wrapped key); `keys signing.key --public` prints the new public key.
+  2. Add the new public key to `VAULT_SIGNING_PUBLIC_KEYS` **next to the old one** and deploy that setting.
+  3. `config-vault sign --all`, commit the `vault/*.sig` files (and, for a wrapped key, `signing.key.age`, `signing.key.recipients.json` and `signing.key.recipients.signature`) and deploy the release everywhere.
+  4. Only when every server runs the re-signed release, remove the old public key from `VAULT_SIGNING_PUBLIC_KEYS`.
+- Two copies of a key (a plain `signing.key` next to `signing.key.age`) are compared by their full public keys. A re-wrap refuses to overwrite the envelope when it cannot read it here to confirm that the plain copy is the same key: set up the age identity, or delete the stale copy deliberately.
+- Two processes that start the same change cannot both win: the key files are checked again under the lock and a change made in between aborts the command with nothing written (run it again). The files of one change (envelope, manifest, recipients signature, plain key) are written together and put back when one of them cannot be written.
 
 ## Named recipients
 
