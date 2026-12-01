@@ -9,6 +9,7 @@ use Dotenv\Parser\Entry;
 use Dotenv\Parser\Parser;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\LineKind;
+use KDuma\ConfigVault\Layout\Layout;
 
 final readonly class Vault
 {
@@ -73,6 +74,13 @@ final readonly class Vault
     public function exists(): bool
     {
         return (glob($this->directory.'/*.env') ?: []) !== [] || (glob($this->directory.'/*.public.key') ?: []) !== [];
+    }
+
+    public const string LAYOUT_FILE = 'layout.json';
+
+    public function layout(): Layout
+    {
+        return Layout::read($this->directory.'/'.self::LAYOUT_FILE);
     }
 
     /** The committed vault settings (public prefixes and allowed references); not a layer. */
@@ -358,7 +366,7 @@ final readonly class Vault
 
         $paths = glob($this->directory.'/*.env') ?: [];
         sort($paths);
-        $problems = $config->problems;
+        $problems = [...$config->problems, ...$this->layout()->problems];
 
         if ($this->exists() && ($missing = $this->missingGitignorePatterns()) !== []) {
             $problems[] = sprintf('Vault: vault/.gitignore is missing or lacks %s; private keys could be committed (generating the keys of the environment creates it).', implode(', ', $missing));

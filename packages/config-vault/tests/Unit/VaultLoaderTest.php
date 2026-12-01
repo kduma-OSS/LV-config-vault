@@ -7,6 +7,7 @@ use Dotenv\Parser\Parser;
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
 use Dotenv\Repository\RepositoryInterface;
+use KDuma\ConfigVault\Exporter;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
@@ -195,3 +196,55 @@ it('decrypts a value moved between the base and the variant layer', function ():
 
     expect($this->repo->get('SECRET'))->toBe('moved');
 });
+
+it('loads and exports the same effective definition before and after a layout-only edit', function (array $parked, array $expected): void {
+    $name = 'VITE_FEATURE';
+    $layers = ['default.env' => 'shared', 'production.env' => 'base', 'production.web.env' => 'variant'];
+    foreach ($layers as $file => $value) {
+        $marker = in_array($value, $parked, true) ? '#~ ' : '';
+        $layers[$file] = $marker.$name.'='.$value."\n";
+        ($this->write)($file, $layers[$file]);
+    }
+
+    $layers['qa.env'] = '';
+    ($this->write)('qa.env', '');
+
+    $vault = new Vault($this->dir);
+    $snapshot = static function (string $column) use ($vault, $name): array {
+        $env = $column === 'qa' ? 'qa' : 'production';
+        $variant = $column === 'web' ? 'web' : null;
+        $repo = vaultRepo();
+        $loaded = (new VaultLoader($vault, $repo))->load($env, $variant);
+        $exporter = new Exporter($vault, new KeyResolver($vault->directory(), static fn (): ?string => null));
+        $json = $exporter->render($env, $variant, format: 'json');
+        $public = $exporter->render($env, $variant, format: 'json', public: true);
+
+        return [$loaded, $repo->get($name), $json, $public];
+    };
+
+    $before = [];
+    foreach ($expected as $column => $value) {
+        $before[$column] = $snapshot($column);
+        [$loaded, $effective, $json, $public] = $before[$column];
+        $exported = $value === null ? [] : [$name => $value];
+
+        expect($loaded)->toBe($value === null ? [] : [$name])
+            ->and($effective)->toBe($value)
+            ->and(json_decode($json, true))->toBe($exported)
+            ->and(json_decode($public, true))->toBe($exported);
+    }
+
+    ($this->write)('layout.json', '{"version":1,"sections":[{"name":"Features","items":[{"group":"Web","items":[{"key":"VITE_FEATURE","description":"Feature setting"}]}]}]}');
+    expect($vault->layout()->problems)->toBe([]);
+    foreach (array_keys($expected) as $column) {
+        expect($snapshot($column))->toBe($before[$column]);
+    }
+    foreach ($layers as $file => $contents) {
+        expect(file_get_contents($this->dir.'/'.$file))->toBe($contents);
+    }
+})->with([
+    'parked variant inherits the base' => [['variant'], ['base' => 'base', 'web' => 'base', 'qa' => 'shared']],
+    'parked base inherits default while the variant keeps its value' => [['base'], ['base' => 'shared', 'web' => 'variant', 'qa' => 'shared']],
+    'parked default leaves active base and variant definitions' => [['shared'], ['base' => 'base', 'web' => 'variant', 'qa' => null]],
+    'all definitions parked omit the name completely' => [['shared', 'base', 'variant'], ['base' => null, 'web' => null, 'qa' => null]],
+]);
