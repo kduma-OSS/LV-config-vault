@@ -278,11 +278,22 @@ final readonly class Recipients
 
     /** Whether the envelope matches the manifest, null when consistent. Needs no key.
      *
+     * The label parameters name the files in messages for a key that is not an environment's decryption key (the signing key):
+     * they default to "{env}.decrypt.key.age", "{env}.recipients.json" and `config-vault access sync {env}`.
+     *
+     * @param  string|null  $envelopeFile  basename of the envelope as shown in messages
+     * @param  string|null  $recipientsFile  basename of the manifest as shown in messages
+     * @param  string|null  $syncTarget  the argument of `config-vault access sync`
+     *
      * @internal shared with {@see Vault::check()} */
-    public static function consistencyProblem(string $env, Recipients $recipients, string $envelopePath): ?string
+    public static function consistencyProblem(string $env, Recipients $recipients, string $envelopePath, ?string $envelopeFile = null, ?string $recipientsFile = null, ?string $syncTarget = null): ?string
     {
+        $envelopeFile ??= $env.'.decrypt.key.age';
+        $recipientsFile ??= $env.'.recipients.json';
+        $syncTarget ??= $env;
+
         if (! is_file($envelopePath)) {
-            return sprintf('Vault: %s.recipients.json exists but %s.decrypt.key.age does not (run `config-vault access sync %s`, or init again after deleting the manifest).', $env, $env, $env);
+            return sprintf('Vault: %s exists but %s does not (run `config-vault access sync %s`, or init again after deleting the manifest).', $recipientsFile, $envelopeFile, $syncTarget);
         }
 
         $envelope = (string) file_get_contents($envelopePath);
@@ -290,7 +301,7 @@ final readonly class Recipients
         $stanzaMismatch = false;
 
         if (self::hashOf($envelope) !== $recipients->envelopeSha256()) {
-            $problems[] = sprintf('%s.decrypt.key.age changed outside config-vault access (hash mismatch with %s.recipients.json)', $env, $env);
+            $problems[] = sprintf('%s changed outside config-vault access (hash mismatch with %s)', $envelopeFile, $recipientsFile);
         }
 
         // Always checked, never masked by the hash: the hash does not cover the manifest, someone may have edited only the list.
@@ -299,7 +310,7 @@ final readonly class Recipients
 
         if ($stanzas !== null && $stanzas !== $recipients->count()) {
             $stanzaMismatch = true;
-            $problems[] = sprintf('%s.decrypt.key.age is wrapped for %d recipient(s), but %s.recipients.json lists %d', $env, $stanzas, $env, $recipients->count());
+            $problems[] = sprintf('%s is wrapped for %d recipient(s), but %s lists %d', $envelopeFile, $stanzas, $recipientsFile, $recipients->count());
         }
 
         if ($problems === []) {
@@ -309,8 +320,8 @@ final readonly class Recipients
         // A different number of recipients means the list was edited (or the envelope replaced): re-wrapping would
         // grant access to whatever the list says, so the advice is to review first, not to sync.
         return 'Vault: '.implode('; ', $problems).($stanzaMismatch
-            ? sprintf('. Review vault/%s.recipients.json and its git history (git log -p) before any re-wrap; it may have been edited to add someone.', $env)
-            : sprintf('; review the change, then run `config-vault access sync %s`.', $env));
+            ? sprintf('. Review vault/%s and its git history (git log -p) before any re-wrap; it may have been edited to add someone.', $recipientsFile)
+            : sprintf('; review the change, then run `config-vault access sync %s`.', $syncTarget));
     }
 
     /**

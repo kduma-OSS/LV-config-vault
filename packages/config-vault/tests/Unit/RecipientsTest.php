@@ -172,4 +172,25 @@ describe('envelope consistency, with static age envelopes (no age binary needed)
         expect(Recipients::consistencyProblem('staging', Recipients::fromMap($this->map), $this->fixtures.'/nope.age'))
             ->toContain('staging.recipients.json exists but staging.decrypt.key.age does not')->toContain('config-vault access sync');
     });
+
+    it('keeps the default messages byte-identical', function (): void {
+        expect(Recipients::consistencyProblem('staging', Recipients::fromMap($this->map), $this->fixtures.'/nope.age'))
+            ->toBe('Vault: staging.recipients.json exists but staging.decrypt.key.age does not (run `config-vault access sync staging`, or init again after deleting the manifest).')
+            ->and(Recipients::consistencyProblem('staging', ($this->manifest)($this->map, $this->two), $this->envelopePath, null, null, null))->toBeNull()
+            ->and(Recipients::consistencyProblem('staging', ($this->manifest)($this->map, $this->two."\n"), $this->envelopePath))
+            ->toBe('Vault: staging.decrypt.key.age changed outside config-vault access (hash mismatch with staging.recipients.json); review the change, then run `config-vault access sync staging`.')
+            ->and(Recipients::consistencyProblem('staging', ($this->manifest)($this->map + ['mallory' => 'age1mmm'], $this->two), $this->envelopePath))
+            ->toBe('Vault: staging.decrypt.key.age is wrapped for 2 recipient(s), but staging.recipients.json lists 3. Review vault/staging.recipients.json and its git history (git log -p) before any re-wrap; it may have been edited to add someone.');
+    });
+
+    it('names the files of another key with the label parameters', function (): void {
+        $labels = ['signing.key.age', 'signing.key.recipients.json', 'signing.key'];
+
+        expect(Recipients::consistencyProblem('signing.key', Recipients::fromMap($this->map), $this->fixtures.'/nope.age', ...$labels))
+            ->toBe('Vault: signing.key.recipients.json exists but signing.key.age does not (run `config-vault access sync signing.key`, or init again after deleting the manifest).')
+            ->and(Recipients::consistencyProblem('signing.key', ($this->manifest)($this->map, $this->two."\n"), $this->envelopePath, ...$labels))
+            ->toBe('Vault: signing.key.age changed outside config-vault access (hash mismatch with signing.key.recipients.json); review the change, then run `config-vault access sync signing.key`.')
+            ->and(Recipients::consistencyProblem('signing.key', ($this->manifest)($this->map + ['mallory' => 'age1mmm'], $this->two), $this->envelopePath, ...$labels))
+            ->toBe('Vault: signing.key.age is wrapped for 2 recipient(s), but signing.key.recipients.json lists 3. Review vault/signing.key.recipients.json and its git history (git log -p) before any re-wrap; it may have been edited to add someone.');
+    });
 });
