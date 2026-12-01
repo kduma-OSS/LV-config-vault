@@ -20,6 +20,9 @@ final class MatrixModel
     /** @var array<string, MatrixRow> names of the matrix rows (PHP may turn the keys into ints; only isset() is used) */
     private array $rows = [];
 
+    /** @var ?\Closure(): ?string the signing part of the footer (null: nothing to say), set when signing is on */
+    private ?\Closure $signing = null;
+
     public function __construct(
         public private(set) Matrix $matrix,
         public readonly PendingChanges $queue = new PendingChanges,
@@ -92,6 +95,18 @@ final class MatrixModel
         return $this->queue->pending($column, $name) !== null || $this->queue->pendingComment($column, $name) !== null || $this->queue->disabledOperation($column, $name) !== null;
     }
 
+    /** Where the footer takes its "unsigned: dev, prod" part from (SignAction::footer(...)). */
+    public function showSigning(\Closure $signing): void
+    {
+        $this->signing = $signing;
+    }
+
+    /** Whether something needs signing (the Sign button is shown). */
+    public function needsSigning(): bool
+    {
+        return $this->signing !== null && ($this->signing)() !== null;
+    }
+
     /** The right part of the footer: the structure state, the queue and the filter. */
     public function footer(): string
     {
@@ -108,7 +123,10 @@ final class MatrixModel
             default => '',
         };
 
-        return ($count === 0 ? 'No pending changes' : $count.' pending change(s)')
+        $unsigned = $this->signing === null ? null : ($this->signing)();
+
+        return ($unsigned !== null ? $unsigned.' · ' : '')
+            .($count === 0 ? 'No pending changes' : $count.' pending change(s)')
             .$structure
             .($this->nav->missingIn !== null ? ' · missing in '.$this->nav->missingIn : '')
             .($this->nav->shownAll ? '' : ' · default + '.$this->nav->shownEnv);

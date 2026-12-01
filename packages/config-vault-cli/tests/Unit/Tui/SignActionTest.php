@@ -1,0 +1,309 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Editor\PromptBroker;
+use App\Editor\SigningSession;
+use App\Keys\AgeEnvelope;
+use App\Keys\AgeIdentities;
+use App\Keys\SigningKeyResolver;
+use App\Keys\UserConfig;
+use App\Matrix\VaultMatrix;
+use App\Tui\KeyAccess;
+use App\Tui\MatrixModel;
+use App\Tui\MatrixView;
+use App\Tui\Screen;
+use App\Tui\SignAction;
+use KDuma\ConfigVault\Signing\SigningKey;
+use KDuma\ConfigVault\Signing\TrustedKeys;
+use KDuma\ConfigVault\Vault;
+use Tests\Tui\Browser as B;
+use Tests\Tui\FakeAge;
+use Tests\Tui\TuiSession as S;
+use Tests\Tui\TuiVault;
+
+/*
+ * Signing in the full-screen editor: the real TuiEditor and App\Tui\SignAction over a SigningSession and a shared KeyAccess, on a
+ * FakeTty. The vault has the environments staging and production; "signed" means a .sig that verifies against the test key.
+ */
+
+afterEach(function (): void {
+    TuiVault::cleanup();
+    gc_collect_cycles();
+});
+
+/** @return array{s: S, session: SigningSession, key: SigningKey, dir: string, keys: SigningKeyResolver, access: ?KeyAccess} */
+function signRig(array $variables = [], array $signFirst = ['staging', 'production'], bool $verified = true, ?Closure $brokers = null, ?Closure $envelope = null, bool $sign = true, bool $keyInEnv = true): array
+{
+    $dir = TuiVault::seed([], ['production']);
+    $key = SigningKey::generate();
+    $variables = ($keyInEnv && $variables === [] ? ['VAULT_SIGNING_KEY' => $key->seed()] : $variables);
+    $keys = new SigningKeyResolver($dir, $envelope === null ? null : $envelope($dir), static fn (string $name): ?string => $variables[$name] ?? null, 20);
+    $vault = new Vault($dir);
+    $session = new SigningSession($vault, $verified ? TrustedKeys::fromString($key->publicKey()) : null, new SigningKeyResolver($dir, null, static fn (string $name): ?string => $name === 'VAULT_SIGNING_KEY' ? $key->seed() : null));
+
+    if ($signFirst !== []) {
+        $session->sign($signFirst, array_map(static fn (array $state): string => (string) $state['sha256'], array_intersect_key($session->states(), array_flip($signFirst))));
+    }
+
+    // the session of the editor: what is good now is the baseline
+    $session = new SigningSession($vault, $verified ? TrustedKeys::fromString($key->publicKey()) : null, $keys);
+    $session->open();
+    $rig = ['session' => $session, 'key' => $key, 'dir' => $dir, 'keys' => $keys, 'access' => null];
+    $rig['s'] = new S($dir, sign: $sign ? static function (Screen $screen) use (&$rig, $session, $keys, $brokers): SignAction {
+        $rig['access'] = new KeyAccess($screen, static fn ($target): string => 'Unlocking '.$target->displayName().' on the terminal.', null, $brokers ?? static fn (): ?PromptBroker => null);
+
+        return new SignAction($session, $rig['access'], $keys);
+    } : null);
+
+    return $rig;
+}
+
+/** Keys that queue a value and save it (the review, then Yes). */
+function signSave(S $s, string $value = 'smtp.changed.test'): array
+{
+    return [...signTypeValue($s, 'MAIL_HOST', 'staging', $value), S::SAVE, B::ENTER, ...S::YES];
+}
+
+/** Keys that set a plain value through the cell panel. */
+function signTypeValue(S $s, string $name, string $column, string $value): array
+{
+    return [...$s->open($name, $column), ...S::choose('plain value'), S::CTRL_U, $value, B::ENTER];
+}
+
+/** The state of $env: good, signed by this key. */
+function signedOk(array $rig, string $env): bool
+{
+    return $rig['session']->states()[$env]['good'];
+}
+
+/** No in the offer after a save (its default is Yes). */
+const SIGN_NO = [B::UP, B::ENTER];
+
+it('offers to sign after a save, signs the environments the save made unsigned and shows the commit hint', function (): void {
+    $rig = signRig();
+    $s = $rig['s'];
+    $s->keys(signSave($s), $s->snap($offer), B::ENTER, $s->snap($done), S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($offer)->toContain('staging is now unsigned. Sign now? [Y/n]')
+        ->and($done)->toContain('Signed staging as '.substr($rig['key']->keyId(), 0, 8).' — Commit vault/staging.sig')
+        ->and(signedOk($rig, 'staging'))->toBeTrue()
+        ->and($rig['session']->attention())->toBe(['session' => [], 'preexisting' => []])
+        ->and($s->tty->suspends())->toBe(0);
+});
+
+it('says to press V when the offer is declined, shows the state in the footer, and V signs later', function (): void {
+    $rig = signRig();
+    $s = $rig['s'];
+    $s->keys(signSave($s), SIGN_NO, $s->snap($declined), $s->step(function (S $s) use (&$footer): void {
+        $footer = $s->screen();
+    }), S::SIGN, $s->snap($done), S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($declined)->toContain('Press V to sign later')
+        ->and($declined)->toContain('unsigned: staging · No pending changes')
+        ->and($done)->toContain('Signed staging as')
+        ->and($done)->not->toContain('unsigned: staging');
+});
+
+it('shows (unverified) in the footer without a trust anchor and never calls anything signed there', function (): void {
+    $rig = signRig(['VAULT_SIGNING_KEY' => 'x'], ['staging'], verified: false);
+    $s = $rig['s'];
+    $s->keys($s->snap($footer), S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($rig['session']->verified())->toBeFalse()
+        ->and($footer)->toContain('unsigned: production (unverified)');
+});
+
+it('has a clickable Sign button in the footer only while something needs signing', function (): void {
+    $rig = signRig(signFirst: []);
+    $model = new MatrixModel(VaultMatrix::build(new Vault($rig['dir'])));
+    $labels = static fn (): array => array_column((new MatrixView($model))->footerButtons(), 'label');
+
+    expect($labels())->not->toContain('sign');
+
+    $model->showSigning(static fn (): string => 'unsigned: staging');
+
+    expect($labels())->toContain('sign')
+        ->and($model->footer())->toStartWith('unsigned: staging · ');
+
+    $model->showSigning(static fn (): ?string => null);
+
+    expect($labels())->not->toContain('sign')->and($model->footer())->not->toContain('unsigned');
+});
+
+it('shows the Sign button in the footer and presses V when it is clicked', function (): void {
+    $rig = signRig(signFirst: ['production']);
+    $s = new S($rig['dir'], mouse: true, sign: static fn (Screen $screen): SignAction => new SignAction($rig['session'], new KeyAccess($screen, static fn ($t): string => 'x', null, static fn (): ?PromptBroker => null), $rig['keys']));
+    $s->keys($s->snap($footer), S::QUIT, ...S::YES);
+
+    expect($s->run())->toBeIn([0, 1])
+        ->and($footer)->toContain('V sign');
+});
+
+it('signs from the Actions menu and from the footer button', function (): void {
+    $rig = signRig(signFirst: ['staging', 'production']);
+    $s = $rig['s'];
+    // nothing to sign: both ways say so
+    $s->keys(S::SIGN, $s->snap($first), "\t", ...S::choose('Sign'));
+    $s->keys($s->snap($second), S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($first)->toContain('Everything is signed.')
+        ->and($second)->toContain('Everything is signed.');
+
+    $rig = signRig();
+    $s = $rig['s'];
+    $s->keys(signSave($s), SIGN_NO, "\t", S::choose('Sign'), $s->snap($done), S::QUIT);
+
+    expect($s->run())->toBe(0)->and($done)->toContain('Signed staging as');
+});
+
+it('refuses with pending changes and does nothing', function (): void {
+    $rig = signRig();
+    $s = $rig['s'];
+    $s->keys(signSave($s), SIGN_NO, signTypeValue($s, 'MAIL_HOST', 'staging', 'again'), S::SIGN, $s->snap($refused), S::QUIT, ...S::YES, ...S::YES);
+
+    $s->run();
+
+    expect($refused)->toContain('Save or discard your pending changes first')
+        ->and(signedOk($rig, 'staging'))->toBeFalse();
+});
+
+it('shows the reason when there is no signing key source', function (): void {
+    $rig = signRig(variables: ['SOMETHING' => 'else']);
+    $s = $rig['s'];
+    $s->keys(signSave($s), $s->snap($offerless), S::SIGN, $s->snap($reason), S::QUIT, ...S::YES);
+
+    expect($s->run())->toBe(0)
+        ->and($offerless)->not->toContain('Sign now?')
+        ->and($reason)->toContain('No signing key: set VAULT_SIGNING_KEY');
+});
+
+it('asks before signing environments that were already unsigned when the editor opened', function (): void {
+    $rig = signRig(signFirst: ['staging']);
+    $s = $rig['s'];
+    // sign now: the offer is declined, so staging is session-unsigned, production pre-existing
+    $s->keys(signSave($s), SIGN_NO, S::SIGN, $s->snap($warning), B::ENTER, $s->snap($ask), B::ENTER, $s->snap($declined), S::QUIT);
+    // the confirm defaults to No: Enter declines
+
+    expect($s->run())->toBe(0)
+        ->and($warning)->toContain('production was not validly signed before you opened the editor;')->toContain('review `git diff vault/` first.')
+        ->and($ask)->toContain('Sign production as well?')
+        ->and($declined)->toContain('Signed staging as')->and($declined)->not->toContain('staging, production as')
+        ->and(signedOk($rig, 'production'))->toBeFalse();
+
+    $rig = signRig(signFirst: ['staging']);
+    $s = $rig['s'];
+    $s->keys(signSave($s), SIGN_NO, S::SIGN, B::ENTER, S::YES, $s->snap($done), S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($done)->toContain('Signed staging, production as')->toContain('Commit vault/staging.sig, vault/production.sig')
+        ->and(signedOk($rig, 'production'))->toBeTrue();
+});
+
+it('signs only the pre-existing environments after the confirmation when this session changed nothing', function (): void {
+    $rig = signRig(signFirst: ['staging']);
+    $s = $rig['s'];
+    $s->keys(S::SIGN, B::ENTER, $s->snap($ask), S::YES, $s->snap($done), S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($ask)->toContain('Sign production as well?')
+        ->and($done)->toContain('Signed production as')
+        ->and(signedOk($rig, 'production'))->toBeTrue();
+});
+
+it('says the vault changed when it changes while the key is being unlocked, and signs nothing', function (): void {
+    // the key command rewrites staging.env while the PIN would be asked
+    $dir = TuiVault::seed([], ['production']);
+    $key = SigningKey::generate();
+    $variables = ['VAULT_SIGNING_KEY_COMMAND' => 'echo ZZ=1 >> '.escapeshellarg($dir.'/staging.env').'; printf %s '.escapeshellarg($key->seed())];
+    $keys = new SigningKeyResolver($dir, null, static fn (string $name): ?string => $variables[$name] ?? null, 20);
+    $session = new SigningSession(new Vault($dir), TrustedKeys::fromString($key->publicKey()), $keys);
+    $session->open();
+    $s = new S($dir, sign: static fn (Screen $screen): SignAction => new SignAction($session, new KeyAccess($screen, static fn ($t): string => 'Unlocking '.$t->displayName(), null, static fn (): ?PromptBroker => null), $keys));
+    $s->keys(S::SIGN, B::ENTER, S::YES, $s->snap($changed), S::QUIT);
+
+    // staging is pre-existing here (nothing was signed): confirm both
+    expect($s->run())->toBe(0)
+        ->and($s->tty->suspends())->toBe(1)
+        ->and($changed)->toContain('The vault changed; review and sign again.')
+        ->and($session->states()['staging']['good'])->toBeFalse()
+        ->and(is_file($dir.'/staging.sig'))->toBeFalse();
+});
+
+it('unlocks the signing key through a key command on the normal screen with the signing hint', function (): void {
+    $dir = TuiVault::seed([], ['production']);
+    $key = SigningKey::generate();
+    $keys = new SigningKeyResolver($dir, null, static fn (string $name): ?string => $name === 'VAULT_SIGNING_KEY_COMMAND' ? 'printf %s '.escapeshellarg($key->seed()) : null, 20);
+    $session = new SigningSession(new Vault($dir), TrustedKeys::fromString($key->publicKey()), $keys);
+    $session->open();
+    $s = new S($dir, sign: static fn (Screen $screen): SignAction => new SignAction($session, new KeyAccess($screen, static fn ($t): string => 'Unlocking '.$t->displayName().' on the terminal.', null, static fn (): ?PromptBroker => null), $keys));
+    $s->keys(S::SIGN, B::ENTER, S::YES, $s->snap($done), S::QUIT);
+    $s->run();
+
+    expect($s->tty->printed())->toContain('Unlocking the signing key on the terminal.')
+        ->and($keys->isResolved())->toBeFalse(); // forgotten right after
+});
+
+it('asks the PIN of the signing key in the editor\'s unlock panel (the age envelope) and forgets the key', function (): void {
+    FakeAge::start();
+
+    try {
+        $age = FakeAge::current();
+        $dir = TuiVault::seed([], ['production']);
+        $key = SigningKey::generate();
+        $age->install('AGE-PLUGIN-FAKE-1PIN', $key->seed(), 2.0);
+        file_put_contents($dir.'/signing.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\n");
+        file_put_contents($dir.'/.gitignore', file_get_contents($dir.'/.gitignore')."signing.key\n");
+        $envelope = new AgeEnvelope($dir, new AgeIdentities(new UserConfig(static fn (string $k): ?string => $k === 'XDG_CONFIG_HOME' ? $age->xdg() : null)), 120);
+        $keys = new SigningKeyResolver($dir, $envelope, static fn (string $name): ?string => null, 20);
+        $session = new SigningSession(new Vault($dir), TrustedKeys::fromString($key->publicKey()), $keys);
+        $session->open();
+        $made = null;
+        $s = new S($dir, sign: static function (Screen $screen) use ($session, $keys, $age, &$made): SignAction {
+            $made = new KeyAccess($screen, static fn ($t): string => 'Unlocking '.$t->displayName().' on the terminal.', null, $age->brokers());
+
+            return new SignAction($session, $made, $keys);
+        });
+        $s->keys(S::SIGN, B::ENTER, S::YES, S::waitFor('Enter PIN'), $s->snap($prompt), '123456', B::ENTER, S::waitFor('Signed'), $s->snap($done), S::QUIT);
+
+        expect($s->run())->toBe(0)
+            ->and($s->tty->suspends())->toBe(0)
+            ->and($prompt)->toContain('Unlocking signing.key')
+            ->and($done)->toContain('Signed ')
+            ->and($keys->isResolved())->toBeFalse()
+            ->and($session->states()['staging']['good'])->toBeTrue();
+    } finally {
+        FakeAge::stop();
+    }
+});
+
+it('asks before quitting while this session\'s save is unsigned, after the pending-changes question', function (): void {
+    $rig = signRig();
+    $s = $rig['s'];
+    $s->keys(signSave($s), SIGN_NO, S::QUIT, $s->snap($ask), B::ENTER, $s->snap($stay), S::QUIT, ...S::YES);
+
+    expect($s->run())->toBe(0)
+        ->and($ask)->toContain('staging is unsigned since your save; quit anyway?')
+        ->and($stay)->toContain('Press V to sign');
+
+    // pre-existing envs alone do not block quitting
+    $rig = signRig();
+    $s = $rig['s'];
+    $s->keys(S::QUIT);
+
+    expect($s->run())->toBe(0);
+});
+
+it('has no signing with --no-sign: no offer, no footer state, V says so', function (): void {
+    $rig = signRig(sign: false);
+    $s = $rig['s'];
+    $s->keys(signSave($s), $s->snap($saved), S::SIGN, $s->snap($off), S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($saved)->not->toContain('Sign now?')->and($saved)->not->toContain('unsigned:')
+        ->and($off)->toContain('Signing is off');
+});

@@ -53,15 +53,21 @@ final class TuiEditor
     /**
      * @param  \Closure(SavePlan, array<string, ?string>, ChangeSet): (SaveResult|list<string>)  $persist  writes the plan (TuiCommand::persist())
      * @param  ?\Closure(string, string, ?string, bool): void  $reveal  reveals one secret: column, name, environment of the column; null: no reveal action
+     * @param  ?SignAction  $sign  signs after editing (the V key, the offer after a save, the footer state); null: signing is off
      */
     public function __construct(
         private readonly Screen $screen,
         private readonly Vault $vault,
         private readonly \Closure $persist,
         private readonly ?\Closure $reveal = null,
+        private readonly ?SignAction $sign = null,
     ) {
         $this->model = new MatrixModel(VaultMatrix::build($vault));
         $this->view = new MatrixView($this->model);
+
+        if ($sign !== null) {
+            $this->model->showSigning($sign->footer(...));
+        }
     }
 
     /** The matrix, the queue and the cursor the editor works on. */
@@ -114,6 +120,7 @@ final class TuiEditor
                         MatrixView::UNDO => $this->undoPending(),
                         MatrixView::DISCARD => $this->confirmDiscard(),
                         MatrixView::SAVE => $this->review(),
+                        MatrixView::SIGN => $this->signNow(),
                         MatrixView::QUIT, MatrixView::INTERRUPT => $this->confirmQuit(),
                         default => false,
                     };
@@ -137,23 +144,61 @@ final class TuiEditor
         }
     }
 
+    /** The V key: signs the environments this session changed (SignAction). */
+    private function signNow(): bool
+    {
+        if ($this->sign === null) {
+            $this->screen->status('Signing is off in this session (--no-sign).');
+        } else {
+            $this->sign->run($this->screen, ! $this->model->queue->isEmpty());
+        }
+
+        return false;
+    }
+
     private function confirmQuit(): bool
     {
         $queue = $this->model->queue;
 
         if ($queue->isEmpty()) {
-            return true;
+            return $this->confirmUnsigned();
         }
 
         try {
             if ($this->screen->confirm(sprintf('Discard %d pending change(s) and quit?', $queue->count()))) {
-                return true;
+                return $this->confirmUnsigned();
             }
         } catch (TuiCancelled) {
         }
 
         $this->armed = true;
         $this->screen->status('Press Ctrl+C again to discard the changes and quit.');
+
+        return false;
+    }
+
+    /** Quitting with environments this session's save made unsigned asks first (the pending-changes question comes before). */
+    private function confirmUnsigned(): bool
+    {
+        if ($this->sign === null) {
+            return true;
+        }
+
+        $this->sign->refresh();
+        $envs = $this->sign->sessionUnsigned();
+
+        if ($envs === []) {
+            return true;
+        }
+
+        try {
+            if ($this->screen->confirm(sprintf('%s %s unsigned since your save; quit anyway?', implode(', ', $envs), count($envs) === 1 ? 'is' : 'are'))) {
+                return true;
+            }
+        } catch (TuiCancelled) {
+        }
+
+        $this->screen->status('Press V to sign.');
 
         return false;
     }
@@ -1062,8 +1107,34 @@ final class TuiEditor
         $queue->discard();
         $this->model->replace(VaultMatrix::build($this->vault));
         $this->screen->status('Saved: '.OutputSafe::clean(implode(', ', $saved)));
+        $this->offerToSign();
 
         return false;
+    }
+
+    /** After a save: this session's save made environments unsigned; offers to sign them now (an offer, never automatic). */
+    private function offerToSign(): void
+    {
+        if ($this->sign === null) {
+            return;
+        }
+
+        $this->sign->refresh();
+
+        if (! $this->sign->canOffer()) {
+            return;
+        }
+
+        try {
+            if ($this->screen->confirm($this->sign->offerQuestion().' [Y/n]', true)) {
+                $this->sign->run($this->screen, false);
+
+                return;
+            }
+        } catch (TuiCancelled) {
+        }
+
+        $this->screen->status('Press V to sign later.');
     }
 
     /** @param  list<string>  $messages */
@@ -1084,6 +1155,7 @@ final class TuiEditor
         if ($rejected !== []) {
             $this->problems($rejected);
         }
+        $this->sign?->refresh();
         $this->screen->status('Files changed on disk since they were read: '.OutputSafe::clean(implode(', ', $e->files)).'. Nothing was written. The vault is reloaded; your pending changes are kept, review them again.', Screen::ERROR);
     }
 

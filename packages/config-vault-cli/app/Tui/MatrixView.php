@@ -59,6 +59,8 @@ final class MatrixView implements FooterButtons
 
     public const string SAVE = 'save';
 
+    public const string SIGN = 'sign';
+
     public const string QUIT = 'quit';
 
     public const string INTERRUPT = 'interrupt';
@@ -96,6 +98,7 @@ final class MatrixView implements FooterButtons
         ['keys' => ['char:u'], 'label' => 'u', 'help' => 'Undo a pending change', 'action' => self::UNDO, 'menu' => 'Undo a pending change'],
         ['keys' => ['char:D'], 'label' => 'D', 'help' => 'Discard all pending changes', 'action' => self::DISCARD, 'menu' => 'Discard all pending changes'],
         ['keys' => ['char:s'], 'label' => 's', 'help' => 'Review the pending changes and save them', 'action' => self::SAVE, 'menu' => 'Review and save'],
+        ['keys' => ['char:V'], 'label' => 'V', 'help' => 'Sign the environments changed in this session', 'action' => self::SIGN, 'menu' => 'Sign'],
         ['keys' => ['char:q'], 'label' => 'q', 'help' => 'Quit (asks first when changes are pending)', 'action' => self::QUIT, 'menu' => 'Quit'],
         ['keys' => ['ctrl-c'], 'label' => 'Ctrl+C', 'help' => 'Quit; pressed again after a declined quit, discards and quits', 'action' => self::INTERRUPT, 'menu' => null],
         ['keys' => ['char:M'], 'label' => 'M', 'help' => 'Mouse on or off (while on, hold Shift to select text)', 'action' => null, 'menu' => 'Mouse on or off'],
@@ -390,10 +393,13 @@ final class MatrixView implements FooterButtons
 
     public function footerButtons(): array
     {
+        $sign = $this->model->needsSigning() ? [['key' => 'V', 'label' => 'sign', 'press' => new Key(Key::CHAR, 'V'), 'priority' => 2]] : [];
+
         return [
             ['key' => 'Enter', 'label' => 'open', 'press' => new Key(Key::ENTER), 'priority' => 3],
             ['key' => 'a', 'label' => 'add', 'press' => new Key(Key::CHAR, 'a'), 'priority' => 6],
             ['key' => 's', 'label' => 'save', 'press' => new Key(Key::CHAR, 's'), 'priority' => 2],
+            ...$sign,
             ['key' => 'u', 'label' => 'undo', 'press' => new Key(Key::CHAR, 'u'), 'priority' => 5],
             ['key' => 'D', 'label' => 'discard', 'press' => new Key(Key::CHAR, 'D'), 'priority' => 4],
             ['key' => '/', 'label' => 'find', 'press' => new Key(Key::CHAR, '/'), 'priority' => 7],

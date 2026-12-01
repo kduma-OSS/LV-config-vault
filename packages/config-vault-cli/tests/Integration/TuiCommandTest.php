@@ -2,11 +2,13 @@
 
 declare(strict_types=1);
 
+use App\Editor\SigningSession;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Env;
 use Illuminate\Support\Facades\Artisan;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Signing\SigningKey;
 use KDuma\ConfigVault\Vault;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Tests\Integration\VaultTestTuiCommand;
@@ -122,7 +124,9 @@ it('is registered as tui with --reveal and --key-ttl', function (): void {
         ->and($definition->getOption('key-ttl')->getDefault())->toBe('5')
         ->and($definition->hasOption('no-mouse'))->toBeTrue()
         ->and($definition->getOption('no-mouse')->acceptValue())->toBeFalse()
-        ->and($definition->hasOption('mouse'))->toBeFalse();
+        ->and($definition->hasOption('mouse'))->toBeFalse()
+        ->and($definition->hasOption('no-sign'))->toBeTrue()
+        ->and($definition->getOption('no-sign')->acceptValue())->toBeFalse();
 });
 
 it('starts with mouse reporting on and says once how to select text', function (): void {
@@ -353,4 +357,75 @@ it('restores the terminal before it prints the error of an exception in the sess
         ->and($output)->toContain('Vault: unexpected error (RuntimeException')
         ->and($writes)->not->toBe([])->and(in_array(true, $writes, true))->toBeFalse()
         ->and($tty->started())->toBeFalse();
+});
+
+/** Signing set up: a key and a trust anchor in the environment, staging signed before the editor opens. */
+function tuiSigning(): SigningKey
+{
+    $key = SigningKey::generate();
+    Env::getRepository()->set('VAULT_SIGNING_KEY', $key->seed());
+    Env::getRepository()->set('VAULT_SIGNING_PUBLIC_KEYS', $key->publicKey());
+    $session = SigningSession::fromContainer(app(Vault::class));
+    $session->sign(['staging'], [...array_map(static fn (array $state): string => (string) $state['sha256'], $session->states())]);
+
+    return $key;
+}
+
+/** Keys that change MAIL_HOST in staging and save it. */
+function tuiSaveKeys(): array
+{
+    return [...tuiOpen('MAIL_HOST', 'staging'), ...S::choose('plain value'), S::CTRL_U, 'smtp.changed.test', B::ENTER, S::SAVE, B::ENTER, ...S::YES];
+}
+
+it('signs by default, without --reveal: the offer after a save signs staging and no private key is resolved', function (): void {
+    tuiSeed();
+    $key = tuiSigning();
+    app()->forgetInstance(KeyResolver::class);
+    $tty = tuiTerminal(tuiSaveKeys(), B::ENTER, S::QUIT);
+
+    [$code, $output] = tuiRun();
+
+    expect($code)->toBe(0)
+        ->and($tty->transcript())->toContain('staging is now unsigned. Sign now? [Y/n]')
+        ->and($tty->transcript())->toContain('Signed staging as '.substr($key->keyId(), 0, 8).' — Commit vault/staging.sig')
+        ->and(SigningSession::fromContainer(app(Vault::class))->states()['staging']['good'])->toBeTrue()
+        ->and(app()->resolved(KeyResolver::class))->toBeFalse()
+        ->and(VaultTestTuiCommand::$accesses)->toHaveCount(1)
+        ->and($output)->not->toContain($key->seed());
+});
+
+it('does not sign with --no-sign: no offer, no footer state, no key access', function (): void {
+    tuiSeed();
+    tuiSigning();
+    $tty = tuiTerminal(tuiSaveKeys(), S::SIGN, S::QUIT);
+
+    [$code] = tuiRun(['--no-sign' => true]);
+
+    expect($code)->toBe(0)
+        ->and($tty->transcript())->toContain('Saved: staging.env')->and($tty->transcript())->toContain('Signing is off')
+        ->and($tty->transcript())->not->toContain('Sign now?')->not->toContain('unsigned:')
+        ->and(VaultTestTuiCommand::$accesses)->toBe([])
+        ->and(SigningSession::fromContainer(app(Vault::class))->states()['staging']['good'])->toBeFalse();
+});
+
+it('shares one key access between the reveal and the signing: one job slot for every key', function (): void {
+    $pair = tuiSeed();
+    tuiSigning();
+    unlink(vaultTestDir().'/staging.decrypt.key');
+    Env::getRepository()->set('VAULT_DECRYPTION_KEY_STAGING', $pair->secretKey());
+    tuiTerminal(tuiRevealKeys(), B::ENTER, tuiSaveKeys(), B::ENTER, S::QUIT);
+
+    [$code] = tuiRun(['--reveal' => true]);
+
+    expect($code)->toBe(0)
+        ->and(VaultTestTuiCommand::$accesses)->toHaveCount(1)
+        ->and(SigningSession::fromContainer(app(Vault::class))->states()['staging']['good'])->toBeTrue();
+
+    // --reveal alone (signing off) uses the same single access for the reveal
+    VaultTestTuiCommand::reset();
+    app(Kernel::class)->registerCommand(new VaultTestTuiCommand);
+    tuiTerminal(S::QUIT);
+    tuiRun(['--reveal' => true, '--no-sign' => true]);
+
+    expect(VaultTestTuiCommand::$accesses)->toHaveCount(1);
 });

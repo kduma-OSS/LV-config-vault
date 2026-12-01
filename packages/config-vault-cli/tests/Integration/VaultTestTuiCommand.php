@@ -6,7 +6,10 @@ namespace Tests\Integration;
 
 use App\Commands\TuiCommand;
 use App\Editor\ChangeSet;
+use App\Editor\KeyTtl;
 use App\Editor\SavePlan;
+use App\Tui\KeyAccess;
+use App\Tui\Screen;
 use App\Tui\Tty;
 use Tests\Tui\FakeTty;
 
@@ -24,6 +27,9 @@ class VaultTestTuiCommand extends TuiCommand
 
     public static bool $windows = false;
 
+    /** @var list<KeyAccess> every key access the command made (one per session when anything unlocks keys) */
+    public static array $accesses = [];
+
     public static function reset(): void
     {
         self::$tty = true;
@@ -31,6 +37,7 @@ class VaultTestTuiCommand extends TuiCommand
         self::$fake = null;
         self::$beforeSave = null;
         self::$windows = false;
+        self::$accesses = [];
     }
 
     #[\Override]
@@ -65,5 +72,11 @@ class VaultTestTuiCommand extends TuiCommand
         }
 
         return parent::persist($plan, $etags, $set);
+    }
+
+    #[\Override]
+    protected function keyAccess(Screen $screen, KeyTtl $ttl): KeyAccess
+    {
+        return self::$accesses[] = parent::keyAccess($screen, $ttl);
     }
 }

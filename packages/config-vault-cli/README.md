@@ -579,6 +579,7 @@ In the diff of a preview, bytes that are not valid UTF-8 are shown as U+FFFD (di
 ```bash
 config-vault tui                      # edit names and values, review the diff, save
 config-vault tui --reveal --key-ttl=5 # also reveal single secrets (see below)
+config-vault tui --no-sign            # without the signing offer and state (see Signing, below)
 ```
 
 The screen is the matrix of names × layers: one row per variable, grouped under `§ section` rows, one column per layer (`default`, each environment and each
@@ -603,6 +604,7 @@ than 40×10 shows only "Terminal too small" until it is enlarged; resizing the w
 | `u` | Undo a pending change |
 | `D` | Discard all pending changes |
 | `s` | Review the pending changes and save them |
+| `V` | Sign the environments changed in this session (see [Signing](#signing-1)) |
 | `q` | Quit (asks first when changes are pending) |
 | `Ctrl+C` | Quit; pressed again after a declined quit, discards and quits |
 | `M` | Mouse on or off (while on, hold Shift to select text) |
@@ -671,6 +673,23 @@ or comes from a variable or a key file, is used without asking.
 The value is shown in a view of its own, one at a time, and is removed from the screen when the view is closed with Enter or Esc (it also closes when the key's time to live runs out).
 It is never queued and never printed: it is drawn only on the editor's own screen, so it does not end up in the scrollback. Values are shown for display only: control characters
 are replaced.
+
+### Signing
+
+Besides `--reveal`, the editor can sign the vault's manifests (see the top-level Signing section for what a signature means), so signing is not a separate step
+after editing. It is on by default; `--no-sign` switches it off. It needs a signing key source (`VAULT_SIGNING_KEY`, `VAULT_SIGNING_KEY_COMMAND`, `vault/signing.key` or `vault/signing.key.age`);
+without one the editor says what to set, and never looks a key up before you sign.
+
+- After a save that made environments unsigned, it asks **"dev, prod are now unsigned. Sign now? [Y/n]"**. Yes signs them, No says "Press V to sign later". It never signs on its own.
+- `V` (also the Actions menu entry "Sign" and the `V sign` footer button, shown while something needs signing) signs the environments **this session's saves changed**. It refuses while
+  changes are pending ("Save or discard your pending changes first"), because the signature would not cover them.
+- Environments that were not validly signed when you opened the editor are listed with a warning ("review `git diff vault/` first") and signed only after you confirm: signing vouches for what the files
+  contain now, not only for your edits.
+- The key is unlocked the same way as for a reveal (the unlock panel for the age envelope, the normal screen for a key command), one touch signs all selected environments, and the key is forgotten
+  right away. The result reads "Signed dev, prod as ab12cd34 — Commit vault/dev.sig, vault/prod.sig". If the vault changed while the key was being unlocked, nothing is signed ("the vault
+  changed; review and sign again"); the same checks as `config-vault sign` apply (problems reported by `check` refuse the signing).
+- The footer shows `unsigned: dev, prod` while any environment is not validly signed, with `(unverified)` added when `VAULT_SIGNING_PUBLIC_KEYS` is not set here (the editor then only
+  compares the hash recorded in the `.sig`, which anyone can write, so it never says "signed"). Quitting while this session's save is still unsigned asks "dev is unsigned since your save; quit anyway?".
 
 ## Development
 
