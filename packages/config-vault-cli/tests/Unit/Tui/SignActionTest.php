@@ -339,32 +339,34 @@ it('shows a failing signing key command, leaves the terminal intact and signs no
         ->and($session->states()['staging']['good'])->toBeFalse();
 });
 
-it('does not sign what changed on disk after the matrix was loaded: it reloads and says so', function (): void {
+it('does not call a saved environment this session\'s once it changed on disk again: V asks for the review', function (): void {
     $rig = signRig();
     $s = $rig['s'];
     $dir = $rig['dir'];
-    // the save makes staging session-unsigned; the offer is declined; then a file changes behind the editor's back and V is pressed
+    // the save makes staging session-unsigned; the offer is declined; then a git pull changes the same file and V is pressed
     $before = (string) file_get_contents($dir.'/staging.sig'); // the setup's signature, of the state before the save
     $s->keys(signSave($s), SIGN_NO, $s->step(function () use ($dir): void {
-        file_put_contents($dir.'/staging.env', "ZZ=1\n", FILE_APPEND);
-    }), S::SIGN, $s->snap($refused), S::QUIT, ...S::YES);
+        file_put_contents($dir.'/staging.env', "PULLED=1\n", FILE_APPEND);
+    }), S::SIGN, $s->snap($warning), B::ENTER, B::ENTER, $s->snap($declined), S::QUIT);
 
     expect($s->run())->toBe(0)
-        ->and($refused)->toContain('The vault changed on disk since you last looked; review and press V again.')
+        ->and($warning)->toContain('staging was not validly signed and not changed by a save of this editor')
+        ->and($declined)->not->toContain('Signed staging')
         ->and($rig['session']->states()['staging']['good'])->toBeFalse()
-        ->and(file_get_contents($dir.'/staging.sig'))->toBe($before);
+        ->and(file_get_contents($dir.'/staging.sig'))->toBe($before)
+        ->and($rig['session']->attention())->toBe(['session' => [], 'preexisting' => ['staging'], 'untrusted' => []]);
 
-    // after the reload V works on what is there now
+    // confirmed, it still signs only what the grid showed: the pull is a conflict, not signed
     $rig = signRig();
     $s = $rig['s'];
     $dir = $rig['dir'];
     $s->keys(signSave($s), SIGN_NO, $s->step(function () use ($dir): void {
         file_put_contents($dir.'/staging.env', "PULLED=1\n", FILE_APPEND);
-    }), S::SIGN, S::SIGN, $s->snap($second), S::QUIT);
+    }), S::SIGN, B::ENTER, S::YES, $s->snap($done), S::QUIT);
 
     expect($s->run())->toBe(0)
-        ->and($second)->toContain('Signed staging as')
-        ->and(signedOk($rig, 'staging'))->toBeTrue();
+        ->and($done)->toContain('The vault changed on disk since you last looked; review and press V again.')
+        ->and(signedOk($rig, 'staging'))->toBeFalse();
 });
 
 it('treats a change behind the editor\'s back as one that needs the review, not as this session\'s', function (): void {
