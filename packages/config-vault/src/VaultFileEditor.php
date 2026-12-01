@@ -8,12 +8,16 @@ use Dotenv\Exception\InvalidFileException;
 use Dotenv\Parser\Parser;
 use KDuma\ConfigVault\Layer\AddSection;
 use KDuma\ConfigVault\Layer\CommentText;
+use KDuma\ConfigVault\Layer\ConvertCommentedKey;
+use KDuma\ConfigVault\Layer\DisableKey;
+use KDuma\ConfigVault\Layer\EnableKey;
 use KDuma\ConfigVault\Layer\InlineComment;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\LayerEdit;
 use KDuma\ConfigVault\Layer\LineKind;
 use KDuma\ConfigVault\Layer\Position;
 use KDuma\ConfigVault\Layer\PositionKind;
+use KDuma\ConfigVault\Layer\RemoveDisabled;
 use KDuma\ConfigVault\Layer\RemoveKey;
 use KDuma\ConfigVault\Layer\RemoveSection;
 use KDuma\ConfigVault\Layer\SetComment;
@@ -35,11 +39,28 @@ final class VaultFileEditor
      * The file content with the values set, nothing is written.
      *
      * @param  array<string, string>  $values
+     * @param  array<string, string>  $disabledValues
      */
-    public function render(string $path, #[\SensitiveParameter] array $values): string
+    public function render(string $path, #[\SensitiveParameter] array $values, #[\SensitiveParameter] array $disabledValues = []): string
     {
         $lines = $this->lines($path);
         $expected = $this->signatures($path, implode('', $lines));
+
+        if ($disabledValues !== []) {
+            $document = LayerDocument::parse(basename($path), implode('', $lines));
+            $prefix = LayerDocument::DISABLED_PREFIX;
+
+            foreach ($disabledValues as $key => $value) {
+                $indexes = $this->keyLines($document, $key, LineKind::Disabled);
+
+                if (count($indexes) !== 1) {
+                    throw VaultException::invalidFile($document->file(), sprintf('expected exactly one disabled definition of %s', $key));
+                }
+
+                $index = $indexes[0];
+                $lines[$index] = $prefix.$this->replacedLine(substr($lines[$index], strlen($prefix)), $key, $this->format($value));
+            }
+        }
 
         foreach ($values as $key => $value) {
             $lines = $this->withValue($lines, $key, $value);
@@ -157,6 +178,7 @@ final class VaultFileEditor
             $current = LayerDocument::parse($file, implode('', $lines));
 
             match (true) {
+                $edit instanceof DisableKey, $edit instanceof EnableKey, $edit instanceof RemoveDisabled, $edit instanceof ConvertCommentedKey => $this->applyDisabledEdit($current, $lines, $expected, $edit),
                 $edit instanceof SetValue => $this->applySet($current, $lines, $expected, $edit, $ending),
                 $edit instanceof SetComment => $this->applySetComment($current, $lines, $edit, $ending),
                 $edit instanceof RemoveKey => $this->applyRemoveKey($current, $lines, $expected, $edit),
@@ -170,6 +192,70 @@ final class VaultFileEditor
         $this->assertEntries($path, $content, $expected);
 
         return $content;
+    }
+
+    /**
+     * @param  array<int, string>  $lines
+     * @param  array<string, array{0: string, 1: list<int>}>  $expected
+     */
+    private function applyDisabledEdit(LayerDocument $doc, array &$lines, array &$expected, DisableKey|EnableKey|RemoveDisabled|ConvertCommentedKey $edit): void
+    {
+        $key = $edit->key;
+        $this->assertKey($key);
+        $active = $this->keyLines($doc, $key);
+        $disabled = $this->keyLines($doc, $key, LineKind::Disabled);
+        $prefix = LayerDocument::DISABLED_PREFIX;
+        $file = $doc->file();
+
+        if ($edit instanceof DisableKey || $edit instanceof ConvertCommentedKey) {
+            $source = $edit instanceof DisableKey
+                ? $active
+                : array_values(array_map(static fn ($entry): int => $entry->line, array_filter($doc->commentedCandidates(), static fn ($entry): bool => $entry->name === $key)));
+
+            if (count($source) !== 1) {
+                throw VaultException::invalidFile($file, sprintf('expected exactly one %s definition of %s', $edit instanceof DisableKey ? 'active' : 'commented', $key));
+            }
+
+            if ($disabled !== []) {
+                throw VaultException::invalidFile($file, sprintf('%s already has a disabled definition', $key));
+            }
+
+            $index = $source[0];
+            $line = $edit instanceof DisableKey ? $lines[$index] : (string) LayerDocument::candidateAssignment($lines[$index]);
+            $lines[$index] = $prefix.$line;
+
+            if (isset($lines[$index + 1])) {
+                array_splice($lines, $index + 1, 0, [$this->ending($line)]);
+            }
+
+            if ($edit instanceof DisableKey) {
+                unset($expected[$key]);
+            }
+
+            return;
+        }
+
+        if (count($disabled) !== 1) {
+            throw VaultException::invalidFile($file, sprintf('expected exactly one disabled definition of %s', $key));
+        }
+
+        $index = $disabled[0];
+        $line = substr($lines[$index], strlen($prefix));
+        $separator = ($lines[$index + 1] ?? null) === $this->ending($line) ? 1 : 0;
+
+        if ($edit instanceof RemoveDisabled) {
+            $first = $this->withComments($doc, $index);
+            array_splice($lines, $first, $index - $first + 1 + $separator);
+
+            return;
+        }
+
+        if ($active !== []) {
+            throw VaultException::invalidFile($file, sprintf('%s already has an active definition', $key));
+        }
+
+        array_splice($lines, $index, 1 + $separator, [$line]);
+        $expected[$key] = $this->signatures($file, $line)[$key];
     }
 
     /** @param  list<LayerEdit>  $edits */
@@ -216,6 +302,10 @@ final class VaultFileEditor
             $lines = array_values($lines);
         } else {
             [$index, $section] = $this->insertionPoint($doc, $edit->position ?? Position::end());
+            if ($index > 0 && $doc->lines()[$index - 1]->kind === LineKind::Disabled) {
+                $this->insertLines($lines, $index, [$ending], $ending);
+                $index++;
+            }
             $this->insertLines($lines, $index, [$newLine.$ending], $ending);
 
             if ($edit->position?->kind === PositionKind::Start && $this->startsWithSection($doc, $index)) {
@@ -354,7 +444,7 @@ final class VaultFileEditor
     {
         $index = $this->sectionLine($doc, $edit->name);
 
-        if (array_any($doc->entries(), static fn ($entry): bool => $entry->section === $edit->name)) {
+        if (array_any([...$doc->entries(), ...$doc->disabledEntries()], static fn ($entry): bool => $entry->section === $edit->name)) {
             throw VaultException::invalidFile($doc->file(), sprintf('section "%s" still has entries', $edit->name));
         }
 
@@ -402,12 +492,12 @@ final class VaultFileEditor
     }
 
     /** @return list<int> indexes of the entry lines of the key */
-    private function keyLines(LayerDocument $doc, string $key): array
+    private function keyLines(LayerDocument $doc, string $key, LineKind $kind = LineKind::Entry): array
     {
         $indexes = [];
 
         foreach ($doc->lines() as $index => $line) {
-            if ($line->kind === LineKind::Entry && $line->name === $key) {
+            if ($line->kind === $kind && $line->name === $key) {
                 $indexes[] = $index;
             }
         }
@@ -443,7 +533,7 @@ final class VaultFileEditor
                         return [$this->withComments($doc, $index), null];
                     }
 
-                    if ($line->kind === LineKind::Entry) {
+                    if ($line->kind === LineKind::Entry || $line->kind === LineKind::Disabled) {
                         while ($index > 0 && $lines[$index - 1]->kind === LineKind::Comment) { // keep the comments with their entry
                             $index--;
                         }
@@ -458,23 +548,33 @@ final class VaultFileEditor
                 $index = $this->sectionLine($doc, $name);
 
                 foreach ($lines as $i => $line) {
-                    if ($line->kind === LineKind::Entry && $line->section === $name) {
+                    if (($line->kind === LineKind::Entry || $line->kind === LineKind::Disabled) && $line->section === $name) {
                         $index = $i;
                     }
                 }
 
-                return [$index + 1, $name];
+                $next = $index + 1;
+                if ($lines[$index]->kind === LineKind::Disabled && ($lines[$next]->kind ?? null) === LineKind::Blank) {
+                    $next++;
+                }
+
+                return [$next, $name];
             case PositionKind::After:
                 $key = (string) $position->target;
                 $this->assertKey($key);
-                $indexes = $this->keyLines($doc, $key);
+                $indexes = $this->keyLines($doc, $key) ?: $this->keyLines($doc, $key, LineKind::Disabled);
 
                 if ($indexes === []) {
                     throw VaultException::invalidFile($doc->file(), sprintf('%s is not defined', $key));
                 }
                 $last = $indexes[array_key_last($indexes)];
 
-                return [$last + 1, $lines[$last]->section];
+                $next = $last + 1;
+                if ($lines[$last]->kind === LineKind::Disabled && ($lines[$next]->kind ?? null) === LineKind::Blank) {
+                    $next++;
+                }
+
+                return [$next, $lines[$last]->section];
         }
     }
 
@@ -541,7 +641,7 @@ final class VaultFileEditor
             throw VaultException::invalidFile(basename($path), 'cannot read file');
         }
 
-        return preg_split('/(?<=\n)/', $content, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        return preg_split('/(?<=\n)|(?<=\r)(?!\n)/', $content, -1, PREG_SPLIT_NO_EMPTY) ?: [];
     }
 
     private function assertKey(string $key): void

@@ -427,3 +427,23 @@ it('re-wraps to an added recipient with real age', function (): void {
 
     array_map(unlink(...), [$identities[1][0], $identities[2][0]]);
 })->skip(fn () => trim((string) shell_exec('command -v age && command -v age-keygen')) === '', 'age is not installed');
+
+it('rotates a disabled ciphertext and decrypts it before and after enabling', function (): void {
+    $old = vaultTestKeys('staging');
+    $dir = vaultTestDir();
+    $vault = new Vault($dir);
+    $path = $dir.'/staging.env';
+    file_put_contents($path, '#~ export A='.KeyPair::seal('staging', 'A', 'parked', $old->publicKey())." # keep\n");
+
+    $this->artisan('keys', ['env' => 'staging', '--rotate' => true])->assertSuccessful();
+
+    $new = KeyPair::fromSecretKey(file_get_contents($dir.'/staging.decrypt.key'));
+    expect($vault->entries('staging', null))->toBe([])
+        ->and($new->open('staging', 'A', $vault->readDisabledLayer($path)['A']->rawValue))->toBe('parked')
+        ->and(file_get_contents($path))->toEndWith(" # keep\n");
+
+    app()->forgetInstance(KeyResolver::class);
+    $this->artisan('check', ['env' => 'staging', '--decrypt' => true])->assertSuccessful();
+    $this->artisan('enable', ['env' => 'staging', 'key' => 'A'])->assertSuccessful();
+    $this->artisan('check', ['env' => 'staging', '--decrypt' => true])->assertSuccessful();
+});

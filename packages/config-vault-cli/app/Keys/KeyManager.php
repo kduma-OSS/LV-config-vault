@@ -289,6 +289,7 @@ final readonly class KeyManager
 
         if (is_file($vault->defaultPath())) {
             $vault->readLayer($vault->defaultPath()); // rejects encrypted values
+            $vault->readDisabledLayer($vault->defaultPath());
         }
 
         $contents = [];
@@ -296,7 +297,9 @@ final readonly class KeyManager
         foreach ($vault->environmentLayerPaths($env) as $path) {
             $encrypted = array_filter($vault->readLayer($path), static fn (VaultEntry $entry): bool => $entry->encrypted);
 
-            if ($encrypted === []) {
+            $disabled = array_filter($vault->readDisabledLayer($path), static fn (VaultEntry $entry): bool => $entry->encrypted);
+
+            if ($encrypted === [] && $disabled === []) {
                 continue;
             }
 
@@ -306,7 +309,13 @@ final readonly class KeyManager
                 $values[(string) $name] = KeyPair::seal($env, (string) $name, $plain, $new->publicKey());
             }
 
-            $contents[$path] = $this->editor->render($path, $values);
+            $disabledValues = [];
+
+            foreach ($vault->decrypt($env, $disabled, $this->keys) as $name => $plain) {
+                $disabledValues[(string) $name] = KeyPair::seal($env, (string) $name, $plain, $new->publicKey());
+            }
+
+            $contents[$path] = $this->editor->render($path, $values, $disabledValues);
         }
 
         return $contents;

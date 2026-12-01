@@ -220,3 +220,37 @@ it('keeps the existing comment when the value changes without --comment', functi
 
     expect(file_get_contents(vaultTestDir().'/staging.env'))->toBe("# above\nAPP_NAME=new # inline\n");
 });
+
+it('disables and enables an environment and its variants without changing the shared layer', function (): void {
+    $dir = vaultTestDir();
+    file_put_contents($dir.'/default.env', "FEATURE=default\n");
+    file_put_contents($dir.'/staging.env', "FEATURE=base\n");
+    file_put_contents($dir.'/staging.web.env', "FEATURE=web\n");
+    $vault = new Vault($dir);
+
+    $this->artisan('vault:disable', ['env' => 'staging', 'key' => 'FEATURE', '--variant' => 'web'])->assertSuccessful();
+    expect($vault->entries('staging', 'web')['FEATURE']->rawValue)->toBe('base');
+
+    $this->artisan('vault:disable', ['env' => 'staging', 'key' => 'FEATURE', '--everywhere' => true])->assertSuccessful();
+    expect($vault->entries('staging', 'web')['FEATURE']->rawValue)->toBe('default');
+
+    $this->artisan('vault:disable', ['env' => 'default', 'key' => 'FEATURE'])->assertSuccessful();
+    expect($vault->entries('staging', 'web'))->not->toHaveKey('FEATURE');
+
+    $this->artisan('vault:enable', ['env' => 'staging', 'key' => 'FEATURE', '--everywhere' => true])->assertSuccessful();
+    expect($vault->entries('staging', 'web')['FEATURE']->rawValue)->toBe('web')
+        ->and($vault->entries('staging', null)['FEATURE']->rawValue)->toBe('base');
+});
+
+it('preflights every layer before disabling an environment everywhere', function (): void {
+    $dir = vaultTestDir();
+    $base = "FEATURE=base\n";
+    $variant = "FEATURE=\"first\nsecond\"\n";
+    file_put_contents($dir.'/staging.env', $base);
+    file_put_contents($dir.'/staging.web.env', $variant);
+
+    $this->artisan('vault:disable', ['env' => 'staging', 'key' => 'FEATURE', '--everywhere' => true])->assertFailed();
+
+    expect(file_get_contents($dir.'/staging.env'))->toBe($base)
+        ->and(file_get_contents($dir.'/staging.web.env'))->toBe($variant);
+});

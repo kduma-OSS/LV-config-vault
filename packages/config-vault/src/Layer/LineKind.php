@@ -10,5 +10,6 @@ enum LineKind
     case Section;
     case Comment;
     case Entry;
+    case Disabled;
     case Other;
 }

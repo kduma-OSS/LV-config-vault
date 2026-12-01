@@ -7,6 +7,8 @@ namespace KDuma\LaravelConfigVault;
 use Illuminate\Support\ServiceProvider;
 use KDuma\LaravelConfigVault\Commands\CheckCommand;
 use KDuma\LaravelConfigVault\Commands\CommentCommand;
+use KDuma\LaravelConfigVault\Commands\DisableCommand;
+use KDuma\LaravelConfigVault\Commands\EnableCommand;
 use KDuma\LaravelConfigVault\Commands\ExportCommand;
 use KDuma\LaravelConfigVault\Commands\ListCommand;
 use KDuma\LaravelConfigVault\Commands\RemoveCommand;
@@ -26,6 +28,8 @@ class ConfigVaultServiceProvider extends ServiceProvider
             $this->commands([
                 SetCommand::class,
                 CommentCommand::class,
+                EnableCommand::class,
+                DisableCommand::class,
                 RemoveCommand::class,
                 ListCommand::class,
                 ExportCommand::class,

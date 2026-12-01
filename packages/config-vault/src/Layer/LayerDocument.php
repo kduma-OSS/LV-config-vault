@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace KDuma\ConfigVault\Layer;
 
+use Dotenv\Parser\Lines;
+use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 
 /**
@@ -12,6 +14,8 @@ use KDuma\ConfigVault\VaultException;
  */
 final readonly class LayerDocument
 {
+    public const string DISABLED_PREFIX = '#~ ';
+
     private const string SECTION = '/^#\s*==\s*(.+?)\s*==\s*$/';
 
     private const string ENTRY = '/^\s*(export\s+)?([A-Za-z0-9_.]+)\s*=/';
@@ -40,11 +44,16 @@ final readonly class LayerDocument
         $sectionReason = null;
         $entryLines = [];
 
-        foreach (preg_split('/(?<=\n)/', $content, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $index => $text) {
+        $physicalLines = preg_split('/(?<=\n)|(?<=\r)(?!\n)/', $content, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $continuations = str_contains($content, '#') ? self::continuations($physicalLines) : [];
+
+        foreach ($physicalLines as $index => $text) {
             $trimmed = trim($text);
             $name = null;
 
-            if ($trimmed === '') {
+            if (isset($continuations[$index])) {
+                $kind = LineKind::Other;
+            } elseif ($trimmed === '') {
                 $kind = LineKind::Blank;
             } elseif (self::isSectionHeader($trimmed, $m)) {
                 $kind = LineKind::Section;
@@ -55,6 +64,9 @@ final readonly class LayerDocument
                     $sectionReason ??= sprintf('section "%s" appears more than once', $name);
                 }
                 $sections[] = $name;
+            } elseif (str_starts_with($text, self::DISABLED_PREFIX)) {
+                $kind = LineKind::Disabled;
+                $name = self::commentedSignature(substr($text, strlen(self::DISABLED_PREFIX)))[0] ?? null;
             } elseif (str_starts_with(ltrim($text), '#')) {
                 $kind = LineKind::Comment;
             } elseif (preg_match(self::ENTRY, $text, $m) === 1) {
@@ -152,6 +164,70 @@ final readonly class LayerDocument
         return array_find(array_reverse($this->entries), static fn (LayerEntry $entry): bool => $entry->name === $name);
     }
 
+    /** @return list<LayerEntry> */
+    public function disabledEntries(): array
+    {
+        return $this->commentedEntries(LineKind::Disabled);
+    }
+
+    /** @return list<LayerEntry> */
+    public function commentedCandidates(): array
+    {
+        return $this->commentedEntries(LineKind::Comment);
+    }
+
+    /** The raw assignment inside a comment, including its original line ending. */
+    public static function candidateAssignment(string $line): ?string
+    {
+        return preg_match('/^\s*# ?(.*)\z/s', $line, $matches) === 1 ? $matches[1] : null;
+    }
+
+    /** @return list<LayerEntry> */
+    private function commentedEntries(LineKind $kind): array
+    {
+        $entries = [];
+
+        foreach ($this->lines as $index => $line) {
+            if ($line->kind !== $kind) {
+                continue;
+            }
+
+            $assignment = $kind === LineKind::Disabled
+                ? substr($line->text, strlen(self::DISABLED_PREFIX))
+                : self::candidateAssignment($line->text);
+            $signature = $assignment === null ? null : self::commentedSignature($assignment);
+
+            if ($assignment === null || $signature === null || ($kind === LineKind::Comment && ! Vault::isValidVariableName($signature[0]))) {
+                continue;
+            }
+
+            [$name, $value, $vars] = $signature;
+            $comments = [];
+
+            for ($above = $index - 1; $above >= 0 && $this->lines[$above]->kind === LineKind::Comment; $above--) {
+                array_unshift($comments, rtrim($this->lines[$above]->text, "\r\n"));
+            }
+
+            [, $suffix] = InlineComment::split(rtrim($assignment, "\r\n"));
+            $inline = $suffix === null ? null : InlineComment::text($suffix);
+            $entries[] = new LayerEntry($name, $value, $vars !== [], $line->section, $comments, $index, $inline === '' ? null : $inline);
+        }
+
+        return $entries;
+    }
+
+    /** @return ?array{0: string, 1: string, 2: list<int>} */
+    private static function commentedSignature(#[\SensitiveParameter] string $assignment): ?array
+    {
+        if (preg_match(self::ENTRY, $assignment, $matches) !== 1) {
+            return null;
+        }
+
+        $signatures = InlineComment::signatures($assignment);
+
+        return $signatures !== null && count($signatures) === 1 && $signatures[0][0] === $matches[2] ? $signatures[0] : null;
+    }
+
     /** @return list<string> in order of appearance */
     public function sections(): array
     {
@@ -184,6 +260,35 @@ final readonly class LayerDocument
         }
 
         return "\n";
+    }
+
+    /**
+     * Locate physical lines dotenv has already consumed as part of a multiline value.
+     *
+     * @param  list<string>  $lines
+     * @return array<int, true>
+     */
+    private static function continuations(array $lines): array
+    {
+        $bodies = array_map(static fn (string $line): string => rtrim($line, "\r\n"), $lines);
+        $continuations = [];
+        $offset = 0;
+
+        foreach (Lines::process($bodies) as $logical) {
+            $parts = explode("\n", $logical);
+            while (isset($bodies[$offset]) && $bodies[$offset] !== $parts[0]) {
+                $offset++;
+            }
+
+            $first = $offset;
+            $offset += count($parts);
+
+            for ($i = $first + 1; $i < $offset; $i++) {
+                $continuations[$i] = true;
+            }
+        }
+
+        return $continuations;
     }
 
     /** @param  list<LayerLine>  $lines */

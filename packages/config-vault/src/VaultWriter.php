@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace KDuma\ConfigVault;
 
 use KDuma\ConfigVault\Layer\CommentText;
+use KDuma\ConfigVault\Layer\DisableKey;
+use KDuma\ConfigVault\Layer\EnableKey;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\SetComment;
 use KDuma\ConfigVault\Layer\SetValue;
@@ -105,6 +107,108 @@ final readonly class VaultWriter
         $this->editor->apply($path, [new SetComment($name, CommentText::prepare($comment))]);
 
         return $path;
+    }
+
+    /** @return list<string> files changed */
+    public function disable(string $env, string $name, ?string $variant = null, bool $everywhere = false): array
+    {
+        return $this->toggle($env, $name, $variant, $everywhere, new DisableKey($name));
+    }
+
+    /** @return list<string> files changed */
+    public function enable(string $env, string $name, ?string $variant = null, bool $everywhere = false): array
+    {
+        return $this->toggle($env, $name, $variant, $everywhere, new EnableKey($name));
+    }
+
+    /** @return list<string> files changed */
+    private function toggle(string $env, string $name, ?string $variant, bool $everywhere, DisableKey|EnableKey $edit): array
+    {
+        if (! Vault::isValidVariableName($name)) {
+            throw VaultException::invalidName('key', $name);
+        }
+
+        if (($everywhere && $variant !== null) || ($env === 'default' && ($variant !== null || $everywhere))) {
+            throw new VaultException('Vault: choose a single layer or all layers of an environment.');
+        }
+
+        if ($env !== 'default' && ! $this->vault->isKnownEnvironment($env)) {
+            throw VaultException::unknownEnvironment($env);
+        }
+
+        $paths = $everywhere
+            ? $this->vault->environmentLayerPaths($env)
+            : [$env === 'default' ? $this->vault->defaultPath() : $this->vault->layerPath($env, $variant)];
+        $rendered = [];
+        $originals = [];
+
+        foreach ($paths as $path) {
+            if (is_link($path)) {
+                throw VaultException::invalidFile(basename($path), 'it is a symbolic link; edit it by hand');
+            }
+
+            if ($everywhere) {
+                $source = $edit instanceof DisableKey ? $this->vault->readLayer($path) : $this->vault->readDisabledLayer($path);
+
+                if (! isset($source[$name])) {
+                    continue;
+                }
+            }
+
+            $originals[$path] = LayerDocument::read($path)->content();
+            $rendered[$path] = $this->editor->renderEdits($path, [$edit]);
+        }
+
+        if ($rendered === []) {
+            throw new VaultException(sprintf('Vault: no matching definitions of %s in %s.', $name, $env));
+        }
+
+        $staged = [];
+        $replaced = [];
+
+        try {
+            foreach ($rendered as $path => $contents) {
+                $staged[$path] = AtomicFile::stage($path, $contents);
+            }
+
+            foreach ($staged as $path => $temporary) {
+                if (is_link($path) || LayerDocument::read($path)->content() !== $originals[$path]) {
+                    throw VaultException::invalidFile(basename($path), 'it changed during the edit');
+                }
+
+                AtomicFile::commit($temporary, $path);
+                unset($staged[$path]);
+                $replaced[] = $path;
+            }
+        } catch (VaultException $e) {
+            $restoreFailed = false;
+
+            foreach (array_reverse($replaced) as $path) {
+                try {
+                    if (is_link($path) || LayerDocument::read($path)->content() !== $rendered[$path]) {
+                        $restoreFailed = true;
+
+                        continue;
+                    }
+
+                    AtomicFile::write($path, $originals[$path]);
+                } catch (VaultException) {
+                    $restoreFailed = true;
+                }
+            }
+
+            if ($restoreFailed) {
+                throw new VaultException('Vault: the edit failed and some layers could not be restored; check the vault files.');
+            }
+
+            throw $e;
+        } finally {
+            foreach ($staged as $temporary) {
+                AtomicFile::discard($temporary);
+            }
+        }
+
+        return array_keys($rendered);
     }
 
     /**
