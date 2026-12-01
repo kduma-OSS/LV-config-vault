@@ -47,7 +47,9 @@ const hasVault = (dir) => {
     }
 };
 
-const keyName = /^(APP_KEY|APP_PREVIOUS_KEYS|VAULT_DECRYPTION_KEY(_.*)?)$/;
+const keyName = /^(APP_KEY|APP_PREVIOUS_KEYS|VAULT_DECRYPTION_KEY(_.*)?|VAULT_SIGNING_KEY(_.*)?)$/;
+// Stable parts of the messages of VaultException::signatureRejected / noTrustedKeys / invalidSignatureMode / invalidTrustedKeys
+const signatureRejection = /signature check failed \(VAULT_SIGNATURE_MODE=enforce\)|no trusted signing keys|VAULT_SIGNATURE_MODE must be|VAULT_SIGNING_PUBLIC_KEYS is invalid/;
 const oldPackageHint = 'The Laravel package is too old for this plugin: update kduma/laravel-config-vault (strict public export, --allow-ref).';
 const overrideLine = /^\[config-vault\] ([A-Za-z0-9_.]+) is set by the environment and overrides the vault; that value will be public$/;
 
@@ -138,6 +140,10 @@ export default function configVault(options = {}) {
                 // Symfony: The "--strict" option does not exist. (an older PHP package that only has the non-strict --public)
                 if (/"--strict" option does not exist/.test(output)) {
                     hints.push(oldPackageHint);
+                }
+
+                if (signatureRejection.test(output)) {
+                    hints.push('The vault signature was rejected (VAULT_SIGNATURE_MODE=enforce): ask an admin to run `config-vault sign <env>` and commit vault/<env>.sig, or check VAULT_SIGNING_PUBLIC_KEYS in the build environment.');
                 }
 
                 const hint = hints.map((line) => `\n${line}`).join('');

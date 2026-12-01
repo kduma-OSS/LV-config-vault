@@ -428,7 +428,7 @@ test('passes --allow-ref=NAME after --public --strict only when allowedReference
 });
 
 test('invalid allowedReferences throw when the plugin is created', () => {
-    for (const allowedReferences of [['APP_*'], [''], ['APP_KEY'], ['APP_PREVIOUS_KEYS'], ['VAULT_DECRYPTION_KEY'], ['VAULT_DECRYPTION_KEY_PROD'], ['1A'], [1], 'APP_NAME', null]) {
+    for (const allowedReferences of [['APP_*'], [''], ['APP_KEY'], ['APP_PREVIOUS_KEYS'], ['VAULT_DECRYPTION_KEY'], ['VAULT_DECRYPTION_KEY_PROD'], ['VAULT_SIGNING_KEY'], ['VAULT_SIGNING_KEY_COMMAND'], ['VAULT_SIGNING_KEY_PROD'], ['1A'], [1], 'APP_NAME', null]) {
         assert.throws(() => configVault({ allowedReferences }), /\[config-vault\] .*allowedReferences/, JSON.stringify(allowedReferences));
     }
 
@@ -442,6 +442,24 @@ test('Laravel error formatting of a real multi-violation failure keeps the hint 
     process.env.FAKE_FAIL_OUTPUT = '\n   ERROR  VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle.  \n\n   ERROR  MIX_LABEL -> CI_TOKEN is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=CI_TOKEN if it is meant to be public.  \n';
 
     assert.throws(() => run({ env: 'local' }), /ERROR {2}VITE_DSN -> DB_PASSWORD \(encrypted\)[\s\S]*--allow-ref=CI_TOKEN if it is meant to be public\.\nAdd the name to public\.references in vault\/config\.json/);
+});
+
+test('a rejected vault signature gets the signature hint, other failures do not', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.FAKE_FAIL = '1';
+
+    for (const output of [
+        '  Vault: signature check failed (VAULT_SIGNATURE_MODE=enforce): environment "local" changed after it was signed; review the changes and run `config-vault sign local`.  ',
+        '  Vault: no trusted signing keys: VAULT_SIGNING_PUBLIC_KEYS is empty or invalid, so no signature can be verified.  ',
+        '  Vault: VAULT_SIGNATURE_MODE must be "off", "warn" or "enforce" (or unset).  ',
+    ]) {
+        process.env.FAKE_FAIL_OUTPUT = output;
+        assert.throws(() => run({ env: 'local' }), (error) => error.message.endsWith('\nThe vault signature was rejected (VAULT_SIGNATURE_MODE=enforce): ask an admin to run `config-vault sign <env>` and commit vault/<env>.sig, or check VAULT_SIGNING_PUBLIC_KEYS in the build environment.') && error.message.includes(output.trim()));
+    }
+
+    process.env.FAKE_FAIL_OUTPUT = 'Vault: unknown environment "local".';
+    assert.throws(() => run({ env: 'local' }), (error) => !error.message.includes('signature was rejected'));
 });
 
 test('a failure mentioning --allow-ref= gets the allowedReferences hint, others do not', () => {
