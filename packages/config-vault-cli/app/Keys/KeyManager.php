@@ -291,16 +291,17 @@ final readonly class KeyManager
      * Nothing is written. Used for the private key of an environment and, later, for the signing seed.
      *
      * @param  list<string>  $recipients  the complete recipient set (at least one)
+     * @param  string  $what  for the error message: what is being encrypted
      *
      * @throws VaultException when a recipient is invalid, age is missing or fails
      */
-    public function wrapSecret(#[\SensitiveParameter] string $secret, array $recipients): string
+    public function wrapSecret(#[\SensitiveParameter] string $secret, array $recipients, string $what = 'the private key'): string
     {
         if ($recipients === []) {
             throw new VaultException('Re-wrapping needs at least one age recipient (age1...).');
         }
 
-        $wrapped = $this->encrypt($this->requireAge($recipients), $recipients, $secret);
+        $wrapped = $this->encrypt($this->requireAge($recipients), $recipients, $secret, $what);
 
         if (! str_contains($wrapped, '-----BEGIN AGE ENCRYPTED FILE-----')) {
             throw new VaultException('Vault: age did not produce an armored encrypted file.');
@@ -353,14 +354,16 @@ final readonly class KeyManager
             $this->assertSigningManifestUnchanged($target, $managed, $exists);
 
             $key = SigningKey::generate();
-            $wrapped = $age !== null ? $this->wrapSecret($key->seed(), $ageRecipients) : null;
+            $wrapped = $age !== null ? $this->wrapSecret($key->seed(), $ageRecipients, 'the signing key') : null;
 
             try {
                 if ($wrapped !== null) {
                     AtomicFile::write($target->envelopePath(), $wrapped, 0644);
 
                     if ($managed !== null) {
-                        AtomicFile::write($target->recipientsPath(), RecipientsEditor::render($managed, $wrapped), 0644); // last: a mismatch is reported by check and repaired by `access sync`
+                        $manifest = RecipientsEditor::render($managed, $wrapped);
+                        AtomicFile::write($target->recipientsPath(), $manifest, 0644); // a mismatch is reported by check and repaired by `access sync`
+                        AtomicFile::write(RecipientsSignature::path($target), RecipientsSignature::sign($key, $manifest), 0644); // the new key vouches for the new list
                     }
 
                     if (is_file($target->plainKeyPath())) {
@@ -391,7 +394,7 @@ final readonly class KeyManager
     {
         $target = KeyTarget::signing($this->vault);
         $this->assertUnmanagedSigning($target);
-        $wrapped = $this->wrapSecret($key->seed(), $ageRecipients);
+        $wrapped = $this->wrapSecret($key->seed(), $ageRecipients, 'the signing key');
         $this->vault->ensureGitignore([Vault::SIGNING_KEY_PATTERN]);
         $lock = VaultLock::acquire($this->vault->directory());
 
@@ -512,7 +515,7 @@ final readonly class KeyManager
     /**
      * @param  list<string>  $recipients
      */
-    private function encrypt(string $age, array $recipients, #[\SensitiveParameter] string $secret): string
+    private function encrypt(string $age, array $recipients, #[\SensitiveParameter] string $secret, string $what = 'the private key'): string
     {
         $command = [$age, '-e', '-a'];
 
@@ -526,7 +529,7 @@ final readonly class KeyManager
         $process->run();
 
         if (! $process->isSuccessful() || trim($process->getOutput()) === '') {
-            throw new VaultException('Vault: age failed to encrypt the private key: '.trim($process->getErrorOutput()));
+            throw new VaultException(sprintf('Vault: age failed to encrypt %s: ', $what).trim($process->getErrorOutput()));
         }
 
         return $process->getOutput();

@@ -7,12 +7,14 @@ use App\Keys\InitMode;
 use App\Keys\KeyManager;
 use App\Keys\KeyTarget;
 use App\Keys\RecipientsEditor;
+use App\Keys\RecipientsSignature;
 use App\Keys\SigningKeyResolver;
 use App\Keys\VaultLock;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Recipients;
 use KDuma\ConfigVault\Signing\SigningKey;
+use KDuma\ConfigVault\Signing\TrustedKeys;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 
@@ -371,7 +373,9 @@ it('wraps the seed of the resolved signing key, leaving the environment key alon
     putenv('PATH='.$this->bin.':'.$this->path);
     $key = SigningKey::generate();
     $signing = KeyTarget::signing($this->vault);
-    $resolver = new SigningKeyResolver($this->dir, null, fn (string $k): ?string => $k === 'VAULT_SIGNING_KEY' ? $key->seed() : null);
+    file_put_contents($this->dir.'/signing.key', $key->seed()."\n");
+    $other = SigningKey::generate();
+    $resolver = new SigningKeyResolver($this->dir, null, fn (string $k): ?string => $k === 'VAULT_SIGNING_KEY' ? $other->seed() : null); // never used for a re-wrap
     $access = new AccessManager($this->vault, new KeyManager($this->vault, $this->keys), $this->keys, $resolver);
 
     $wrapped = $access->apply($signing, Recipients::fromMap(['alice' => 'age1aaa']), null);
@@ -381,7 +385,9 @@ it('wraps the seed of the resolved signing key, leaving the environment key alon
         ->and(file_get_contents($this->dir.'/signing.key.age'))->toBe($wrapped)
         ->and(Recipients::read($this->dir.'/signing.key.recipients.json')->envelopeSha256())->toBe(Recipients::hashOf($wrapped))
         ->and(file($this->dir.'/.gitignore', FILE_IGNORE_NEW_LINES))->toContain('signing.key')
-        ->and(is_file($this->dir.'/staging.decrypt.key.age'))->toBeFalse();
+        ->and(is_file($this->dir.'/staging.decrypt.key.age'))->toBeFalse()
+        ->and(RecipientsSignature::status($signing, $key))->toBe('valid')
+        ->and(RecipientsSignature::status($signing, $other))->toBe('invalid');
 
     @unlink($this->dir.'-seed');
 });
@@ -392,8 +398,41 @@ it('says what to do when the signing key cannot be found while wrapping it', fun
     $access = new AccessManager($this->vault, new KeyManager($this->vault, $this->keys), $this->keys, $resolver);
 
     expect(fn () => $access->apply(KeyTarget::signing($this->vault), Recipients::fromMap(['alice' => 'age1aaa']), null))
-        ->toThrow(VaultException::class, 'there is no signing key');
+        ->toThrow(VaultException::class, 'there is no stored signing key');
     expect(is_file($this->dir.'/signing.key.age'))->toBeFalse();
+
+    // a key in the environment is not a stored key
+    $env = SigningKey::generate();
+    $resolver = new SigningKeyResolver($this->dir, null, fn (string $k): ?string => $k === 'VAULT_SIGNING_KEY' ? $env->seed() : null);
+    $access = new AccessManager($this->vault, new KeyManager($this->vault, $this->keys), $this->keys, $resolver);
+
+    expect(fn () => $access->apply(KeyTarget::signing($this->vault), Recipients::fromMap(['alice' => 'age1aaa']), null))
+        ->toThrow(VaultException::class, 'never takes the key from VAULT_SIGNING_KEY');
+});
+
+it('warns about a signing recipient list that is unsigned, re-signed by nobody or from an untrusted key', function (): void {
+    ($this->fakeAge)();
+    $key = SigningKey::generate();
+    $signing = KeyTarget::signing($this->vault);
+    file_put_contents($this->dir.'/signing.key', $key->seed()."\n");
+    file_put_contents($this->dir.'/signing.key.age', "x\n");
+    file_put_contents($this->dir.'/signing.key.recipients.json', RecipientsEditor::render(Recipients::fromMap(['alice' => 'age1aaa']), "x\n"));
+    $access = new AccessManager($this->vault, new KeyManager($this->vault, $this->keys), $this->keys, new SigningKeyResolver($this->dir, null, fn (): ?string => null));
+
+    expect($access->recipientsWarning($signing))->toContain('is missing');
+
+    file_put_contents(RecipientsSignature::path($signing), RecipientsSignature::sign($key, (string) file_get_contents($signing->recipientsPath())));
+    expect($access->recipientsWarning($signing))->toBeNull();
+
+    // someone swaps a recipient string
+    file_put_contents($signing->recipientsPath(), str_replace('age1aaa', 'age1mmm', (string) file_get_contents($signing->recipientsPath())));
+    expect($access->recipientsWarning($signing))->toContain('changed by someone without the signing key');
+
+    // CRLF normalisation does not invalidate a signature
+    file_put_contents(RecipientsSignature::path($signing), RecipientsSignature::sign($key, (string) file_get_contents($signing->recipientsPath())));
+    file_put_contents($signing->recipientsPath(), str_replace("\n", "\r\n", (string) file_get_contents($signing->recipientsPath())));
+    expect($access->recipientsWarning($signing))->toBeNull()
+        ->and($access->recipientsWarning($signing, TrustedKeys::fromString(SigningKey::generate()->publicKey())))->toContain('not in VAULT_SIGNING_PUBLIC_KEYS');
 });
 
 it('reports an inconsistent signing manifest with the signing file names', function (): void {

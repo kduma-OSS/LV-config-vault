@@ -7,6 +7,7 @@ namespace App\Commands;
 use App\Keys\InitMode;
 use App\Keys\KeyTarget;
 use App\Keys\RecipientsEditor;
+use App\Keys\RecipientsSignature;
 use KDuma\ConfigVault\Recipients;
 use KDuma\ConfigVault\VaultException;
 use KDuma\LaravelConfigVault\Commands\OutputSafe;
@@ -16,10 +17,10 @@ class AccessCommand extends AuthoringCommand
     use ReportsKeys;
 
     #[\Override]
-    protected $signature = 'access {action : list, add, remove, init or sync} {env : Environment name, or signing.key for the signing key} {args?* : add: <name> <recipient>; remove: <name>; init: <name=recipient>...} {--force : Re-wrap without asking for confirmation}';
+    protected $signature = 'access {action : list, add, remove, init or sync} {env : Environment name, or signing.key for the signing key} {args?* : add: <name> <recipient>; remove: <name>; init: <name=recipient>...} {--force : Re-wrap an environment without asking for confirmation (ignored for signing.key: its recipient list is always shown and confirmed)}';
 
     #[\Override]
-    protected $description = 'Manage the named age recipients that can read the private key of an environment (vault/{env}.recipients.json); signing.key stands for the signing key (vault/signing.key.recipients.json)';
+    protected $description = 'Manage the named age recipients that can read the private key of an environment (vault/{env}.recipients.json); signing.key stands for the signing key (vault/signing.key.recipients.json, authenticated by vault/signing.key.recipients.signature; --force does not skip its confirmation)';
 
     #[\Override]
     protected function perform(): int
@@ -69,6 +70,10 @@ class AccessCommand extends AuthoringCommand
         }
 
         if (($problem = $access->problem($target)) !== null) {
+            $this->components->warn(OutputSafe::message($problem));
+        }
+
+        if ($target->isSigning() && ($anchor = $this->localAnchor()) !== null && ($problem = RecipientsSignature::anchorProblem($target, $anchor)) !== null) {
             $this->components->warn(OutputSafe::message($problem));
         }
 
@@ -156,7 +161,7 @@ class AccessCommand extends AuthoringCommand
 
             $this->components->info('Generated the signing key, written to '.$this->vault()->directory().'/signing.key.age.');
             $this->printSigningInstructions($key ?? throw new VaultException('Vault: the signing key was not generated.'), true);
-            $this->line(sprintf('vault/signing.key.recipients.json lists the %d recipient(s) the key is wrapped for; commit it together with vault/signing.key.age.', $recipients->count()));
+            $this->line(sprintf('vault/signing.key.recipients.json lists the %d recipient(s) the key is wrapped for; commit it together with vault/signing.key.age and vault/%s.', $recipients->count(), RecipientsSignature::FILE));
 
             return self::SUCCESS;
         }
@@ -178,6 +183,7 @@ class AccessCommand extends AuthoringCommand
         }
 
         $this->noteTargetResolution($target);
+        $this->announceSigningKey($target);
         $this->access()->apply($target, $new, $plannedFileSha256, $problem);
 
         $this->components->info(sprintf(

@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use App\Keys\KeyTarget;
 use App\Keys\RecipientsEditor;
+use App\Keys\RecipientsSignature;
 use Illuminate\Support\Env;
 use Illuminate\Support\Facades\Artisan;
 use KDuma\ConfigVault\KeyPair;
@@ -188,7 +190,7 @@ it('re-wraps the signing key for new recipients through the resolver', function 
 
 it('needs recipients to re-wrap and a key to re-wrap', function (): void {
     $this->artisan('keys', ['env' => 'signing.key', '--rewrap' => true])->expectsOutputToContain('--wrap-age')->assertFailed();
-    $this->artisan('keys', ['env' => 'signing.key', '--rewrap' => true, '--wrap-age' => ['age1aaa']])->expectsOutputToContain('there is no signing key')->assertFailed();
+    $this->artisan('keys', ['env' => 'signing.key', '--rewrap' => true, '--wrap-age' => ['age1aaa']])->expectsOutputToContain('there is no stored signing key')->assertFailed();
 });
 
 it('re-wraps a managed signing key from its manifest', function (): void {
@@ -197,6 +199,7 @@ it('re-wraps a managed signing key from its manifest', function (): void {
     $envelope = "-----BEGIN AGE ENCRYPTED FILE-----\nseed\n";
     file_put_contents($this->dir.'/signing.key.age', $envelope);
     file_put_contents($this->dir.'/signing.key.recipients.json', RecipientsEditor::render(Recipients::fromMap(['alice' => 'age1aaa', 'bob' => 'age1bbb']), $envelope));
+    file_put_contents($this->dir.'/'.RecipientsSignature::FILE, RecipientsSignature::sign($key, ($this->read)('signing.key.recipients.json')));
     $sha = hash('sha256', ($this->read)('signing.key.age'));
 
     $this->artisan('keys', ['env' => 'signing.key', '--rewrap' => true])
@@ -207,6 +210,7 @@ it('re-wraps a managed signing key from its manifest', function (): void {
         ->assertSuccessful();
 
     expect(($this->read)('signing.key.age'))->toContain('-r age1aaa -r age1bbb')->and(hash('sha256', ($this->read)('signing.key.age')))->not->toBe($sha)
+        ->and(RecipientsSignature::status(KeyTarget::signing(new Vault($this->dir)), $key))->toBe('valid')
         ->and(Recipients::read($this->dir.'/signing.key.recipients.json')->envelopeSha256())->toBe(Recipients::hashOf(($this->read)('signing.key.age')))
         ->and((new Vault($this->dir))->check())->toBe([]);
 });
@@ -245,4 +249,41 @@ it('notes a stale signature after rotating the keys of a signed environment', fu
 
 it('does not note anything when the environment was never signed', function (): void {
     $this->artisan('keys', ['env' => 'dev'])->doesntExpectOutputToContain('no longer matches')->assertSuccessful();
+});
+
+it('keeps the stored key when VAULT_SIGNING_KEY holds another one: --rewrap, and the kid is printed', function (): void {
+    $key = SigningKey::generate();
+    vaultTestSigningAge($key->seed());
+    file_put_contents($this->dir.'/signing.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\nseed\n");
+    ($this->setEnv)('VAULT_SIGNING_KEY', SigningKey::generate()->seed());
+
+    $this->artisan('keys', ['env' => 'signing.key', '--rewrap' => true, '--wrap-age' => ['age1aaa']])
+        ->expectsOutputToContain('Re-wrapping the signing key with key id '.$key->keyId())
+        ->assertSuccessful();
+
+    expect(trim((string) file_get_contents($this->dir.'-bin/stdin')))->toBe($key->seed());
+});
+
+it('refuses to re-wrap when vault/signing.key and signing.key.age hold different keys', function (): void {
+    $key = SigningKey::generate();
+    vaultTestSigningAge($key->seed());
+    file_put_contents($this->dir.'/signing.key.age', "-----BEGIN AGE ENCRYPTED FILE-----\nseed\n");
+    file_put_contents($this->dir.'/signing.key', SigningKey::generate()->seed()."\n");
+
+    $this->artisan('keys', ['env' => 'signing.key', '--rewrap' => true, '--wrap-age' => ['age1aaa']])
+        ->expectsOutputToContain('hold different signing keys')
+        ->assertFailed();
+
+    expect(is_file($this->dir.'-bin/stdin'))->toBeFalse();
+});
+
+it('names the signing key when age fails to encrypt it', function (): void {
+    $key = SigningKey::generate();
+    vaultTestSigningAge($key->seed());
+    file_put_contents($this->dir.'/signing.key', $key->seed()."\n");
+    file_put_contents($this->dir.'-bin/fail', '');
+
+    $this->artisan('keys', ['env' => 'signing.key', '--rewrap' => true, '--wrap-age' => ['age1aaa']])
+        ->expectsOutputToContain('age failed to encrypt the signing key')
+        ->assertFailed();
 });

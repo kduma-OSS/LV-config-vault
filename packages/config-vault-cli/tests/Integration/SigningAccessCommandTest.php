@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
+use App\Keys\KeyTarget;
 use App\Keys\RecipientsEditor;
+use App\Keys\RecipientsSignature;
+use Illuminate\Support\Env;
 use KDuma\ConfigVault\Recipients;
 use KDuma\ConfigVault\Signing\SigningKey;
 use KDuma\ConfigVault\Vault;
@@ -21,6 +24,7 @@ beforeEach(function (): void {
         $envelope = "-----BEGIN AGE ENCRYPTED FILE-----\nseed\n";
         file_put_contents($this->dir.'/signing.key.age', $envelope);
         file_put_contents($this->dir.'/signing.key.recipients.json', RecipientsEditor::render(Recipients::fromMap($map), $envelope));
+        file_put_contents($this->dir.'/'.RecipientsSignature::FILE, RecipientsSignature::sign($this->key, (string) file_get_contents($this->dir.'/signing.key.recipients.json')));
     };
 });
 afterEach(fn () => vaultTestTeardown());
@@ -60,6 +64,7 @@ it('migrates an existing plain signing key with init: the seed is wrapped, the m
         ->and(trim((string) file_get_contents($this->dir.'-bin/stdin')))->toBe($this->key->seed())
         ->and(($this->read)('signing.key'))->toBe($this->key->seed()."\n")
         ->and(file($this->dir.'/.gitignore', FILE_IGNORE_NEW_LINES))->toContain('signing.key')
+        ->and(RecipientsSignature::status(KeyTarget::signing(new Vault($this->dir)), $this->key))->toBe('valid')
         ->and((new Vault($this->dir))->check())->toBe([]);
 });
 
@@ -77,6 +82,7 @@ it('generates the key with init when there is none: only the envelope and the ma
         ->and(SigningKey::fromSeed($seed)->keyId())->toHaveLength(8)
         ->and(Recipients::read($this->dir.'/signing.key.recipients.json')->envelopeSha256())->toBe(Recipients::hashOf(($this->read)('signing.key.age')))
         ->and(file($this->dir.'/.gitignore', FILE_IGNORE_NEW_LINES))->toContain('signing.key')
+        ->and(RecipientsSignature::status(KeyTarget::signing(new Vault($this->dir)), SigningKey::fromSeed($seed)))->toBe('valid')
         ->and((new Vault($this->dir))->check())->toBe([]);
 });
 
@@ -102,6 +108,7 @@ it('adds a recipient after showing the complete list, wrapping the resolved seed
     expect(array_keys(Recipients::read($this->dir.'/signing.key.recipients.json')->all()))->toBe(['alice', 'bob', 'carol-backup'])
         ->and(($this->read)('signing.key.age'))->toContain('-r age1aaa -r age1bbb -r age1ccc')
         ->and(trim((string) file_get_contents($this->dir.'-bin/stdin')))->toBe($this->key->seed())
+        ->and(RecipientsSignature::status(KeyTarget::signing(new Vault($this->dir)), $this->key))->toBe('valid')
         ->and((new Vault($this->dir))->check())->toBe([]);
 });
 
@@ -115,7 +122,8 @@ it('removes a recipient and warns that this does not revoke it', function (): vo
         ->assertSuccessful();
 
     expect(array_keys(Recipients::read($this->dir.'/signing.key.recipients.json')->all()))->toBe(['alice'])
-        ->and(($this->read)('signing.key.age'))->toContain('-r age1aaa')->not->toContain('age1bbb');
+        ->and(($this->read)('signing.key.age'))->toContain('-r age1aaa')->not->toContain('age1bbb')
+        ->and(RecipientsSignature::status(KeyTarget::signing(new Vault($this->dir)), $this->key))->toBe('valid');
 });
 
 it('syncs the envelope with an edited manifest only interactively after the problem is shown', function (): void {
@@ -129,7 +137,7 @@ it('syncs the envelope with an edited manifest only interactively after the prob
 
     expect(($this->read)('signing.key.age'))->toBe("-----BEGIN AGE ENCRYPTED FILE-----\nseed\n");
 
-    $this->artisan('access', ['action' => 'sync', 'env' => 'signing.key', '--force' => true])
+    $this->artisan('access', ['action' => 'sync', 'env' => 'signing.key', '--no-interaction' => true])
         ->expectsOutputToContain('do not apply while the problem above exists')
         ->assertFailed();
 
@@ -139,6 +147,7 @@ it('syncs the envelope with an edited manifest only interactively after the prob
         ->assertSuccessful();
 
     expect(($this->read)('signing.key.age'))->toContain('-r age1aaa -r age1mmm')
+        ->and(RecipientsSignature::status(KeyTarget::signing(new Vault($this->dir)), $this->key))->toBe('valid')
         ->and((new Vault($this->dir))->check())->toBe([])
         ->and($manifest->count())->toBe(2);
 });
@@ -151,8 +160,8 @@ it('fails without a signing key to wrap and writes nothing', function (): void {
     $config = $GLOBALS['vault_test_isolation']['config'].'/config-vault/identities.txt';
     unlink($config);
 
-    $this->artisan('access', ['action' => 'add', 'env' => 'signing.key', 'args' => ['carol', 'age1ccc'], '--force' => true])
-        ->expectsOutputToContain('there is no signing key')
+    $this->artisan('access', ['action' => 'add', 'env' => 'signing.key', 'args' => ['carol', 'age1ccc']])
+        ->expectsOutputToContain('there is no stored signing key')
         ->assertFailed();
 
     expect([($this->read)('signing.key.age'), ($this->read)('signing.key.recipients.json')])->toBe($before);
@@ -196,9 +205,98 @@ it('does not touch signatures when the signing key changes hands', function (): 
     $this->artisan('sign', ['env' => 'dev'])->assertSuccessful();
     $sig = ($this->read)('dev.sig');
 
-    $this->artisan('access', ['action' => 'add', 'env' => 'signing.key', 'args' => ['carol', 'age1ccc'], '--force' => true])
+    $this->artisan('access', ['action' => 'add', 'env' => 'signing.key', 'args' => ['carol', 'age1ccc']])
+        ->expectsConfirmation('Re-wrap the signing key for exactly these 3 recipient(s)?', 'yes')
         ->doesntExpectOutputToContain('no longer matches')
         ->assertSuccessful();
 
     expect(($this->read)('dev.sig'))->toBe($sig);
+});
+
+it('keeps the stored key when VAULT_SIGNING_KEY holds another one (access sync, add)', function (): void {
+    ($this->managed)();
+    $other = SigningKey::generate();
+    Env::getRepository()->set('VAULT_SIGNING_KEY', $other->seed());
+
+    $this->artisan('access', ['action' => 'sync', 'env' => 'signing.key'])
+        ->expectsOutputToContain('Re-wrapping the signing key with key id '.$this->key->keyId())
+        ->expectsConfirmation('Re-wrap the signing key for exactly these 2 recipient(s)?', 'yes')
+        ->assertSuccessful();
+
+    expect(trim((string) file_get_contents($this->dir.'-bin/stdin')))->toBe($this->key->seed())
+        ->and(RecipientsSignature::status(KeyTarget::signing(new Vault($this->dir)), $this->key))->toBe('valid')
+        ->and(RecipientsSignature::status(KeyTarget::signing(new Vault($this->dir)), $other))->toBe('invalid');
+
+    Env::getRepository()->clear('VAULT_SIGNING_KEY');
+});
+
+it('ignores --force for the signing key: the list is shown and confirmed, declining writes nothing', function (): void {
+    ($this->managed)();
+    $before = [($this->read)('signing.key.age'), ($this->read)('signing.key.recipients.json'), ($this->read)(RecipientsSignature::FILE)];
+
+    $this->artisan('access', ['action' => 'add', 'env' => 'signing.key', 'args' => ['carol', 'age1ccc'], '--force' => true])
+        ->expectsOutputToContain('--force is ignored for signing.key')
+        ->expectsOutputToContain('carol  age1ccc')
+        ->expectsConfirmation('Re-wrap the signing key for exactly these 3 recipient(s)?', 'no')
+        ->assertFailed();
+
+    expect([($this->read)('signing.key.age'), ($this->read)('signing.key.recipients.json'), ($this->read)(RecipientsSignature::FILE)])->toBe($before);
+});
+
+it('refuses --force without a terminal for the signing key', function (): void {
+    ($this->managed)();
+    $before = ($this->read)('signing.key.age');
+
+    $this->artisan('access', ['action' => 'sync', 'env' => 'signing.key', '--force' => true, '--no-interaction' => true])
+        ->expectsOutputToContain('--force does not apply to signing.key')
+        ->assertFailed();
+
+    expect(($this->read)('signing.key.age'))->toBe($before);
+});
+
+it('warns loudly about a swapped recipient and asks a stronger question', function (): void {
+    ($this->managed)();
+    file_put_contents($this->dir.'/signing.key.recipients.json', str_replace('age1bbb', 'age1mmm', ($this->read)('signing.key.recipients.json')));
+    $before = ($this->read)('signing.key.age');
+
+    $this->artisan('access', ['action' => 'sync', 'env' => 'signing.key', '--force' => true])
+        ->expectsOutputToContain('the recipient list of the signing key was changed by someone without the signing key; review every recipient')
+        ->expectsConfirmation('The recipient list is NOT authenticated. I reviewed every recipient above and want to re-wrap the signing key for exactly these 2 recipient(s)?', 'no')
+        ->assertFailed();
+
+    expect(($this->read)('signing.key.age'))->toBe($before);
+
+    $this->artisan('access', ['action' => 'sync', 'env' => 'signing.key'])
+        ->expectsConfirmation('The recipient list is NOT authenticated. I reviewed every recipient above and want to re-wrap the signing key for exactly these 2 recipient(s)?', 'yes')
+        ->assertSuccessful();
+
+    expect(($this->read)('signing.key.age'))->toContain('age1mmm')
+        ->and(RecipientsSignature::status(KeyTarget::signing(new Vault($this->dir)), $this->key))->toBe('valid');
+});
+
+it('warns when the recipient list has no signature at all', function (): void {
+    ($this->managed)();
+    unlink($this->dir.'/'.RecipientsSignature::FILE);
+
+    $this->artisan('access', ['action' => 'sync', 'env' => 'signing.key'])
+        ->expectsOutputToContain('was never signed, or the signature was removed')
+        ->expectsConfirmation('The recipient list is NOT authenticated. I reviewed every recipient above and want to re-wrap the signing key for exactly these 2 recipient(s)?', 'no')
+        ->assertFailed();
+});
+
+it('reports a recipient list that does not verify against the local trust anchor, and the signature file is no invalid *.sig', function (): void {
+    ($this->managed)();
+    $vault = new Vault($this->dir);
+
+    expect($vault->check())->toBe([]);
+
+    Env::getRepository()->set('VAULT_SIGNING_PUBLIC_KEYS', $this->key->publicKey());
+    $this->artisan('access', ['action' => 'list', 'env' => 'signing.key'])->doesntExpectOutputToContain('does not verify')->assertSuccessful();
+
+    file_put_contents($this->dir.'/signing.key.recipients.json', str_replace('age1bbb', 'age1mmm', ($this->read)('signing.key.recipients.json')));
+    $this->artisan('access', ['action' => 'list', 'env' => 'signing.key'])
+        ->expectsOutputToContain('does not verify against VAULT_SIGNING_PUBLIC_KEYS')
+        ->assertSuccessful();
+
+    Env::getRepository()->clear('VAULT_SIGNING_PUBLIC_KEYS');
 });

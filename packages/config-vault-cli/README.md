@@ -273,9 +273,19 @@ as described in [Key management](#key-management).
 Removing a recipient does not revoke it: the old envelope stays in git history. After a loss or compromise rotate the key (`keys --rotate`).
 
 The same actions work for the signing key: `access list|add|remove|init|sync signing.key ...` manages `vault/signing.key.recipients.json` and `vault/signing.key.age`, with the same confirmations
-and checks (messages say "the signing key"). `init` wraps an existing `signing.key`/`signing.key.age`, or generates the key when there is none. The seed is resolved through the
-[signing key sources](#where-the-private-key-comes-from) before the lock is taken. Note that `signing.key.recipients.json` is **not covered by any signature** (it is the only manifest that is
-not): the complete list that is shown before every re-wrap is its only safeguard, so review it. After a loss of a recipient, replace the key (see above) instead of only removing it.
+and checks (messages say "the signing key"). `init` wraps an existing `signing.key`/`signing.key.age`, or generates the key when there is none. The seed is read from the
+stored key before the lock is taken: a re-wrap (`access`, `keys signing.key --rewrap`) reads only `vault/signing.key.age` (else `vault/signing.key`), **never** `VAULT_SIGNING_KEY` or
+`VAULT_SIGNING_KEY_COMMAND`, so it cannot swap the key inside the envelope; it prints the key id it re-wraps, and refuses when both files exist and hold different keys.
+
+`vault/signing.key.recipients.json` is not covered by any signature of the vault, so two safeguards protect it:
+
+- **`--force` is ignored for `signing.key`.** The complete list is always shown and confirmed; without a terminal the command refuses.
+- **The list is signed by the signing key itself.** Every write by `access`/`keys` also writes `vault/signing.key.recipients.signature` (a detached Ed25519 signature, base64, over
+  `"config-vault-signing-recipients\0v1\0"` and the manifest with CRLF normalised; commit it). The next re-wrap verifies it with the stored key before trusting the list. When it is
+  missing or does not verify, a loud warning says the list was changed by someone without the signing key, and a stronger question (default no) must be answered. `access list signing.key`
+  also verifies it against `VAULT_SIGNING_PUBLIC_KEYS` when that is set. (The file is not named `*.sig` because `check` reads every `vault/*.sig` as `{env}.sig`.)
+
+After a loss of a recipient, replace the key (see above) instead of only removing it.
 
 ## Signing
 

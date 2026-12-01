@@ -7,8 +7,11 @@ namespace App\Commands;
 use App\Keys\AccessManager;
 use App\Keys\KeyManager;
 use App\Keys\KeyTarget;
+use App\Keys\RecipientsSignature;
 use App\Keys\SigningKeyResolver;
 use KDuma\ConfigVault\Recipients;
+use KDuma\ConfigVault\Signing\TrustedKeys;
+use KDuma\ConfigVault\VaultException;
 use KDuma\LaravelConfigVault\Commands\OutputSafe;
 use KDuma\LaravelConfigVault\Commands\VaultCommand;
 
@@ -37,6 +40,19 @@ abstract class AuthoringCommand extends VaultCommand
      */
     protected function confirmRecipients(KeyTarget $target, Recipients $recipients, bool $force = false, bool $fromManifest = false, bool $canForce = true, ?string $problem = null, bool $problemOverridable = false): bool
     {
+        // The recipient list of the signing key is unauthenticated unless its signature verifies: --force never skips this question for it.
+        $authenticity = null;
+
+        if ($target->isSigning()) {
+            if ($force) {
+                $this->components->warn('--force is ignored for signing.key: the full recipient list is always shown and confirmed.');
+            }
+
+            $force = false;
+            $canForce = false;
+            $authenticity = $fromManifest ? $this->signingAuthenticity($target) : null;
+        }
+
         $changes = $this->access()->changesFromCommitted($target, $recipients);
 
         $this->newLine();
@@ -60,7 +76,11 @@ abstract class AuthoringCommand extends VaultCommand
         }
 
         if ($target->isSigning()) {
-            $this->line('vault/signing.key.recipients.json is not covered by any signature: this list is its only safeguard.');
+            $this->line('vault/signing.key.recipients.json is not covered by any signature of the vault: this list, and vault/'.RecipientsSignature::FILE.' (made with the signing key), are its only safeguards.');
+        }
+
+        if ($authenticity !== null) {
+            $this->components->error(OutputSafe::message('WARNING: '.$authenticity));
         }
 
         if ($fromManifest) {
@@ -100,18 +120,34 @@ abstract class AuthoringCommand extends VaultCommand
         if (! $this->input->isInteractive()) {
             $this->components->error($canForce
                 ? 'Cannot ask for confirmation (--no-interaction). Review the list above and pass --force to re-wrap; nothing was written.'
-                : 'Cannot ask for confirmation (--no-interaction) and this command has no way to skip it: run it interactively; nothing was written.');
+                : 'Cannot ask for confirmation (--no-interaction) and this command has no way to skip it'.($target->isSigning() ? ' (--force does not apply to signing.key)' : '').': run it interactively; nothing was written.');
 
             return false;
         }
 
-        if (! $this->confirm(sprintf('Re-wrap %s for exactly these %d recipient(s)?', $target->privateKeyName(), $recipients->count()))) {
+        $question = $authenticity !== null
+            ? sprintf('The recipient list is NOT authenticated. I reviewed every recipient above and want to re-wrap %s for exactly these %d recipient(s)?', $target->privateKeyName(), $recipients->count())
+            : sprintf('Re-wrap %s for exactly these %d recipient(s)?', $target->privateKeyName(), $recipients->count());
+
+        if (! $this->confirm($question, $authenticity === null)) {
             $this->components->warn('Aborted, nothing was written.');
 
             return false;
         }
 
         return true;
+    }
+
+    /** What is wrong with the authenticity of the signing key's recipient list (null: nothing); resolving the stored key may ask for a PIN or touch. */
+    protected function signingAuthenticity(KeyTarget $target): ?string
+    {
+        if (! is_file($target->recipientsPath()) || ! $target->exists()) {
+            return null;
+        }
+
+        $this->noteStoredSigningKeyResolution();
+
+        return $this->access()->recipientsWarning($target, $this->localAnchor());
     }
 
     /** The problem of an existing manifest of the environment (null: none, or no manifest). */
@@ -130,6 +166,20 @@ abstract class AuthoringCommand extends VaultCommand
         return KeyTarget::env($this->vault(), $this->envArgument(mustExist: false));
     }
 
+    /** The local trust anchor, or null when VAULT_SIGNING_PUBLIC_KEYS is not set (or unusable: then the prior status is unverified, too). */
+    protected function localAnchor(): ?TrustedKeys
+    {
+        try {
+            $trusted = $this->policy()->trusted();
+        } catch (VaultException $e) {
+            $this->components->warn(OutputSafe::message($e->getMessage().' The prior status is shown unverified.'));
+
+            return null;
+        }
+
+        return $trusted->isEmpty() ? null : $trusted;
+    }
+
     protected function signingResolver(): SigningKeyResolver
     {
         return $this->laravel->make(SigningKeyResolver::class);
@@ -139,9 +189,25 @@ abstract class AuthoringCommand extends VaultCommand
     protected function noteTargetResolution(KeyTarget $target): void
     {
         if ($target->isSigning()) {
-            $this->noteSigningKeyResolution();
+            $this->noteStoredSigningKeyResolution();
         } else {
             $this->noteKeyResolution($target->label);
+        }
+    }
+
+    /** Before a signing key is re-wrapped: which key it is (its id; the key itself is never shown). */
+    protected function announceSigningKey(KeyTarget $target): void
+    {
+        if ($target->isSigning()) {
+            $this->line(sprintf('Re-wrapping the signing key with key id %s (read from vault/%s, never from VAULT_SIGNING_KEY).', $this->access()->signingKey()->keyId(), is_file($target->envelopePath()) ? $target->envelopeFile() : KeyTarget::SIGNING));
+        }
+    }
+
+    /** The re-wrap commands read only the stored key (vault/signing.key.age), whatever VAULT_SIGNING_KEY says. */
+    protected function noteStoredSigningKeyResolution(): void
+    {
+        if ($this->signingResolver()->needsStoredUnlock()) {
+            $this->line(OutputSafe::message('Resolving the signing key from vault/signing.key.age… the terminal or YubiKey may ask for a PIN or touch.'));
         }
     }
 

@@ -7,6 +7,8 @@ namespace App\Keys;
 use KDuma\ConfigVault\AtomicFile;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Recipients;
+use KDuma\ConfigVault\Signing\SigningKey;
+use KDuma\ConfigVault\Signing\TrustedKeys;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use Symfony\Component\Process\Process;
@@ -87,8 +89,8 @@ final readonly class AccessManager
     public function apply(KeyTarget $target, Recipients $recipients, ?string $plannedFileSha256, ?string $acknowledgedProblem = null): string
     {
         // The key is resolved first: it may wait for a PIN or touch. The signing key is a seed, wrapped as it is.
-        $seed = $target->isSigning() ? $this->signingSeed() : null;
-        $pair = $seed === null ? $this->keys->resolveKey($target->label, $recipients->values(), $this->resolver) : null;
+        $signingKey = $target->isSigning() ? $this->signingKey() : null;
+        $pair = $signingKey === null ? $this->keys->resolveKey($target->label, $recipients->values(), $this->resolver) : null;
         $manifestPath = $target->recipientsPath();
         $envelopePath = $target->envelopePath();
         $this->vault->ensureGitignore($target->isSigning() ? [Vault::SIGNING_KEY_PATTERN] : []);
@@ -106,10 +108,17 @@ final readonly class AccessManager
                 throw new VaultException(sprintf('Vault: the state of %s and %s differs from what you confirmed; nothing was written, run the command again.', $target->envelopeFile(), $target->recipientsFile()));
             }
 
-            $wrapped = $seed !== null ? $this->keys->wrapSecret($seed, $recipients->values()) : $this->keys->wrapCurrent($target->label, $recipients->values(), $this->resolver, $pair);
+            $wrapped = $signingKey !== null ? $this->keys->wrapSecret($signingKey->seed(), $recipients->values(), 'the signing key') : $this->keys->wrapCurrent($target->label, $recipients->values(), $this->resolver, $pair);
             $old = is_file($envelopePath) ? (string) file_get_contents($envelopePath) : null;
             $staged[$envelopePath] = AtomicFile::stage($envelopePath, $wrapped, 0644);
-            $staged[$manifestPath] = AtomicFile::stage($manifestPath, RecipientsEditor::render($recipients, $wrapped), 0644);
+            $manifest = RecipientsEditor::render($recipients, $wrapped);
+            $staged[$manifestPath] = AtomicFile::stage($manifestPath, $manifest, 0644);
+
+            if ($signingKey !== null) {
+                // the re-wrapper holds the key: it vouches for the list (a stale one is detected by the next re-wrap)
+                $signaturePath = RecipientsSignature::path($target);
+                $staged[$signaturePath] = RecipientsSignature::stage($target, $signingKey, $manifest);
+            }
 
             AtomicFile::commit($staged[$envelopePath], $envelopePath);
             unset($staged[$envelopePath]);
@@ -128,9 +137,15 @@ final readonly class AccessManager
 
                 throw $e;
             }
+
+            if ($signingKey !== null) {
+                AtomicFile::commit($staged[$signaturePath], $signaturePath);
+                unset($staged[$signaturePath]);
+            }
         } finally {
             array_map(AtomicFile::discard(...), $staged);
             $lock->release();
+            $signingKey !== null && $this->signing?->forget();
         }
 
         return $wrapped;
@@ -215,11 +230,42 @@ final readonly class AccessManager
         return Recipients::consistencyProblem($target->label, $recipients, $target->envelopePath(), $target->envelopeFile(), $target->recipientsFile(), $target->label);
     }
 
-    /** The seed of the signing key, base64 (never printed). @throws VaultException when there is no signing key */
-    private function signingSeed(): string
+    /**
+     * The signing key that is re-wrapped: only the stored one ({@see SigningKeyResolver::resolveStored()}), never VAULT_SIGNING_KEY
+     * or its command. Memoized in the resolver, so the confirmation and the write ask for a PIN once.
+     *
+     * @throws VaultException when there is no stored signing key, or the two stored copies differ
+     */
+    public function signingKey(): SigningKey
     {
         $resolver = $this->signing ?? throw new \LogicException('Managing the recipients of the signing key needs a SigningKeyResolver.');
 
-        return ($resolver->resolve() ?? throw SigningKeyResolver::missingKey($resolver->envelopeHint()))->seed();
+        return $resolver->resolveStored() ?? throw SigningKeyResolver::missingStoredKey($resolver->envelopeHint());
+    }
+
+    /**
+     * Whether the recipient list of the signing key (as it is in the working tree) can be trusted: null when it can, or when
+     * there is nothing to check (an environment, no manifest, no stored key yet); otherwise the warning to show. It is signed
+     * by the stored signing key ({@see RecipientsSignature}), and when the local trust anchor is set that key must be in it.
+     *
+     * @throws VaultException when the stored key cannot be read
+     */
+    public function recipientsWarning(KeyTarget $target, ?TrustedKeys $anchor = null): ?string
+    {
+        if (! $target->isSigning() || ! is_file($target->recipientsPath()) || ! $target->exists()) {
+            return null;
+        }
+
+        $key = $this->signingKey();
+
+        if ($anchor !== null && ! in_array($key->keyId(), $anchor->keyIds(), true)) {
+            return sprintf('the stored signing key %s is not in VAULT_SIGNING_PUBLIC_KEYS here: vault/signing.key.age may have been replaced; review every recipient and the key itself.', $key->keyId());
+        }
+
+        return match (RecipientsSignature::status($target, $key)) {
+            RecipientsSignature::VALID => null,
+            RecipientsSignature::MISSING => sprintf('vault/%s is missing: the recipient list of the signing key was never signed, or the signature was removed. Anyone may have changed it; review every recipient.', RecipientsSignature::FILE),
+            default => sprintf('vault/%s does not match: the recipient list of the signing key was changed by someone without the signing key; review every recipient.', RecipientsSignature::FILE),
+        };
     }
 }

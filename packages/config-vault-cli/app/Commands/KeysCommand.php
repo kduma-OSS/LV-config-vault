@@ -168,6 +168,7 @@ class KeysCommand extends AuthoringCommand
         }
 
         $this->noteTargetResolution($target);
+        $this->announceSigningKey($target);
         $this->access()->apply($target, $managed, $managed->fileSha256(), $problem);
 
         $this->components->info(sprintf(
@@ -313,11 +314,17 @@ class KeysCommand extends AuthoringCommand
         }
 
         // the key is resolved first: it may wait for a PIN or touch, which must not hold the lock
+        // only the stored key is re-wrapped: VAULT_SIGNING_KEY / its command must not swap the key inside the envelope
         $resolver = $this->signingResolver();
-        $this->noteSigningKeyResolution();
-        $key = $resolver->resolve() ?? throw SigningKeyResolver::missingKey($resolver->envelopeHint());
-        $this->keyManager()->rewrapSigning($key, $recipients);
-        $resolver->forget();
+        $this->noteStoredSigningKeyResolution();
+        $key = $resolver->resolveStored() ?? throw SigningKeyResolver::missingStoredKey($resolver->envelopeHint());
+        $this->line(sprintf('Re-wrapping the signing key with key id %s (read from vault/%s).', $key->keyId(), is_file($target->envelopePath()) ? $target->envelopeFile() : KeyTarget::SIGNING));
+
+        try {
+            $this->keyManager()->rewrapSigning($key, $recipients);
+        } finally {
+            $resolver->forget();
+        }
 
         $this->components->info(sprintf('Re-wrapped the signing key for %d recipient(s) in vault/signing.key.age. The key and its public key are unchanged.', count($recipients)));
 

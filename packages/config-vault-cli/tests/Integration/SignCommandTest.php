@@ -234,3 +234,11 @@ it('makes export and check --decrypt honour VAULT_SIGNATURE_MODE=enforce', funct
     $this->artisan('export', ['env' => 'dev', '--public' => true])->expectsOutputToContain('signature check failed')->assertFailed();
     $this->artisan('check', ['env' => 'dev', '--decrypt' => true])->expectsOutputToContain('signature check failed')->assertFailed();
 });
+
+it('signs nothing when one environment of --all cannot be read (--force skips check, not the manifest build)', function (): void {
+    file_put_contents($this->dir.'/prod.env', "A='unterminated\nB=1\n");
+
+    $this->artisan('sign', ['--all' => true, '--force' => true])->assertFailed();
+
+    expect(glob($this->dir.'/*.sig'))->toBe([]);
+});

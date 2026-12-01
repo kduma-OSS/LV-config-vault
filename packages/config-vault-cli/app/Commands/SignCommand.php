@@ -6,6 +6,7 @@ namespace App\Commands;
 
 use App\Keys\SigningKeyResolver;
 use App\Keys\VaultLock;
+use KDuma\ConfigVault\Signing\Manifest;
 use KDuma\ConfigVault\Signing\ManifestHint;
 use KDuma\ConfigVault\Signing\ManifestSigner;
 use KDuma\ConfigVault\Signing\ManifestVerifier;
@@ -90,6 +91,11 @@ class SignCommand extends AuthoringCommand
                 }
             }
 
+            // Build every manifest before anything is signed: an unreadable environment later in the list must not leave the earlier ones signed
+            foreach ($envs as $env) {
+                Manifest::build($vault, $env);
+            }
+
             $signer = new ManifestSigner($vault);
             $files = [];
 
@@ -122,20 +128,6 @@ class SignCommand extends AuthoringCommand
         }
 
         return self::SUCCESS;
-    }
-
-    /** The local trust anchor, or null when VAULT_SIGNING_PUBLIC_KEYS is not set (or unusable: then the prior status is unverified, too). */
-    private function localAnchor(): ?TrustedKeys
-    {
-        try {
-            $trusted = $this->policy()->trusted();
-        } catch (VaultException $e) {
-            $this->components->warn(OutputSafe::message($e->getMessage().' The prior status is shown unverified.'));
-
-            return null;
-        }
-
-        return $trusted->isEmpty() ? null : $trusted;
     }
 
     /**

@@ -32,6 +32,8 @@ final class SigningKeyResolver
 
     private ?SigningKey $key = null;
 
+    private ?SigningKey $stored = null;
+
     /**
      * @param  ?callable(string): (string|null)  $envReader  the raw value of an environment variable (default: the process environment)
      */
@@ -92,6 +94,54 @@ final class SigningKeyResolver
         return $this->key ??= $this->find();
     }
 
+    /**
+     * The key that is committed or kept in the vault directory, and nothing else: vault/signing.key.age (decrypted through the
+     * envelope) when it exists, otherwise vault/signing.key. VAULT_SIGNING_KEY and VAULT_SIGNING_KEY_COMMAND are never consulted:
+     * a re-wrap must keep the key it was asked to re-wrap, not replace it with whatever the environment holds. When both files
+     * exist and hold different keys, nothing is returned but an error. Memoized separately from {@see self::resolve()}.
+     *
+     * @return ?SigningKey null when there is no stored key (or the envelope cannot be read here and there is no plain file)
+     *
+     * @throws VaultException when a source fails, is not a signing key, or the two files disagree
+     */
+    public function resolveStored(): ?SigningKey
+    {
+        return $this->stored ??= $this->findStored();
+    }
+
+    /** The error for "there is no stored signing key to re-wrap". */
+    public static function missingStoredKey(?string $envelopeHint = null): VaultException
+    {
+        return new VaultException(implode("\n", array_filter([
+            'Vault: there is no stored signing key to re-wrap (vault/signing.key.age or vault/signing.key).',
+            'Vault: a re-wrap never takes the key from VAULT_SIGNING_KEY or VAULT_SIGNING_KEY_COMMAND, so that it cannot swap the key inside the envelope.',
+            $envelopeHint !== null ? 'Vault:'.$envelopeHint : null,
+        ])));
+    }
+
+    private function findStored(): ?SigningKey
+    {
+        $content = $this->fileContent();
+        $plain = $content !== '' ? $this->parse($content, 'vault/'.KeyTarget::SIGNING) : null;
+        $wrapped = null;
+
+        if ($this->envelopeUsable() && $this->envelope !== null) {
+            $wrapped = $this->parse($this->envelope->decrypt(KeyTarget::SIGNING), 'vault/'.KeyTarget::envelopeFileFor(KeyTarget::SIGNING));
+        }
+
+        if ($plain !== null && $wrapped !== null && $plain->keyId() !== $wrapped->keyId()) {
+            throw new VaultException(sprintf('Vault: vault/signing.key (key id %s) and vault/signing.key.age (key id %s) hold different signing keys; refusing to re-wrap either. Delete the stale one (usually the plain file) and try again.', $plain->keyId(), $wrapped->keyId()));
+        }
+
+        return $wrapped ?? $plain;
+    }
+
+    /** True when resolveStored() would read the envelope now (a PIN or touch may be asked). */
+    public function needsStoredUnlock(): bool
+    {
+        return $this->stored === null && $this->envelopeUsable();
+    }
+
     public function isResolved(): bool
     {
         return $this->key !== null;
@@ -101,6 +151,7 @@ final class SigningKeyResolver
     public function forget(): void
     {
         $this->key = null;
+        $this->stored = null;
     }
 
     /**
