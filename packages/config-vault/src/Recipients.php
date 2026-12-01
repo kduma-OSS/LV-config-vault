@@ -154,9 +154,11 @@ final readonly class Recipients
     /**
      * Keys of every object of an already validated JSON text, by path ('' = top level, '/recipients' = its member).
      *
+     * @internal shared with SignatureFile
+     *
      * @return array<string, list<string>>
      */
-    private static function objectKeys(string $json): array
+    public static function objectKeys(string $json): array
     {
         $keys = [];
         /** @var list<array{0: string, 1: string, 2: bool}> $stack type 'o'/'a', path, expecting a key */

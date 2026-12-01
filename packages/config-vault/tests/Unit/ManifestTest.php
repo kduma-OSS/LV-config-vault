@@ -1,0 +1,85 @@
+<?php
+
+declare(strict_types=1);
+
+use KDuma\ConfigVault\Signing\Manifest;
+use KDuma\ConfigVault\Vault;
+use KDuma\ConfigVault\VaultException;
+
+beforeEach(function (): void {
+    $this->dir = sys_get_temp_dir().'/vault-manifest-'.bin2hex(random_bytes(4));
+    mkdir($this->dir);
+});
+
+afterEach(function (): void {
+    array_map(unlink(...), glob($this->dir.'/{,.}[!.]*', GLOB_BRACE) ?: []);
+    rmdir($this->dir);
+});
+
+it('builds the exact canonical message', function (): void {
+    file_put_contents($this->dir.'/default.env', "# comment\n\nA=1\nB\n");
+    file_put_contents($this->dir.'/dev.env', "A=\"x \${A}\"\nA=\nC='\${X}'\n");
+    file_put_contents($this->dir.'/dev.eu.env', "D=é\n");
+    file_put_contents($this->dir.'/dev.public.key', "  pubkey  \n");
+    file_put_contents($this->dir.'/config.json', "{}\r\n");
+
+    $expected = "config-vault-manifest\0v1\0".json_encode([
+        'env' => 'dev',
+        'layers' => [
+            ['file' => 'default.env', 'entries' => [['QQ==', 'MQ==', []], ['Qg==', null]]],
+            ['file' => 'dev.env', 'entries' => [['QQ==', base64_encode('x ${A}'), [2]], ['QQ==', '', []], ['Qw==', base64_encode('${X}'), []]]],
+            ['file' => 'dev.eu.env', 'entries' => [['RA==', base64_encode('é'), []]]],
+        ],
+        'config_sha256' => hash('sha256', "{}\n"),
+        'public_key' => 'pubkey',
+        'recipients_sha256' => null,
+    ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+
+    $message = Manifest::build(new Vault($this->dir), 'dev');
+
+    expect($message)->toBe($expected)
+        ->and(Manifest::sha256($message))->toBe(hash('sha256', $message))
+        ->and($message)->toStartWith("config-vault-manifest\0v1\0{\"env\":\"dev\",\"layers\":[{\"file\":\"default.env\",\"entries\":[[\"QQ==\",\"MQ==\",[]],[\"Qg==\",null]]}");
+});
+
+it('is not changed by a CRLF-only edit of config.json or recipients.json, but sees absent vs empty', function (): void {
+    file_put_contents($this->dir.'/dev.env', "A=1\n");
+    $vault = new Vault($this->dir);
+    $absent = Manifest::build($vault, 'dev');
+
+    file_put_contents($this->dir.'/config.json', "{\n}\n");
+    file_put_contents($this->dir.'/dev.recipients.json', "{\n  \"a\": 1\n}\n");
+    $lf = Manifest::build($vault, 'dev');
+
+    file_put_contents($this->dir.'/config.json', "{\r\n}\r\n");
+    file_put_contents($this->dir.'/dev.recipients.json', "{\r\n  \"a\": 1\r\n}\r\n");
+
+    expect(Manifest::build($vault, 'dev'))->toBe($lf)
+        ->and($lf)->not->toBe($absent);
+
+    file_put_contents($this->dir.'/config.json', '{}');
+    unlink($this->dir.'/dev.recipients.json');
+    $empty = Manifest::build($vault, 'dev');
+    unlink($this->dir.'/config.json');
+
+    expect(Manifest::build($vault, 'dev'))->not->toBe($empty);
+});
+
+it('encodes non-UTF-8 bytes without failing', function (): void {
+    file_put_contents($this->dir.'/dev.env', "A=\"\xff\xfe\"\n");
+
+    expect(Manifest::build(new Vault($this->dir), 'dev'))->toContain(base64_encode("\xff\xfe"));
+});
+
+it('throws the loader error for broken layers and invalid names', function (): void {
+    file_put_contents($this->dir.'/dev.env', "A=\"unterminated\n");
+
+    $vault = new Vault($this->dir);
+
+    expect(fn () => Manifest::build($vault, 'dev'))->toThrow(VaultException::class, 'dev.env');
+
+    file_put_contents($this->dir.'/dev.env', "A=1\n");
+
+    expect(fn () => Manifest::build($vault, '../x'))->toThrow(VaultException::class, 'invalid environment name')
+        ->and(fn () => Manifest::build($vault, 'default'))->toThrow(VaultException::class);
+});

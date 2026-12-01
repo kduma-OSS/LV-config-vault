@@ -190,4 +190,36 @@ class VaultException extends \RuntimeException
             $env,
         ));
     }
+
+    public static function invalidSignatureMode(): self
+    {
+        return new self('Vault: VAULT_SIGNATURE_MODE must be "off", "warn" or "enforce" (or unset).');
+    }
+
+    /** @param  string  $reason  what is wrong, never the value */
+    public static function invalidTrustedKeys(string $reason): self
+    {
+        return new self('Vault: VAULT_SIGNING_PUBLIC_KEYS is invalid: '.$reason.' (expected comma-separated base64 of 32-byte Ed25519 public keys).');
+    }
+
+    public static function noTrustedKeys(): self
+    {
+        return new self('Vault: no trusted signing keys: VAULT_SIGNING_PUBLIC_KEYS is empty or invalid, so no signature can be verified. Set it in the real environment (comma-separated base64 public keys; `config-vault keys signing.key --public` prints one).');
+    }
+
+    public static function signatureRejected(Signing\VerificationResult $result): self
+    {
+        return new self('Vault: signature check failed (VAULT_SIGNATURE_MODE=enforce): '.preg_replace('/^Vault: /', '', $result->message));
+    }
+
+    /** The manifest differs from the one the caller reviewed, so nothing was signed. */
+    public static function manifestChanged(string $env): self
+    {
+        return new self(sprintf('Vault: environment "%s" changed since it was reviewed; nothing was signed. Review the changes and try again.', $env));
+    }
+
+    public static function signingFailed(string $reason): self
+    {
+        return new self('Vault: signing failed: '.$reason);
+    }
 }
