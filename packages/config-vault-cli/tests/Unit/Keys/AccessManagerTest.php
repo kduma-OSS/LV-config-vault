@@ -7,10 +7,12 @@ use App\Keys\InitMode;
 use App\Keys\KeyManager;
 use App\Keys\KeyTarget;
 use App\Keys\RecipientsEditor;
+use App\Keys\SigningKeyResolver;
 use App\Keys\VaultLock;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Recipients;
+use KDuma\ConfigVault\Signing\SigningKey;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 
@@ -342,15 +344,56 @@ it('reports the count mismatch together with the hash mismatch and never recomme
     expect(($this->access)()->problem($this->target))->toContain('hash mismatch')->toContain('config-vault access sync')->not->toContain('lists 3');
 });
 
-it('leaves the signing key to a later change: its recipients cannot be managed yet', function (): void {
+it('manages the signing key: no manifest yet, init mode follows the key files, apply needs the signing resolver', function (): void {
     $access = ($this->access)();
     $signing = KeyTarget::signing($this->vault);
 
     expect($access->find($signing))->toBeNull()
         ->and($access->problem($signing))->toBeNull()
         ->and(fn () => $access->current($signing))->toThrow(VaultException::class, 'Vault: signing.key has no recipients manifest (vault/signing.key.recipients.json). Create it with `config-vault access init signing.key <name>=<recipient>...`.')
-        ->and(fn () => $access->initMode($signing))->toThrow(LogicException::class, 'not supported yet')
-        ->and(fn () => $access->apply($signing, Recipients::fromMap(['alice' => 'age1aaa']), null))->toThrow(LogicException::class, 'not supported yet');
+        ->and($access->initMode($signing))->toBe(InitMode::Generate)
+        ->and(fn () => $access->apply($signing, Recipients::fromMap(['alice' => 'age1aaa']), null))->toThrow(LogicException::class, 'needs a SigningKeyResolver');
+
+    file_put_contents($this->dir.'/signing.key', "x\n");
+    expect($access->initMode($signing))->toBe(InitMode::Rewrap);
+    unlink($this->dir.'/signing.key');
+
+    file_put_contents($this->dir.'/signing.key.age', "x\n"); // an envelope alone is a key too
+    expect($access->initMode($signing))->toBe(InitMode::Rewrap);
+
+    file_put_contents($this->dir.'/signing.key.recipients.json', RecipientsEditor::render(Recipients::fromMap(['alice' => 'age1aaa']), "x\n"));
+    expect(fn () => $access->initMode($signing))->toThrow(VaultException::class, 'already exists');
+});
+
+it('wraps the seed of the resolved signing key, leaving the environment key alone', function (): void {
+    file_put_contents($this->bin.'/age', "#!/bin/sh\ncat > {$this->dir}-seed\necho '-----BEGIN AGE ENCRYPTED FILE-----'\necho \"\$@\"\n");
+    chmod($this->bin.'/age', 0755);
+    putenv('PATH='.$this->bin.':'.$this->path);
+    $key = SigningKey::generate();
+    $signing = KeyTarget::signing($this->vault);
+    $resolver = new SigningKeyResolver($this->dir, null, fn (string $k): ?string => $k === 'VAULT_SIGNING_KEY' ? $key->seed() : null);
+    $access = new AccessManager($this->vault, new KeyManager($this->vault, $this->keys), $this->keys, $resolver);
+
+    $wrapped = $access->apply($signing, Recipients::fromMap(['alice' => 'age1aaa']), null);
+
+    expect($wrapped)->toContain('-r age1aaa')
+        ->and(trim((string) file_get_contents($this->dir.'-seed')))->toBe($key->seed())
+        ->and(file_get_contents($this->dir.'/signing.key.age'))->toBe($wrapped)
+        ->and(Recipients::read($this->dir.'/signing.key.recipients.json')->envelopeSha256())->toBe(Recipients::hashOf($wrapped))
+        ->and(file($this->dir.'/.gitignore', FILE_IGNORE_NEW_LINES))->toContain('signing.key')
+        ->and(is_file($this->dir.'/staging.decrypt.key.age'))->toBeFalse();
+
+    @unlink($this->dir.'-seed');
+});
+
+it('says what to do when the signing key cannot be found while wrapping it', function (): void {
+    ($this->fakeAge)();
+    $resolver = new SigningKeyResolver($this->dir, null, fn (): ?string => null);
+    $access = new AccessManager($this->vault, new KeyManager($this->vault, $this->keys), $this->keys, $resolver);
+
+    expect(fn () => $access->apply(KeyTarget::signing($this->vault), Recipients::fromMap(['alice' => 'age1aaa']), null))
+        ->toThrow(VaultException::class, 'there is no signing key');
+    expect(is_file($this->dir.'/signing.key.age'))->toBeFalse();
 });
 
 it('reports an inconsistent signing manifest with the signing file names', function (): void {

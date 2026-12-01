@@ -103,7 +103,7 @@ final class CliProject
     private function environment(array $env): array
     {
         // a vault key or variant of the machine running the tests must not leak in
-        return $env + ['XDG_CONFIG_HOME' => $this->configHome, 'APP_ENV' => false, 'VAULT_VARIANT' => false, 'VAULT_DECRYPTION_KEY' => false, 'VAULT_DECRYPTION_KEY_DEV' => false, 'VAULT_DECRYPTION_KEY_COMMAND_DEV' => false];
+        return $env + ['XDG_CONFIG_HOME' => $this->configHome, 'APP_ENV' => false, 'VAULT_VARIANT' => false, 'VAULT_DECRYPTION_KEY' => false, 'VAULT_DECRYPTION_KEY_DEV' => false, 'VAULT_DECRYPTION_KEY_COMMAND_DEV' => false, 'VAULT_SIGNING_KEY' => false, 'VAULT_SIGNING_KEY_COMMAND' => false, 'VAULT_SIGNING_PUBLIC_KEYS' => false, 'VAULT_SIGNATURE_MODE' => false];
     }
 
     private static function remove(string $path): void

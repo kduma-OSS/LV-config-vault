@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use KDuma\ConfigVault\Signing\SigningKey;
 use Tests\CliProject;
 use Tests\EditorSession;
 use Tests\TestCase;
@@ -269,4 +270,57 @@ function tuiRevealScenario(?string $binary): void
     });
 
     expect($exit)->toBe(0);
+}
+
+/**
+ * The signing workflow with the real entry script, as the CI smoke step runs it: keys, set, signing key, sign, verify, tamper.
+ */
+function signingScenario(?string $binary = null): void
+{
+    $project = new CliProject($binary);
+
+    expect($project->run(['keys', 'dev'])->exitCode)->toBe(0)
+        ->and($project->run(['set', 'dev', 'FOO', 'bar', '--plain'])->exitCode)->toBe(0);
+
+    $keys = $project->run(['keys', 'signing.key']);
+    $seed = trim($project->read('vault/signing.key'));
+
+    expect($keys->exitCode)->toBe(0)
+        ->and($keys->text())->not->toContain($seed)
+        ->and($keys->output)->toContain('Public key: ');
+
+    $public = $project->run(['keys', 'signing.key', '--public']);
+    $anchor = trim($public->output);
+
+    // exactly the key and a newline on stdout, whatever else is said goes to stderr
+    expect($public->exitCode)->toBe(0)
+        ->and($public->output)->toBe($anchor."\n")
+        ->and(strlen((string) base64_decode($anchor, true)))->toBe(32);
+
+    $sign = $project->run(['sign', 'dev']);
+    expect($sign->exitCode)->toBe(0)
+        ->and($sign->text())->toContain('Signed dev as')->toContain('Commit vault/dev.sig')
+        ->and($sign->text())->not->toContain($seed)
+        ->and($project->run(['sign', 'dev'])->text())->toContain('dev: already signed by');
+
+    $env = ['VAULT_SIGNING_PUBLIC_KEYS' => $anchor];
+    $verify = $project->run(['verify', 'dev'], $env);
+    expect($verify->exitCode)->toBe(0)->and($verify->output)->toContain('OK dev: signed by');
+
+    // the anchor of a stranger does not verify
+    expect($project->run(['verify', 'dev'], ['VAULT_SIGNING_PUBLIC_KEYS' => SigningKey::generate()->publicKey()])->exitCode)->toBe(1);
+
+    $project->write('vault/dev.env', $project->read('vault/dev.env')."FOO2=x\n");
+
+    $tampered = $project->run(['verify', 'dev'], $env);
+    expect($tampered->exitCode)->not->toBe(0)->and($tampered->text())->toContain('changed after it was signed');
+
+    // the vault commands honour the mode too
+    $enforced = $project->run(['export', 'dev'], $env + ['VAULT_SIGNATURE_MODE' => 'enforce']);
+    expect($enforced->exitCode)->not->toBe(0)->and($enforced->output)->not->toContain('FOO=');
+
+    // an unset key source says how to get one
+    $project->run(['sign', 'dev']);
+    unlink($project->path('vault/signing.key'));
+    expect($project->run(['sign', 'dev', '--force'])->text())->toContain('there is no signing key');
 }

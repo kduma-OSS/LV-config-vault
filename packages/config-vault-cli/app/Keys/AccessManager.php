@@ -26,6 +26,7 @@ final readonly class AccessManager
         private Vault $vault,
         private KeyManager $keys,
         private KeyResolver $resolver,
+        private ?SigningKeyResolver $signing = null,
     ) {}
 
     /** The manifest of the key, null when it has none. @throws VaultException when the file is invalid */
@@ -42,14 +43,19 @@ final readonly class AccessManager
         return $this->find($target) ?? throw new VaultException(sprintf('Vault: %s has no recipients manifest (vault/%s). Create it with `config-vault access init %s <name>=<recipient>...`.', $target->label, $target->recipientsFile(), $target->label));
     }
 
-    /** What `init` has to do for an environment. @throws VaultException when it cannot */
+    /** What `init` has to do for an environment or the signing key. @throws VaultException when it cannot */
     public function initMode(KeyTarget $target): InitMode
     {
-        $env = $this->env($target);
-
         if (is_file($target->recipientsPath())) {
             throw new VaultException(sprintf('Vault: vault/%s already exists; change it with `config-vault access add|remove` (or repair it with `sync`).', $target->recipientsFile()));
         }
+
+        if ($target->isSigning()) {
+            // vault/signing.key or vault/signing.key.age: wrap that key; none: generate one. (The envelope alone is a key too.)
+            return $target->exists() ? InitMode::Rewrap : InitMode::Generate;
+        }
+
+        $env = $target->label;
 
         if (is_file($this->vault->publicKeyPath($env))) {
             return InitMode::Rewrap;
@@ -80,11 +86,12 @@ final readonly class AccessManager
      */
     public function apply(KeyTarget $target, Recipients $recipients, ?string $plannedFileSha256, ?string $acknowledgedProblem = null): string
     {
-        $env = $this->env($target); // PR 5: the signing key resolves its seed here, and wraps it with KeyManager::wrapSecret()
-        $pair = $this->keys->resolveKey($env, $recipients->values(), $this->resolver);
+        // The key is resolved first: it may wait for a PIN or touch. The signing key is a seed, wrapped as it is.
+        $seed = $target->isSigning() ? $this->signingSeed() : null;
+        $pair = $seed === null ? $this->keys->resolveKey($target->label, $recipients->values(), $this->resolver) : null;
         $manifestPath = $target->recipientsPath();
         $envelopePath = $target->envelopePath();
-        $this->vault->ensureGitignore();
+        $this->vault->ensureGitignore($target->isSigning() ? [Vault::SIGNING_KEY_PATTERN] : []);
         $lock = VaultLock::acquire($this->vault->directory());
         $staged = [];
 
@@ -99,7 +106,7 @@ final readonly class AccessManager
                 throw new VaultException(sprintf('Vault: the state of %s and %s differs from what you confirmed; nothing was written, run the command again.', $target->envelopeFile(), $target->recipientsFile()));
             }
 
-            $wrapped = $this->keys->wrapCurrent($env, $recipients->values(), $this->resolver, $pair);
+            $wrapped = $seed !== null ? $this->keys->wrapSecret($seed, $recipients->values()) : $this->keys->wrapCurrent($target->label, $recipients->values(), $this->resolver, $pair);
             $old = is_file($envelopePath) ? (string) file_get_contents($envelopePath) : null;
             $staged[$envelopePath] = AtomicFile::stage($envelopePath, $wrapped, 0644);
             $staged[$manifestPath] = AtomicFile::stage($manifestPath, RecipientsEditor::render($recipients, $wrapped), 0644);
@@ -208,14 +215,11 @@ final readonly class AccessManager
         return Recipients::consistencyProblem($target->label, $recipients, $target->envelopePath(), $target->envelopeFile(), $target->recipientsFile(), $target->label);
     }
 
-    /**
-     * The environment of a target for the parts that are inherently env-specific (resolving the decryption key,
-     * {env}.public.key, shadowing keys). PR 5 replaces the call sites with a signing counterpart.
-     *
-     * @throws \LogicException for the signing key: not supported yet
-     */
-    private function env(KeyTarget $target): string
+    /** The seed of the signing key, base64 (never printed). @throws VaultException when there is no signing key */
+    private function signingSeed(): string
     {
-        return $target->isSigning() ? throw new \LogicException('Managing the recipients of the signing key is not supported yet.') : $target->label;
+        $resolver = $this->signing ?? throw new \LogicException('Managing the recipients of the signing key needs a SigningKeyResolver.');
+
+        return ($resolver->resolve() ?? throw SigningKeyResolver::missingKey($resolver->envelopeHint()))->seed();
     }
 }

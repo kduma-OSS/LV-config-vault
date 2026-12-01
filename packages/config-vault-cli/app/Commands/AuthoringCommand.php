@@ -7,6 +7,7 @@ namespace App\Commands;
 use App\Keys\AccessManager;
 use App\Keys\KeyManager;
 use App\Keys\KeyTarget;
+use App\Keys\SigningKeyResolver;
 use KDuma\ConfigVault\Recipients;
 use KDuma\LaravelConfigVault\Commands\OutputSafe;
 use KDuma\LaravelConfigVault\Commands\VaultCommand;
@@ -21,7 +22,7 @@ abstract class AuthoringCommand extends VaultCommand
 
     protected function access(): AccessManager
     {
-        return new AccessManager($this->vault(), $this->keyManager(), $this->resolver());
+        return new AccessManager($this->vault(), $this->keyManager(), $this->resolver(), $this->laravel->make(SigningKeyResolver::class));
     }
 
     /**
@@ -36,11 +37,10 @@ abstract class AuthoringCommand extends VaultCommand
      */
     protected function confirmRecipients(KeyTarget $target, Recipients $recipients, bool $force = false, bool $fromManifest = false, bool $canForce = true, ?string $problem = null, bool $problemOverridable = false): bool
     {
-        $env = $target->label;
         $changes = $this->access()->changesFromCommitted($target, $recipients);
 
         $this->newLine();
-        $this->line(sprintf('Recipients that will be able to read the private key of "%s" (%d):', $env, $recipients->count()));
+        $this->line(sprintf('Recipients that will be able to read %s (%d):', $target->privateKeyName(), $recipients->count()));
         $width = max(array_map(strlen(...), array_map(strval(...), array_keys($recipients->all()))));
 
         foreach ($recipients->all() as $name => $recipient) {
@@ -59,8 +59,12 @@ abstract class AuthoringCommand extends VaultCommand
             }
         }
 
+        if ($target->isSigning()) {
+            $this->line('vault/signing.key.recipients.json is not covered by any signature: this list is its only safeguard.');
+        }
+
         if ($fromManifest) {
-            $this->line(sprintf('The list comes from vault/%s.recipients.json as it is in the working tree; review its git diff like a permission change.', $env));
+            $this->line(sprintf('The list comes from vault/%s as it is in the working tree; review its git diff like a permission change.', $target->recipientsFile()));
         }
 
         $this->newLine();
@@ -69,7 +73,7 @@ abstract class AuthoringCommand extends VaultCommand
             $this->components->error(OutputSafe::message($problem));
 
             if (! $problemOverridable) {
-                $this->components->error(sprintf('Refusing to re-wrap while vault/%s.recipients.json and %s.decrypt.key.age disagree: the list above may contain someone you did not add. Review vault/%s.recipients.json (git diff, git log -p) first; only an interactive `sync` can re-wrap an environment in this state. Nothing was written.', $env, $env, $env));
+                $this->components->error(sprintf('Refusing to re-wrap while vault/%s and %s disagree: the list above may contain someone you did not add. Review vault/%s (git diff, git log -p) first; only an interactive `sync` can re-wrap %s in this state. Nothing was written.', $target->recipientsFile(), $target->envelopeFile(), $target->recipientsFile(), $target->isSigning() ? 'the signing key' : 'an environment'));
 
                 return false;
             }
@@ -80,7 +84,7 @@ abstract class AuthoringCommand extends VaultCommand
                 return false;
             }
 
-            if (! $this->confirm(sprintf('The problem above exists. I reviewed vault/%s.recipients.json and want to re-wrap the private key of "%s" for exactly these %d recipient(s) anyway?', $env, $env, $recipients->count()), false)) {
+            if (! $this->confirm(sprintf('The problem above exists. I reviewed vault/%s and want to re-wrap %s for exactly these %d recipient(s) anyway?', $target->recipientsFile(), $target->privateKeyName(), $recipients->count()), false)) {
                 $this->components->warn('Aborted, nothing was written.');
 
                 return false;
@@ -101,7 +105,7 @@ abstract class AuthoringCommand extends VaultCommand
             return false;
         }
 
-        if (! $this->confirm(sprintf('Re-wrap the private key of "%s" for exactly these %d recipient(s)?', $env, $recipients->count()))) {
+        if (! $this->confirm(sprintf('Re-wrap %s for exactly these %d recipient(s)?', $target->privateKeyName(), $recipients->count()))) {
             $this->components->warn('Aborted, nothing was written.');
 
             return false;
@@ -114,5 +118,40 @@ abstract class AuthoringCommand extends VaultCommand
     protected function manifestProblem(KeyTarget $target): ?string
     {
         return $this->access()->problem($target);
+    }
+
+    /** `keys` and `access` take an environment or the pseudo-target signing.key (checked before the environment name rules). */
+    protected function keyTargetArgument(): KeyTarget
+    {
+        if ((string) $this->argument('env') === KeyTarget::SIGNING) {
+            return KeyTarget::signing($this->vault());
+        }
+
+        return KeyTarget::env($this->vault(), $this->envArgument(mustExist: false));
+    }
+
+    protected function signingResolver(): SigningKeyResolver
+    {
+        return $this->laravel->make(SigningKeyResolver::class);
+    }
+
+    /** One line before the key of the target may prompt for a PIN or a touch (the decryption key of an environment, or the signing key). */
+    protected function noteTargetResolution(KeyTarget $target): void
+    {
+        if ($target->isSigning()) {
+            $this->noteSigningKeyResolution();
+        } else {
+            $this->noteKeyResolution($target->label);
+        }
+    }
+
+    protected function noteSigningKeyResolution(bool $toStderr = false): void
+    {
+        $resolver = $this->signingResolver();
+
+        if (! $resolver->isResolved() && $resolver->mayPrompt()) {
+            $line = OutputSafe::message('Resolving the signing key… the terminal or YubiKey may ask for a PIN or touch.');
+            $toStderr ? $this->output->getErrorStyle()->writeln($line) : $this->line($line);
+        }
     }
 }

@@ -8,6 +8,7 @@ use KDuma\ConfigVault\AtomicFile;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Recipients;
+use KDuma\ConfigVault\Signing\SigningKey;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultEntry;
 use KDuma\ConfigVault\VaultException;
@@ -308,6 +309,125 @@ final readonly class KeyManager
         return $wrapped;
     }
 
+    /**
+     * Generates the signing key: vault/signing.key (mode 0600), or, with age recipients (or a manifest, whose recipients replace
+     * them), only vault/signing.key.age (and the manifest with the new envelope hash). An existing key is replaced only with $force.
+     * vault/.gitignore is written first. Nothing is printed here: the seed never leaves the files.
+     *
+     * @param  list<string>  $ageRecipients
+     * @param  (\Closure(): bool)|null  $confirmOverwrite  asked before $force replaces an existing key (false aborts, nothing is written)
+     * @return SigningKey|null null when the overwrite was not confirmed
+     *
+     * @throws VaultException on every precondition that is not met
+     */
+    public function generateSigning(array $ageRecipients = [], bool $force = false, ?\Closure $confirmOverwrite = null, ?Recipients $managed = null): ?SigningKey
+    {
+        $vault = $this->vault;
+        $target = KeyTarget::signing($vault);
+
+        if ($managed !== null) {
+            $ageRecipients = $managed->values();
+        } else {
+            $this->assertUnmanagedSigning($target);
+        }
+
+        $exists = $target->exists();
+        $age = $ageRecipients !== [] ? $this->requireAge($ageRecipients) : null;
+
+        if ($exists && ! $force) {
+            throw new VaultException(sprintf('vault/%s already exists. Use --force to replace the signing key (every vault/*.sig then needs `config-vault sign --all` and servers need the new public key in VAULT_SIGNING_PUBLIC_KEYS).', is_file($target->plainKeyPath()) ? KeyTarget::SIGNING : $target->envelopeFile()));
+        }
+
+        if ($force && $age === null && is_file($target->envelopePath())) {
+            throw new VaultException('signing.key.age would keep the old key. Pass --wrap-age again (same recipients) or delete it first.');
+        }
+
+        if ($exists && $confirmOverwrite !== null && ! $confirmOverwrite()) {
+            return null;
+        }
+
+        $vault->ensureGitignore([Vault::SIGNING_KEY_PATTERN]); // before any private key lands in the directory
+        $lock = VaultLock::acquire($vault->directory());
+
+        try {
+            $this->assertSigningManifestUnchanged($target, $managed, $exists);
+
+            $key = SigningKey::generate();
+            $wrapped = $age !== null ? $this->wrapSecret($key->seed(), $ageRecipients) : null;
+
+            try {
+                if ($wrapped !== null) {
+                    AtomicFile::write($target->envelopePath(), $wrapped, 0644);
+
+                    if ($managed !== null) {
+                        AtomicFile::write($target->recipientsPath(), RecipientsEditor::render($managed, $wrapped), 0644); // last: a mismatch is reported by check and repaired by `access sync`
+                    }
+
+                    if (is_file($target->plainKeyPath())) {
+                        unlink($target->plainKeyPath()); // it would shadow the envelope
+                    }
+                } else {
+                    AtomicFile::write($target->plainKeyPath(), $key->seed()."\n", 0600);
+                }
+            } catch (VaultException $e) {
+                throw VaultException::writeFailed($e->getMessage(), null);
+            }
+
+            return $key;
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Re-wraps the signing key for the recipients (no manifest). The key was resolved before (it may wait for a PIN or touch,
+     * which must not hold the lock); only the envelope is written.
+     *
+     * @param  list<string>  $ageRecipients  the complete new recipient set (at least one)
+     *
+     * @throws VaultException
+     */
+    public function rewrapSigning(SigningKey $key, array $ageRecipients): WrappedKey
+    {
+        $target = KeyTarget::signing($this->vault);
+        $this->assertUnmanagedSigning($target);
+        $wrapped = $this->wrapSecret($key->seed(), $ageRecipients);
+        $this->vault->ensureGitignore([Vault::SIGNING_KEY_PATTERN]);
+        $lock = VaultLock::acquire($this->vault->directory());
+
+        try {
+            return $this->writeEnvelope($target, $wrapped);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function assertUnmanagedSigning(KeyTarget $target): void
+    {
+        if (is_file($target->recipientsPath())) {
+            throw new VaultException(sprintf('Vault: vault/%s exists, so the recipients of the signing key are managed: change them with `config-vault access ... signing.key`.', $target->recipientsFile()));
+        }
+    }
+
+    /** Under the lock: the manifest is the file the plan was made against, and an existing envelope still agrees with it. */
+    private function assertSigningManifestUnchanged(KeyTarget $target, ?Recipients $managed, bool $exists): void
+    {
+        if ($managed === null) {
+            return;
+        }
+
+        $path = $target->recipientsPath();
+        $now = is_file($path) ? hash('sha256', (string) file_get_contents($path)) : null;
+
+        if ($now !== $managed->fileSha256()) {
+            throw new VaultException(sprintf('Vault: vault/%s changed while the command was running; nothing was written, run it again.', $target->recipientsFile()));
+        }
+
+        if ($exists && is_file($target->envelopePath()) && ($problem = Recipients::consistencyProblem($target->label, Recipients::read($path), $target->envelopePath(), $target->envelopeFile(), $target->recipientsFile(), $target->label)) !== null) {
+            throw new VaultException($problem.' Nothing was written.');
+        }
+    }
+
     private function assertUnmanaged(string $env, bool $manifestExists): void
     {
         if ($manifestExists) {
@@ -319,7 +439,7 @@ final readonly class KeyManager
     public function writeEnvelope(KeyTarget $target, string $wrapped): WrappedKey
     {
         $path = $target->envelopePath();
-        $this->vault->ensureGitignore();
+        $this->vault->ensureGitignore($target->isSigning() ? [Vault::SIGNING_KEY_PATTERN] : []);
         AtomicFile::write($path, $wrapped, 0644);
 
         return new WrappedKey($path, $wrapped);

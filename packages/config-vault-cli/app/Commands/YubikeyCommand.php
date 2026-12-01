@@ -178,7 +178,7 @@ class YubikeyCommand extends AuthoringCommand
         $this->components->twoColumnDetail('age-plugin-yubikey', $plugin ?? 'not installed');
 
         if ($age === null) {
-            $this->components->warn('The "age" binary is missing: config-vault cannot read {env}.decrypt.key.age (https://github.com/FiloSottile/age#installation).');
+            $this->components->warn('The "age" binary is missing: config-vault cannot read {env}.decrypt.key.age or signing.key.age (https://github.com/FiloSottile/age#installation).');
         }
 
         if ($hasPlugin && $plugin === null) {
@@ -197,10 +197,19 @@ class YubikeyCommand extends AuthoringCommand
         }
 
         sort($envelopes);
+        $signing = KeyTarget::signing($this->vault());
+        $hasSigning = is_file($signing->envelopePath());
 
-        if ($envelopes !== []) {
+        if ($envelopes !== [] || $hasSigning) {
             $this->newLine();
-            $this->line('Environments with an age-wrapped key in '.OutputSafe::message($directory).': '.implode(', ', array_map(OutputSafe::message(...), $envelopes)));
+
+            if ($envelopes !== []) {
+                $this->line('Environments with an age-wrapped key in '.OutputSafe::message($directory).': '.implode(', ', array_map(OutputSafe::message(...), $envelopes)));
+            }
+
+            if ($hasSigning) {
+                $this->line('The signing key is age-wrapped in '.OutputSafe::message($directory).' (signing.key.age).');
+            }
 
             if ($entries === []) {
                 $this->components->warn('No identity is stored yet: run `config-vault yubikey setup` to read them.');
@@ -215,7 +224,11 @@ class YubikeyCommand extends AuthoringCommand
             }
 
             foreach ($envelopes as $env) {
-                $this->line('  '.OutputSafe::message($env).': '.$this->manifestStatus($env, $own));
+                $this->line('  '.OutputSafe::message($env).': '.$this->manifestStatus(KeyTarget::env($this->vault(), $env), $own));
+            }
+
+            if ($hasSigning) {
+                $this->line('  the signing key: '.$this->manifestStatus($signing, $own));
             }
         }
 
@@ -223,15 +236,15 @@ class YubikeyCommand extends AuthoringCommand
     }
 
     /**
-     * Whether the environment's recipients manifest lists one of the recipients of the stored identities. Reads the
+     * Whether the recipients manifest of the key lists one of the recipients of the stored identities. Reads the
      * manifest only: never the envelope, never the token.
      *
      * @param  list<string>  $own  recipients of the locally stored identities
      */
-    private function manifestStatus(string $env, array $own): string
+    private function manifestStatus(KeyTarget $target, array $own): string
     {
         try {
-            $manifest = $this->access()->find(KeyTarget::env($this->vault(), $env));
+            $manifest = $this->access()->find($target);
         } catch (VaultException) {
             return 'invalid recipients manifest (run `config-vault check`)';
         }

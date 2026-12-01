@@ -54,6 +54,20 @@ final readonly class KeyTarget
         return $this->isSigning() ? 'the signing key' : sprintf('environment "%s"', $this->label);
     }
 
+    /** What is wrapped for the recipients, for messages: `the private key of "dev"` or `the signing key`. */
+    public function privateKeyName(): string
+    {
+        return $this->isSigning() ? 'the signing key' : sprintf('the private key of "%s"', $this->label);
+    }
+
+    /** Whether the key exists: the signing key as vault/signing.key or vault/signing.key.age, an environment's key pair as its public key. */
+    public function exists(): bool
+    {
+        return $this->isSigning()
+            ? is_file($this->plainKeyPath()) || is_file($this->envelopePath())
+            : is_file($this->vault->publicKeyPath($this->label));
+    }
+
     public function recipientsFile(): string
     {
         return $this->label.'.recipients.json';
