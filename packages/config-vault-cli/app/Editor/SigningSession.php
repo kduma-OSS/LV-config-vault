@@ -66,6 +66,18 @@ final class SigningSession
         return $this->keys !== null && $this->keys->available();
     }
 
+    /** The signing key as a key the background unlock can run (a PIN or a touch); null when there is no key source. */
+    public function unlockTarget(): SigningKeyTarget
+    {
+        return new SigningKeyTarget($this->keys ?? throw new VaultException('Vault: '.$this->cannotSignReason()));
+    }
+
+    /** Drops the unlocked signing key (sign() does it by itself; this is for shutdown and an abandoned unlock). */
+    public function forgetKey(): void
+    {
+        $this->keys?->forget();
+    }
+
     /** One line saying how to get a signing key, null when signing is possible. */
     public function cannotSignReason(): ?string
     {

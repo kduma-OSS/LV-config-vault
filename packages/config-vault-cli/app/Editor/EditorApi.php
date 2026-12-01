@@ -29,6 +29,7 @@ final class EditorApi
      * @param  ?KeyResolver  $keys  enables reveal (POST /api/reveal) when given
      * @param  ?\Closure(): void  $onReveal  called when a reveal needed the private key (resets the key TTL)
      * @param  ?KeyUnlock  $unlock  the background key command runner (the editor pumps it between requests); created when omitted
+     * @param  ?SigningSession  $signing  enables the signing state in the matrix and POST /api/sign (and the key routes, with the capability token)
      */
     public function __construct(
         private readonly Vault $vault,
@@ -38,10 +39,11 @@ final class EditorApi
         private readonly ?\Closure $onReveal = null,
         private readonly int $idleSeconds = 900,
         ?KeyUnlock $unlock = null,
+        private readonly ?SigningSession $signing = null,
     ) {
         $this->assets = $assets ?? new Assets;
         $this->revealer = $keys !== null ? new CellRevealer($vault, $keys, $onReveal) : null;
-        $this->unlock = $keys !== null ? ($unlock ?? new KeyUnlock($onReveal)) : null;
+        $this->unlock = $keys !== null || $signing !== null ? ($unlock ?? new KeyUnlock($onReveal)) : null;
     }
 
     public function handle(Request $request, string $csrf): Response
@@ -78,9 +80,10 @@ final class EditorApi
             $post && $path === '/api/save' => $this->save($request),
             $get && $path === '/api/export.csv' => $this->export(),
             $post && $path === '/api/reveal' && $this->keys !== null => $this->reveal($request),
-            $post && $path === '/api/key/status' && $this->keys !== null => $this->keyStatus($request),
-            $post && $path === '/api/key/cancel' && $this->keys !== null => $this->keyCancel($request),
-            $post && $path === '/api/key/answer' && $this->keys !== null => $this->keyAnswer($request),
+            $post && $path === '/api/sign' && $this->signing !== null => $this->sign($request),
+            $post && $path === '/api/key/status' && $this->unlock !== null => $this->keyStatus($request),
+            $post && $path === '/api/key/cancel' && $this->unlock !== null => $this->keyCancel($request),
+            $post && $path === '/api/key/answer' && $this->unlock !== null => $this->keyAnswer($request),
             $post && $path === '/api/quit' => $this->quit(),
             default => Response::empty(404),
         };
@@ -99,7 +102,11 @@ final class EditorApi
             'reveal' => $this->keys !== null,
         ];
 
-        if ($this->keys !== null && ! $this->revealKeyIssued) {
+        if ($this->signing !== null) {
+            $data['signatures'] = $this->signatures();
+        }
+
+        if ($this->unlock !== null && ! $this->revealKeyIssued) {
             $this->revealKeyIssued = true;
             $this->revealKey = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
             $data['revealKey'] = $this->revealKey;
@@ -264,7 +271,114 @@ final class EditorApi
         [$etags, $changes] = $this->body($request);
         $result = (new SavePlan($this->vault))->save($etags, $changes);
 
-        return Response::json(200, ['saved' => $result->saved, 'matrix' => VaultMatrix::build($this->vault)->toArray()]);
+        $data = ['saved' => $result->saved, 'matrix' => VaultMatrix::build($this->vault)->toArray()];
+
+        if ($this->signing !== null) {
+            $data['signatures'] = $this->signatures();
+        }
+
+        return Response::json(200, $data);
+    }
+
+    /** @return array<string, mixed> the signing block of the matrix and of the save and sign responses */
+    private function signatures(): array
+    {
+        $session = $this->signing ?? throw new \LogicException('Signing is off.');
+
+        return [
+            'enabled' => true,
+            'canSign' => $session->canSign(),
+            'cannotSignReason' => $session->cannotSignReason(),
+            'verified' => $session->verified(),
+            'envs' => $session->states(),
+            'attention' => $session->attention(),
+        ];
+    }
+
+    /**
+     * Signs the given environments with the signing key. The key may need an unlock first: then 202 with a job, and the client
+     * answers it through /api/key/* and posts the same request again. The reviewed manifest hash per environment binds the
+     * signature to what the user saw (409 when the vault changed since).
+     */
+    private function sign(Request $request): Response
+    {
+        if (! $this->revealAllowed($request)) {
+            return Response::empty(403);
+        }
+
+        $session = $this->signing;
+        $data = $this->jsonObject($request);
+
+        if ($session === null || $this->unlock === null || array_diff(array_keys($data), ['envs', 'expected', 'confirmPreexisting', 'pending']) !== []) {
+            throw new VaultException('Vault: the sign request has unknown fields.');
+        }
+
+        $envs = $data['envs'] ?? null;
+        $expected = $data['expected'] ?? null;
+        $confirm = $data['confirmPreexisting'] ?? false;
+
+        if (! is_array($envs) || $envs === [] || ! array_is_list($envs) || array_filter($envs, static fn (mixed $env): bool => ! is_string($env)) !== []
+            || ! is_array($expected) || ($expected !== [] && array_is_list($expected)) || array_filter($expected, static fn (mixed $hash): bool => ! is_string($hash)) !== []
+            || ! is_bool($confirm) || ! is_bool($data['pending'] ?? false)) {
+            throw new VaultException('Vault: signing needs "envs" (a list), "expected" (environment => manifest hash) and optionally "confirmPreexisting".');
+        }
+
+        if (($data['pending'] ?? false) === true) {
+            throw new VaultException('Vault: save or discard your pending changes before signing.');
+        }
+
+        /** @var list<string> $envs */
+        $envs = array_values(array_unique($envs));
+        $states = $session->states();
+
+        foreach ($envs as $env) {
+            if (! isset($states[$env])) {
+                throw new VaultException(sprintf('Vault: unknown environment "%s".', $env));
+            }
+
+            if (! is_string($expected[$env] ?? null)) {
+                throw new VaultException(sprintf('Vault: no reviewed manifest hash for environment "%s"; reload and review it first.', $env));
+            }
+        }
+
+        $preexisting = array_values(array_intersect($envs, $session->attention()['preexisting']));
+
+        if ($preexisting !== [] && ! $confirm) {
+            throw new VaultException(sprintf('Vault: %s was not validly signed before you opened the editor; review `git diff vault/` and confirm to sign it anyway.', implode(', ', $preexisting)));
+        }
+
+        foreach ($envs as $env) {
+            if ($states[$env]['sha256'] !== $expected[$env]) {
+                return Response::json(409, ['error' => 'conflict', 'files' => [$env.'.sig']]);
+            }
+        }
+
+        try {
+            $job = $this->unlock->begin($session->unlockTarget());
+        } catch (KeyBusy $busy) {
+            return Response::json(409, ['error' => 'key_busy', 'env' => $busy->env]);
+        }
+
+        if ($job !== null) {
+            return Response::json(202, ['pending' => true, 'job' => $job['job'], 'env' => $job['env']]);
+        }
+
+        try {
+            $result = $session->sign($envs, $expected);
+        } catch (VaultException $e) {
+            if (str_contains($e->getMessage(), 'changed since it was reviewed')) {
+                return Response::json(409, ['error' => 'conflict', 'files' => array_map(static fn (string $env): string => $env.'.sig', $envs)]);
+            }
+
+            throw $e;
+        }
+
+        return Response::json(200, [
+            'signed' => array_column($result['signed'], 'env'),
+            'kid' => $result['kid'],
+            'commit' => $session->commitHint($envs),
+            'signatures' => $this->signatures(),
+        ]);
     }
 
     private function quit(): Response

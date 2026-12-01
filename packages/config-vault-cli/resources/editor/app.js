@@ -34,6 +34,7 @@
     reveal: false,
     revealKey: null,
     revealed: null, // {at, col, name, value, timer}
+    signatures: null, // the signing block of the server (null: signing is off)
     dead: false,
     busy: false,
     saveBlocked: false,
@@ -172,6 +173,7 @@
     state.vaultDir = json.vault && json.vault.directory ? json.vault.directory : '';
     state.problems = json.problems || [];
     state.reveal = json.reveal === true;
+    adoptSignatures(json.signatures);
     if (typeof json.revealKey === 'string') state.revealKey = json.revealKey;
     adoptMatrix(json.matrix);
     render();
@@ -1364,6 +1366,7 @@
     if (state.dead) return;
     $('vault-dir').textContent = state.vaultDir;
     renderProblems();
+    renderSignBanner();
     if (state.view === 'structure') renderStructure();
     else renderGrid();
     renderQueue();
@@ -1683,18 +1686,22 @@
     $('key-hint').hidden = !(unlockState.dismissed || (!unlockState.sawPrompt && (s.elapsed | 0) >= 3 && log.length === 0));
   }
 
-  /** Polls the job until it ends. onDone runs once the key is unlocked; retry re-requests the reveal after a failure. */
-  function unlockKey(token, job, env, onDone, retry) {
+  /**
+   * Polls the job until it ends. onDone runs once the key is unlocked; retry re-requests the action after a failure.
+   * opts.title replaces the dialog title; opts.current() says whether this request is still the current one (default: the latest reveal).
+   */
+  function unlockKey(token, job, env, onDone, retry, opts = {}) {
     stopUnlockPolling();
     unlockState.running = true;
     unlockState.job = job;
     unlockState.env = env;
     if (unlockState.warningEnv !== env) unlockState.warning = ''; // only a retry for the same environment keeps the warning
-    showKeyDialog('Unlocking key for ' + env, 'Waiting for the key command\u2026');
+    showKeyDialog(opts.title || 'Unlocking key for ' + env, 'Waiting for the key command\u2026');
     $('key-cancel').hidden = false;
     $('key-cancel').disabled = false;
     $('key-close').hidden = true;
-    const stale = () => token !== revealInFlight || unlockState.job !== job || !unlockState.running;
+    const current = opts.current || (() => token === revealInFlight);
+    const stale = () => !current() || unlockState.job !== job || !unlockState.running;
     const poll = async () => {
       let res;
       try {
@@ -3524,13 +3531,147 @@
     state.rev++;
     state.editing = null;
     adoptMatrix(json.matrix, paths);
+    adoptSignatures(json.signatures);
     if ($('modal').open) $('modal').close();
     render();
     toast('Saved: ' + (json.saved || []).join(', '));
-    guarded(async () => {
-      const r = await api('/api/matrix');
-      if (r.ok && r.json) { state.problems = r.json.problems || []; state.csrf = r.json.csrf || state.csrf; adoptMatrix(r.json.matrix); render(); }
+    guarded(refreshMatrix);
+    if (signAttention().session.length) offerSign('Saved. ' + signAttention().session.join(', ') + (signAttention().session.length === 1 ? ' is' : ' are') + ' now unsigned.');
+  }
+
+  async function refreshMatrix() {
+    const r = await api('/api/matrix');
+    if (r.ok && r.json) {
+      state.problems = r.json.problems || [];
+      state.csrf = r.json.csrf || state.csrf;
+      adoptMatrix(r.json.matrix);
+      adoptSignatures(r.json.signatures);
+      render();
+    }
+  }
+
+  // ---------- signing ----------
+  let signInFlight = 0;
+
+  function adoptSignatures(block) {
+    state.signatures = block && block.enabled === true ? block : null;
+  }
+
+  function signAttention() {
+    const a = state.signatures && state.signatures.attention ? state.signatures.attention : {};
+    return { session: a.session || [], preexisting: a.preexisting || [] };
+  }
+
+  function renderSignBanner() {
+    const box = $('sign-banner');
+    box.replaceChildren();
+    const sig = state.signatures;
+    const attention = signAttention();
+    const envs = [...attention.session, ...attention.preexisting];
+    box.hidden = !sig || envs.length === 0;
+    if (box.hidden) return;
+    const pending = state.queue.length > 0;
+    const items = envs.map((env) => {
+      const st = (sig.envs && sig.envs[env]) || {};
+      const note = attention.preexisting.includes(env) ? ' (was not validly signed before you opened the editor)' : ' (changed in this session)';
+      return el('li', {}, [el('strong', { text: env }), ' \u2014 ' + (st.message || 'not signed') + note]);
     });
+    const head = [el('strong', { text: 'Unsigned: ' + envs.join(', ') + '. ' })];
+    if (!sig.verified) head.push(el('span', { class: 'hint', text: 'unverified \u2014 set VAULT_SIGNING_PUBLIC_KEYS to verify' }));
+    const action = sig.canSign
+      ? el('button', { type: 'button', class: 'primary', id: 'sign-btn', text: 'Sign', title: pending ? 'Save or discard your pending changes first' : 'Sign the unsigned environments', disabled: pending, on: { click: () => guarded(signFromBanner) } })
+      : el('span', { class: 'hint', text: sig.cannotSignReason || 'There is no signing key.' });
+    box.append(el('div', { class: 'sign-head' }, [el('span', {}, head), action]), el('ul', { class: 'sign-list' }, items));
+  }
+
+  /** Signs what this session made unsigned; asks first when environments were already unsigned at open. */
+  async function signFromBanner() {
+    if (state.queue.length) return;
+    const attention = signAttention();
+    if (attention.preexisting.length) { offerSign(''); return; }
+    await runSign(attention.session, false);
+  }
+
+  /** The selection dialog: this session's environments are ticked, the pre-existing ones need an explicit tick. */
+  function offerSign(intro) {
+    const sig = state.signatures;
+    const attention = signAttention();
+    const envs = [...attention.session, ...attention.preexisting];
+    if (!sig || !envs.length) return;
+    $('sign-title').textContent = 'Sign the manifests';
+    const nodes = [];
+    if (intro) nodes.push(el('p', { text: intro }));
+    const go = $('sign-go');
+    go.hidden = !sig.canSign;
+    if (!sig.canSign) nodes.push(el('p', { class: 'msg-error', text: sig.cannotSignReason || 'There is no signing key.' }));
+    const boxes = [];
+    const update = () => { go.disabled = !boxes.some((b) => b.checked); };
+    if (sig.canSign) {
+      for (const env of envs) {
+        const pre = attention.preexisting.includes(env);
+        const box = el('input', { type: 'checkbox', value: env, checked: !pre });
+        box.addEventListener('change', update);
+        boxes.push(box);
+        nodes.push(el('label', { class: 'sign-choice' }, [box, ' ' + env + (pre ? ' (not validly signed before you opened the editor)' : '')]));
+      }
+      if (attention.preexisting.length) {
+        nodes.push(el('p', { class: 'hint', text: 'Environments marked "not validly signed before you opened the editor" were already unsigned: review `git diff vault/` before you vouch for them.' }));
+      }
+      if (!sig.verified) nodes.push(el('p', { class: 'hint', text: 'Unverified \u2014 set VAULT_SIGNING_PUBLIC_KEYS to verify signatures.' }));
+    }
+    $('sign-body').replaceChildren(...nodes);
+    update();
+    go.onclick = () => {
+      const chosen = boxes.filter((b) => b.checked).map((b) => b.value);
+      if (!chosen.length) return;
+      $('sign-dialog').close();
+      guarded(() => runSign(chosen, chosen.some((e) => attention.preexisting.includes(e))));
+    };
+    if (!$('sign-dialog').open) $('sign-dialog').showModal();
+  }
+
+  async function runSign(envs, confirmPreexisting) {
+    const sig = state.signatures;
+    if (!sig || !envs.length) return;
+    if (state.queue.length) { toast('Save or discard your pending changes first.', true); return; }
+    if (!state.revealKey) { toast('Restart the editor to sign.', true); return; }
+    const expected = {};
+    for (const env of envs) expected[env] = sig.envs && sig.envs[env] ? sig.envs[env].sha256 : null;
+    const token = ++signInFlight;
+    closeKeyDialog();
+    await requestSign(token, envs, expected, confirmPreexisting);
+  }
+
+  async function requestSign(token, envs, expected, confirmPreexisting) {
+    const retry = () => guarded(() => { if (token === signInFlight) return requestSign(token, envs, expected, confirmPreexisting); });
+    const res = await api('/api/sign', { envs, expected, confirmPreexisting, pending: state.queue.length > 0 }, { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true });
+    if (token !== signInFlight) return;
+    const { status, ok, json } = res;
+    if (status === 403) { toast('Reveal key rejected. Restart the editor.', true); return; }
+    if (status === 202 && json && json.job) {
+      unlockKey(token, json.job, json.env || 'signing.key', retry, retry, { title: 'Unlocking the signing key', current: () => token === signInFlight });
+      return;
+    }
+    if (status === 409 && json && json.error === 'key_busy') {
+      showKeyDialog('Key unavailable', '');
+      showKeyError(['Another key (' + (json.env || '?') + ') is being unlocked right now. Finish or cancel that first, then sign again.'], [], { retry });
+      return;
+    }
+    if (status === 409) {
+      toast('The vault changed since you last looked. It was reloaded: review it and sign again.', true);
+      await refreshMatrix();
+      return;
+    }
+    if (status === 422) {
+      const messages = json && Array.isArray(json.messages) && json.messages.length ? json.messages.map(String) : ['Cannot sign.'];
+      showKeyDialog('Cannot sign', '');
+      showKeyError(messages, []);
+      return;
+    }
+    if (!ok || !json || !Array.isArray(json.signed)) { toast('Signing failed.', true); return; }
+    adoptSignatures(json.signatures);
+    render();
+    toast('Signed ' + json.signed.join(', ') + ' as ' + String(json.kid || '').slice(0, 8) + ' \u2014 ' + (json.commit || ''));
   }
 
   async function reload() {
@@ -3542,6 +3683,8 @@
 
   async function quit() {
     if (state.queue.length && !window.confirm('You have ' + state.queue.length + ' unsaved change(s). Quit anyway?')) return;
+    const unsigned = signAttention().session;
+    if (unsigned.length && !window.confirm(unsigned.join(', ') + (unsigned.length === 1 ? ' is' : ' are') + ' unsigned since your save; quit anyway?')) return;
     const { ok } = await api('/api/quit', {});
     if (!ok) { toast('Could not stop the editor.', true); return; }
     clearSnapshot();
@@ -3659,6 +3802,7 @@
     $('modal-save').addEventListener('click', () => guarded(() => exclusive(save)));
     $('modal-reload').addEventListener('click', () => guarded(reload));
     $('modal-close').addEventListener('click', () => $('modal').close());
+    $('sign-later').addEventListener('click', () => $('sign-dialog').close());
     $('key-cancel').addEventListener('click', cancelUnlock);
     $('key-close').addEventListener('click', closeKeyDialog);
     $('key-dialog').addEventListener('close', () => { if (unlockState.running) cancelUnlock(); });

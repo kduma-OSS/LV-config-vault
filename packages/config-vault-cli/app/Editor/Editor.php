@@ -18,10 +18,11 @@ final class Editor
      *
      * @param  callable(string): void  $say  receives the start URL and the final line, nothing else is ever output
      * @param  ?KeyResolver  $keys  required when $options->reveal is on; forgotten after the key TTL and on exit
+     * @param  ?SigningSession  $signing  turns signing on (state in the matrix, POST /api/sign); its key is forgotten after each sign and on exit
      *
      * @throws \InvalidArgumentException when reveal is on without a key resolver
      */
-    public static function run(Vault $vault, EditorOptions $options, callable $say, ?KeyResolver $keys = null): int
+    public static function run(Vault $vault, EditorOptions $options, callable $say, ?KeyResolver $keys = null, ?SigningSession $signing = null): int
     {
         if ($options->reveal && $keys === null) {
             throw new \InvalidArgumentException('Reveal needs a key resolver.');
@@ -30,7 +31,8 @@ final class Editor
         $reveal = $options->reveal ? $keys : null;
         $ttl = new KeyTtl;
         // the one KeyUnlock of the session (one job slot for every key): the construction point to extend when another action needs a key
-        $unlock = $reveal === null ? null : new KeyUnlock($ttl->touch(...));
+        $unlock = $reveal === null && $signing === null ? null : new KeyUnlock($ttl->touch(...));
+        $signing?->open();
 
         return self::serve(
             $options,
@@ -41,18 +43,21 @@ final class Editor
                 onReveal: $ttl->touch(...),
                 idleSeconds: $options->idleSeconds,
                 unlock: $unlock,
+                signing: $signing,
             ))->handle(...),
             $say,
-            $reveal === null ? null : static function () use ($reveal, $unlock, $options, $ttl): void {
-                $unlock?->pump();
+            $unlock === null ? null : static function () use ($reveal, $signing, $unlock, $options, $ttl): void {
+                $unlock->pump();
 
-                if (! ($unlock?->running() ?? false) && $ttl->expired($options->keyTtlSeconds)) {
-                    $reveal->forget();
+                if (! $unlock->running() && $ttl->expired($options->keyTtlSeconds)) {
+                    $reveal?->forget();
+                    $signing?->forgetKey(); // an unlocked signing key nobody signed with
                 }
             },
-            $reveal === null ? null : static function () use ($reveal, $unlock): void {
-                $unlock?->shutdown();
-                $reveal->forget();
+            $unlock === null ? null : static function () use ($reveal, $signing, $unlock): void {
+                $unlock->shutdown();
+                $reveal?->forget();
+                $signing?->forgetKey();
             },
         );
     }

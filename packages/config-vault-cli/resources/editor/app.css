@@ -39,6 +39,10 @@ input, select, textarea { background: var(--panel); border: 1px solid var(--line
 .problems summary { cursor: pointer; padding: 5px 10px; color: var(--danger); font-weight: 600; }
 .problems ul { margin: 0; padding: 4px 10px 8px 28px; }
 
+.sign-banner { border-color: var(--pending-line); background: var(--pending); padding: 6px 10px; }
+.sign-head { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.sign-list { margin: 4px 0 0; padding-left: 20px; }
+.sign-choice { display: block; margin: 4px 0; }
 .layout { flex: 1; display: flex; min-height: 0; gap: 10px; padding: 10px 12px; }
 .grid-wrap { flex: 1; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
 .grid { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; }
