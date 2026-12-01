@@ -376,3 +376,30 @@ it('verifies and loads the same frozen bytes, whatever happens to a layer in bet
     expect($repository->get('APP_NAME'))->toBe('Staging')
         ->and($repository->has('EVIL'))->toBeFalse();
 });
+
+it('keeps the configured policy over the snapshot: withVault keeps the reader', function (): void {
+    $policy = new SignaturePolicy(app(Vault::class), static fn (string $name): ?string => $name === 'VAULT_SIGNATURE_MODE' ? 'enforce' : null);
+    $frozen = app(Vault::class)->frozen();
+
+    expect($policy->withVault($frozen)->mode())->toBe(SignatureMode::Enforce)
+        ->and($policy->withVault($frozen))->not->toBe($policy);
+});
+
+it('honours a policy bound by the application in vault:export and vault:check --decrypt', function (): void {
+    file_put_contents(vaultTestDir().'/staging.env', "VITE_A=1\n");
+    // the environment says nothing; the bound policy enforces and trusts only a foreign key
+    $foreign = SigningKey::generate()->publicKey();
+    app()->bind(SignaturePolicy::class, static fn (): SignaturePolicy => new SignaturePolicy(
+        app(Vault::class),
+        static fn (string $name): ?string => match ($name) {
+            'VAULT_SIGNATURE_MODE' => 'enforce',
+            'VAULT_SIGNING_PUBLIC_KEYS' => $foreign,
+            default => null,
+        },
+    ));
+
+    [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging', '--public' => true, '--only' => ['VITE_'], '--format' => 'json']);
+    expect($code)->toBe(1)->and($stdout)->not->toContain('VITE_A')->and($stdout.$stderr)->toContain('not signed');
+
+    $this->artisan('vault:check', ['env' => 'staging', '--decrypt' => true])->expectsOutputToContain('not signed')->assertFailed();
+});

@@ -16,7 +16,6 @@ use KDuma\ConfigVault\VaultException;
 use KDuma\ConfigVault\VaultFileEditor;
 use KDuma\ConfigVault\VaultLister;
 use KDuma\ConfigVault\VaultWriter;
-use KDuma\LaravelConfigVault\ConfigVault;
 use KDuma\LaravelConfigVault\VaultBootstrapper;
 use Symfony\Component\Console\Output\OutputInterface;
 
@@ -71,7 +70,7 @@ abstract class VaultCommand extends Command
     protected function verifySignature(string $env, ?Vault $vault = null): void
     {
         // with a (frozen) vault: the policy reads exactly the bytes the caller goes on to load
-        $policy = $vault instanceof Vault ? ConfigVault::policy($vault) : $this->policy();
+        $policy = $vault instanceof Vault ? $this->policy()->withVault($vault) : $this->policy();
 
         $policy->check($env, function (string $message): void {
             $this->output->getErrorStyle()->writeln('[config-vault] '.OutputSafe::clean($message), OutputInterface::OUTPUT_RAW);

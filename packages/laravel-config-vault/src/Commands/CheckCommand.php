@@ -45,7 +45,7 @@ class CheckCommand extends VaultCommand
         }
 
         if ($env !== null && $this->option('decrypt')) {
-            $vault = $this->vault()->frozen(); // verified and decrypted from the same bytes
+            $vault = $this->vault()->frozen($env); // verified and decrypted from the same bytes
             $this->verifySignature($env, $vault);
             $variant = $this->variantOption() ?? $this->envVariant();
             $vault->assertLoadable($env, $variant);

@@ -9,6 +9,7 @@ use Illuminate\Support\Env;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Signing\ManifestSigner;
+use KDuma\ConfigVault\Signing\SignaturePolicy;
 use KDuma\ConfigVault\Signing\SigningKey;
 use KDuma\ConfigVault\Vault;
 use KDuma\LaravelConfigVault\ConfigVault;
@@ -814,4 +815,22 @@ it('verifies config:cache and optimize, also when a stale cache exists, and cach
         $fresh = $run($command, $env);
         expect($fresh->getExitCode())->toBe(1, implode(' ', $command))->and(is_file($cache))->toBeFalse();
     }
+});
+
+it('honours a SignaturePolicy bound by the application at boot, over the snapshot', function (): void {
+    // enforce in the environment and an unsigned vault would die at boot; the application's own policy says off
+    ($this->setEnv)('VAULT_SIGNATURE_MODE', 'enforce');
+    ($this->setEnv)('VAULT_SIGNING_PUBLIC_KEYS', SigningKey::generate()->publicKey());
+
+    $app = new Application($this->base);
+    ConfigVault::register($app);
+    $seen = [];
+    $app->bind(SignaturePolicy::class, static function (Application $app) use (&$seen): SignaturePolicy {
+        $seen[] = 'resolved';
+
+        return new SignaturePolicy($app->make(Vault::class), static fn (string $name): ?string => null);
+    });
+    $app->bootstrapWith([LoadEnvironmentVariables::class]);
+
+    expect($seen)->toBe(['resolved'])->and(Env::get('VAULT_TEST_PLAIN'))->toBe('hello');
 });

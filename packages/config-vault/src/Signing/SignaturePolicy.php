@@ -20,6 +20,15 @@ final readonly class SignaturePolicy
     /** @param  \Closure(string): mixed  $read  the raw value of an environment variable, null when unset */
     public function __construct(private Vault $vault, private \Closure $read) {}
 
+    /**
+     * The same policy (same reader, so the same mode, trust anchor and any custom binding) over another vault, e.g. the
+     * frozen snapshot that is verified and then loaded.
+     */
+    public function withVault(Vault $vault): self
+    {
+        return new self($vault, $this->read);
+    }
+
     /** @throws VaultException on an invalid value */
     public function mode(): SignatureMode
     {

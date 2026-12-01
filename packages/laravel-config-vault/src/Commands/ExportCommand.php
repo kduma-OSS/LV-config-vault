@@ -9,7 +9,6 @@ use Illuminate\Console\View\Components\Factory;
 use KDuma\ConfigVault\Exporter;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
-use KDuma\LaravelConfigVault\ConfigVault;
 use Symfony\Component\Console\Output\ConsoleOutputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 
@@ -33,7 +32,7 @@ class ExportCommand extends VaultCommand
     protected function perform(): int
     {
         $env = $this->envArgument();
-        $vault = $this->vault()->frozen(); // verified and exported from the same bytes
+        $vault = $this->vault()->frozen($env); // verified and exported from the same bytes
         $this->requireOrVerifySignature($env, $vault);
         $format = (string) $this->option('format');
         $allowed = array_values(array_filter((array) $this->option('allow-ref'), static fn (mixed $name): bool => is_string($name) && $name !== ''));
@@ -121,7 +120,7 @@ class ExportCommand extends VaultCommand
             return;
         }
 
-        $result = ConfigVault::policy($vault)->verify($env); // throws without a trust anchor
+        $result = $this->policy()->withVault($vault)->verify($env); // throws without a trust anchor
 
         if (! $result->valid()) {
             throw VaultException::signatureRejected($result);
