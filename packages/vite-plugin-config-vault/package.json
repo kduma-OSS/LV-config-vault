@@ -1,6 +1,6 @@
 {
   "name": "@kduma/vite-plugin-config-vault",
-  "version": "0.6.0-beta.1",
+  "version": "0.6.0",
   "description": "Vite plugin that inlines the plain VITE_* / MIX_* entries of a kduma/laravel-config-vault vault as import.meta.env.*",
   "keywords": ["vite", "vite-plugin", "config", "vault", "env", "laravel"],
   "homepage": "https://github.com/kduma-OSS/LV-config-vault",
