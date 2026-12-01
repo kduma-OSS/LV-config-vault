@@ -11,6 +11,7 @@ final readonly class EditorOptions
      * @param  int  $idleSeconds  the server stops after this long without an authenticated request
      * @param  bool  $reveal  allow revealing single secrets (needs a KeyResolver)
      * @param  int  $keyTtlSeconds  the private key is forgotten this long after the last reveal
+     * @param  int  $signingKeySeconds  an unlocked signing key nobody signed with is forgotten this long after the unlock (never the reveal TTL)
      * @param  int  $readTimeoutSeconds  a request must be complete this long after the connection was accepted
      */
     public function __construct(
@@ -22,12 +23,13 @@ final readonly class EditorOptions
         public int $maxConnections = 16,
         public bool $reveal = false,
         public int $keyTtlSeconds = 300,
+        public int $signingKeySeconds = 60,
     ) {
         if ($port < 0 || $port > 65535) {
             throw new \InvalidArgumentException('The port must be between 0 and 65535.');
         }
 
-        foreach (['idle seconds' => $idleSeconds, 'read timeout' => $readTimeoutSeconds, 'maximum header size' => $maxHeaderBytes, 'maximum connections' => $maxConnections, 'key TTL' => $keyTtlSeconds] as $label => $value) {
+        foreach (['idle seconds' => $idleSeconds, 'read timeout' => $readTimeoutSeconds, 'maximum header size' => $maxHeaderBytes, 'maximum connections' => $maxConnections, 'key TTL' => $keyTtlSeconds, 'signing key deadline' => $signingKeySeconds] as $label => $value) {
             if ($value < 1) {
                 throw new \InvalidArgumentException(sprintf('The %s must be at least 1.', $label));
             }

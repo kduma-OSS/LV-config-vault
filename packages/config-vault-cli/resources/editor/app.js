@@ -3559,7 +3559,11 @@
 
   function signAttention() {
     const a = state.signatures && state.signatures.attention ? state.signatures.attention : {};
-    return { session: a.session || [], preexisting: a.preexisting || [] };
+    return { session: a.session || [], preexisting: a.preexisting || [], untrusted: a.untrusted || [] };
+  }
+
+  function signWarnings() {
+    return state.signatures && Array.isArray(state.signatures.warnings) ? state.signatures.warnings : [];
   }
 
   function renderSignBanner() {
@@ -3568,27 +3572,28 @@
     const sig = state.signatures;
     const attention = signAttention();
     const envs = [...attention.session, ...attention.preexisting];
-    box.hidden = !sig || sig.inUse === false || envs.length === 0;
+    const warnings = signWarnings();
+    box.hidden = !sig || sig.inUse === false || (envs.length === 0 && warnings.length === 0);
     if (box.hidden) return;
     const pending = state.queue.length > 0;
     const items = envs.map((env) => {
       const st = (sig.envs && sig.envs[env]) || {};
-      const note = attention.preexisting.includes(env) ? ' (was not validly signed before you opened the editor)' : ' (changed in this session)';
+      const note = attention.preexisting.includes(env) ? ' (not validly signed, and not saved by this editor: review git diff vault/)' : ' (changed by your save)';
       return el('li', {}, [el('strong', { text: env }), ' \u2014 ' + (st.message || 'not signed') + note]);
     });
-    const head = [el('strong', { text: 'Unsigned: ' + envs.join(', ') + '. ' })];
+    const head = envs.length ? [el('strong', { text: 'Unsigned: ' + envs.join(', ') + '. ' })] : [el('strong', { text: 'Signed with an untrusted key. ' })];
     if (!sig.verified) head.push(el('span', { class: 'hint', text: 'unverified \u2014 set VAULT_SIGNING_PUBLIC_KEYS to verify' }));
-    const action = sig.canSign
+    const action = !envs.length ? el('span') : sig.canSign
       ? el('button', { type: 'button', class: 'primary', id: 'sign-btn', text: 'Sign', title: pending ? 'Save or discard your pending changes first' : 'Sign the unsigned environments', disabled: pending, on: { click: () => guarded(signFromBanner) } })
       : el('span', { class: 'hint', text: sig.cannotSignReason || 'There is no signing key.' });
-    box.append(el('div', { class: 'sign-head' }, [el('span', {}, head), action]), el('ul', { class: 'sign-list' }, items));
+    box.append(el('div', { class: 'sign-head' }, [el('span', {}, head), action]), el('ul', { class: 'sign-list' }, [...items, ...warnings.map((w) => el('li', { class: 'msg-error', text: w }))]));
   }
 
-  /** Signs what this session made unsigned; asks first when environments were already unsigned at open. */
+  /** Signs what this editor's saves made unsigned; asks first (the dialog) when something else changed, and always without a local anchor (unverified). */
   async function signFromBanner() {
     if (state.queue.length) return;
     const attention = signAttention();
-    if (attention.preexisting.length) { offerSign(''); return; }
+    if (attention.preexisting.length || !(state.signatures && state.signatures.verified)) { offerSign(''); return; }
     await runSign(attention.session, false);
   }
 
@@ -3609,15 +3614,16 @@
     if (sig.canSign) {
       for (const env of envs) {
         const pre = attention.preexisting.includes(env);
-        const box = el('input', { type: 'checkbox', value: env, checked: !pre });
+        // without a local anchor nothing is ticked for you: review `git diff vault/`, then tick
+        const box = el('input', { type: 'checkbox', value: env, checked: !pre && sig.verified });
         box.addEventListener('change', update);
         boxes.push(box);
-        nodes.push(el('label', { class: 'sign-choice' }, [box, ' ' + env + (pre ? ' (not validly signed before you opened the editor)' : '')]));
+        nodes.push(el('label', { class: 'sign-choice' }, [box, ' ' + env + (pre ? ' (not validly signed, not saved by this editor)' : '')]));
       }
       if (attention.preexisting.length) {
-        nodes.push(el('p', { class: 'hint', text: 'Environments marked "not validly signed before you opened the editor" were already unsigned: review `git diff vault/` before you vouch for them.' }));
+        nodes.push(el('p', { class: 'hint', text: 'Environments marked "not saved by this editor" changed some other way (a pull, another editor, never signed): review `git diff vault/` before you vouch for them.' }));
       }
-      if (!sig.verified) nodes.push(el('p', { class: 'hint', text: 'Unverified \u2014 set VAULT_SIGNING_PUBLIC_KEYS to verify signatures.' }));
+      if (!sig.verified) nodes.push(el('p', { class: 'hint', text: 'Unverified: VAULT_SIGNING_PUBLIC_KEYS is not set here, so nothing proves what changed. Review `git diff vault/`, tick the environments you checked, then sign.' }));
     }
     $('sign-body').replaceChildren(...nodes);
     update();
@@ -3625,12 +3631,12 @@
       const chosen = boxes.filter((b) => b.checked).map((b) => b.value);
       if (!chosen.length) return;
       $('sign-dialog').close();
-      guarded(() => runSign(chosen, chosen.some((e) => attention.preexisting.includes(e))));
+      guarded(() => runSign(chosen, !sig.verified || chosen.some((e) => attention.preexisting.includes(e) || attention.untrusted.includes(e))));
     };
     if (!$('sign-dialog').open) $('sign-dialog').showModal();
   }
 
-  async function runSign(envs, confirmPreexisting) {
+  async function runSign(envs, confirmReview) {
     const sig = state.signatures;
     if (!sig || !envs.length) return;
     if (state.queue.length) { toast('Save or discard your pending changes first.', true); return; }
@@ -3639,12 +3645,12 @@
     for (const env of envs) expected[env] = sig.envs && sig.envs[env] ? sig.envs[env].sha256 : null;
     const token = ++signInFlight;
     closeKeyDialog();
-    await requestSign(token, envs, expected, confirmPreexisting);
+    await requestSign(token, envs, expected, confirmReview);
   }
 
-  async function requestSign(token, envs, expected, confirmPreexisting) {
-    const retry = () => guarded(() => { if (token === signInFlight) return requestSign(token, envs, expected, confirmPreexisting); });
-    const res = await api('/api/sign', { envs, expected, confirmPreexisting, pending: state.queue.length > 0 }, { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true });
+  async function requestSign(token, envs, expected, confirmReview) {
+    const retry = () => guarded(() => { if (token === signInFlight) return requestSign(token, envs, expected, confirmReview); });
+    const res = await api('/api/sign', { envs, expected, confirmReview, pending: state.queue.length > 0 }, { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true });
     if (token !== signInFlight) return;
     const { status, ok, json } = res;
     if (status === 403) { toast('Reveal key rejected. Restart the editor.', true); return; }
@@ -3669,9 +3675,9 @@
       return;
     }
     if (!ok || !json || !Array.isArray(json.signed)) { toast('Signing failed.', true); return; }
-    adoptSignatures(json.signatures);
-    render();
-    toast('Signed ' + json.signed.join(', ') + ' as ' + String(json.kid || '').slice(0, 8) + ' \u2014 ' + (json.commit || ''));
+    // a full refresh: never adopt hashes of environments that were not signed (a later Sign would vouch for content the grid never showed)
+    await refreshMatrix();
+    toast('Signed ' + json.signed.join(', ') + ' as ' + String(json.kid || '').slice(0, 8) + ' \u2014 ' + (json.commit || '') + (json.warning ? ' \u2014 Warning: ' + json.warning : ''), !!json.warning);
   }
 
   async function reload() {

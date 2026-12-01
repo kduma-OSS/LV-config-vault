@@ -24,16 +24,24 @@ use KDuma\ConfigVault\VaultException;
  * With a local trust anchor (VAULT_SIGNING_PUBLIC_KEYS) the states are verified cryptographically. Without one they are
  * "unverified": only the hash recorded in the .sig is compared (anyone can write that), so nothing is ever called "signed".
  *
- * open() records which environments were good when the editor started. Later, "session" attention means this session made
- * the environment not good (its save), "preexisting" means it was not good at open (review `git diff vault/` first).
- * sign() is bound to what the user saw: the caller passes the manifest hash per environment (from states()), and a
- * different current hash aborts with VaultException::manifestChanged (a 409 for the web editor). It holds the vault lock,
- * refuses environments with `check` problems unless forced, and always forgets the key afterwards.
+ * "Changed in this session" means "changed by a save of this editor": trackSave() wraps the editor's write and notes which
+ * environments went from good to not good because of it. Attention "session" is exactly those; every other environment that
+ * is not good ("preexisting": a pull, an edit elsewhere, never signed) needs the explicit review confirmation before it is
+ * signed. Without a local anchor (unverified) the only evidence is the hash recorded in the .sig, which anyone can write, so
+ * every sign needs the confirmation. Signing with a key that the anchor does not contain is allowed but warned about, and
+ * does not make the environment "session" again (it would be offered forever).
+ *
+ * sign() is bound to what the user saw: the caller passes the manifest hash per environment, and a different current hash
+ * (compared under the vault lock, before the signer is called) aborts with {@see SignConflict}. It refuses environments with
+ * `check` problems unless forced, and always forgets the key afterwards.
  */
 final class SigningSession
 {
-    /** @var array<string, bool> environment => good at open (or since signed by this session) */
-    private array $baseline = [];
+    /** @var array<string, true> environments that a save of this editor made not good (until they are signed) */
+    private array $savedStale = [];
+
+    /** @var array<string, array{kid: string, sha256: ?string}> environments signed here with a key that the anchor does not contain */
+    private array $untrusted = [];
 
     public function __construct(
         private readonly Vault $vault,
@@ -119,13 +127,30 @@ final class SigningSession
         return 'No signing key: set VAULT_SIGNING_KEY / VAULT_SIGNING_KEY_COMMAND, or create one with `config-vault keys signing.key`';
     }
 
-    /** Records which environments are good now: the baseline for sessionStale. Call once when the editor starts. */
-    public function open(): void
+    /**
+     * Runs the editor's write and notes which environments it made not good (good before, not good after: also when the write
+     * failed half way, and for an environment it created). Only these count as "changed in this session".
+     *
+     * @template T
+     *
+     * @param  \Closure(): T  $save
+     * @return T
+     */
+    public function trackSave(\Closure $save): mixed
     {
-        $this->baseline = [];
+        $before = $this->snapshot();
 
-        foreach ($this->vault->environments() as $env) {
-            $this->baseline[$env] = $this->evaluate($env)['good'];
+        try {
+            return $save();
+        } finally {
+            foreach ($this->snapshot() as $env => $now) {
+                // it was good (or signed here by an untrusted key: nothing left to review) before, and is neither after
+                $settled = ! isset($before[$env]) || $before[$env]['good'] || $before[$env]['untrusted'];
+
+                if ($settled && ! $now['good'] && ! $now['untrusted']) {
+                    $this->savedStale[$env] = true;
+                }
+            }
         }
     }
 
@@ -140,7 +165,7 @@ final class SigningSession
 
         foreach ($this->vault->environments() as $env) {
             $state = $this->evaluate($env);
-            $state['sessionStale'] = ($this->baseline[$env] ?? false) && ! $state['good'];
+            $state['sessionStale'] = ! $state['good'] && isset($this->savedStale[$env]) && ! $this->untrustedNow($env, $state['sha256']);
             $states[$env] = $state;
         }
 
@@ -148,31 +173,79 @@ final class SigningSession
     }
 
     /**
-     * @return array{session: list<string>, preexisting: list<string>} environments that are not good: made so by this session / already so at open
+     * @return array{session: list<string>, preexisting: list<string>, untrusted: list<string>} environments that are not good: saved by this editor / already so (or changed behind the editor's back) / signed here by a key the anchor lacks
      */
     public function attention(): array
     {
-        $attention = ['session' => [], 'preexisting' => []];
+        $attention = ['session' => [], 'preexisting' => [], 'untrusted' => []];
 
         foreach ($this->states() as $env => $state) {
             if ($state['good']) {
                 continue;
             }
 
-            $attention[$state['sessionStale'] ? 'session' : 'preexisting'][] = $env;
+            $bucket = $this->untrustedNow($env, $state['sha256']) ? 'untrusted' : ($state['sessionStale'] ? 'session' : 'preexisting');
+            $attention[$bucket][] = $env;
         }
 
         return $attention;
     }
 
+    /** One line per environment that was signed here by a key that VAULT_SIGNING_PUBLIC_KEYS does not contain (and has not changed since). @return list<string> */
+    public function warnings(): array
+    {
+        $warnings = [];
+
+        foreach ($this->states() as $env => $state) {
+            if (! $state['good'] && $this->untrustedNow($env, $state['sha256'])) {
+                $warnings[] = sprintf('%s: %s', $env, self::untrustedWarning($this->untrusted[$env]['kid']));
+            }
+        }
+
+        return $warnings;
+    }
+
+    /** The environments among $envs that must be confirmed after a review of `git diff vault/`: all of them without an anchor, else the not-good ones the editor did not save. @param  list<string>  $envs @return list<string> */
+    public function reviewRequired(array $envs): array
+    {
+        if (! $this->verified()) {
+            return array_values($envs);
+        }
+
+        $attention = $this->attention();
+
+        return array_values(array_intersect($envs, [...$attention['preexisting'], ...$attention['untrusted']]));
+    }
+
+    /** @param  list<string>  $envs @throws VaultException when a review is required and not confirmed */
+    public function assertReviewed(array $envs, bool $confirmed): void
+    {
+        $required = $this->reviewRequired($envs);
+
+        if ($required === [] || $confirmed) {
+            return;
+        }
+
+        throw new VaultException($this->verified()
+            ? sprintf('Vault: %s was not validly signed before you saved in this editor (or changed behind its back); review `git diff vault/` and confirm to sign it anyway.', implode(', ', $required))
+            : sprintf('Vault: VAULT_SIGNING_PUBLIC_KEYS is not set here, so nothing proves that %s is what you meant to deploy (unverified); review `git diff vault/` and confirm to sign it anyway.', implode(', ', $required)));
+    }
+
+    public static function untrustedWarning(string $kid): string
+    {
+        return sprintf('The signing key %s is not in VAULT_SIGNING_PUBLIC_KEYS here; verify will not accept it. Add its public key (`config-vault keys signing.key --public`).', $kid);
+    }
+
     /**
      * @param  list<string>  $envs
      * @param  array<string, string>  $expected  environment => the manifest hash the user reviewed (the sha256 of states())
-     * @return array{signed: list<array{env: string, kid: string, changed: bool, dropped: int}>, kid: ?string}
+     * @param  bool  $confirmReview  the user confirmed the review that {@see self::assertReviewed()} asks for
+     * @return array{signed: list<array{env: string, kid: string, changed: bool, dropped: int}>, kid: ?string, warning: ?string} warning: the key is not in the anchor
      *
-     * @throws VaultException no key, an unknown environment, a missing expected hash, `check` problems (unless $force), or manifestChanged
+     * @throws VaultException no key, an unknown environment, a missing expected hash, a review that was not confirmed, or `check` problems (unless $force)
+     * @throws SignConflict an environment changed since the reviewed hash was taken (nothing was signed)
      */
-    public function sign(array $envs, array $expected, bool $force = false): array
+    public function sign(array $envs, array $expected, bool $force = false, bool $confirmReview = false): array
     {
         try {
             $known = $this->vault->environments();
@@ -187,6 +260,7 @@ final class SigningSession
                 }
             }
 
+            $this->assertReviewed($envs, $confirmReview);
             $key = $this->keys?->resolve() ?? throw new VaultException('Vault: '.$this->cannotSignReason());
             $lock = VaultLock::acquire($this->vault->directory());
 
@@ -203,18 +277,43 @@ final class SigningSession
                     }
                 }
 
-                $signer = new ManifestSigner($this->vault);
-                $signed = [];
+                // Compare what is on disk now with what the user reviewed, before anything is signed
+                $changed = [];
 
                 foreach ($envs as $env) {
-                    $signed[] = $signer->sign($env, $key, $expected[$env]);
-                    $this->baseline[$env] = true;
+                    if (($this->currentSha256($env) ?? '') !== $expected[$env]) {
+                        $changed[] = $env;
+                    }
+                }
+
+                if ($changed !== []) {
+                    throw new SignConflict($changed);
+                }
+
+                $signer = new ManifestSigner($this->vault);
+                $signed = [];
+                $untrusted = $this->trusted !== null && ! in_array($key->keyId(), $this->trusted->keyIds(), true);
+
+                foreach ($envs as $env) {
+                    try {
+                        $signed[] = $signer->sign($env, $key, $expected[$env]);
+                    } catch (VaultException $e) {
+                        throw $e->getMessage() === VaultException::manifestChanged($env)->getMessage() ? new SignConflict([$env]) : $e; // it changed after the comparison
+                    }
+
+                    unset($this->savedStale[$env]);
+
+                    if ($untrusted) {
+                        $this->untrusted[$env] = ['kid' => $key->keyId(), 'sha256' => $expected[$env]];
+                    } else {
+                        unset($this->untrusted[$env]);
+                    }
                 }
             } finally {
                 $lock->release();
             }
 
-            return ['signed' => $signed, 'kid' => $signed[0]['kid'] ?? $key->keyId()];
+            return ['signed' => $signed, 'kid' => $signed[0]['kid'] ?? $key->keyId(), 'warning' => $untrusted ? self::untrustedWarning($key->keyId()) : null];
         } finally {
             $this->keys?->forget();
         }
@@ -224,6 +323,34 @@ final class SigningSession
     public function commitHint(array $envs): string
     {
         return 'Commit '.implode(', ', array_map(static fn (string $env): string => 'vault/'.$env.'.sig', $envs));
+    }
+
+    /** @return array<string, array{good: bool, untrusted: bool}> */
+    private function snapshot(): array
+    {
+        $snapshot = [];
+
+        foreach ($this->vault->environments() as $env) {
+            $state = $this->evaluate($env);
+            $snapshot[$env] = ['good' => $state['good'], 'untrusted' => ! $state['good'] && $this->untrustedNow($env, $state['sha256'])];
+        }
+
+        return $snapshot;
+    }
+
+    private function currentSha256(string $env): ?string
+    {
+        try {
+            return Manifest::sha256(Manifest::build($this->vault, $env));
+        } catch (VaultException) {
+            return null;
+        }
+    }
+
+    /** Signed here by a key the anchor lacks, and not changed since. */
+    private function untrustedNow(string $env, ?string $sha256): bool
+    {
+        return isset($this->untrusted[$env]) && $this->untrusted[$env]['sha256'] === $sha256;
     }
 
     /** @return array{status: string, good: bool, sessionStale: bool, sha256: ?string, signedBy: ?string, message: string} */

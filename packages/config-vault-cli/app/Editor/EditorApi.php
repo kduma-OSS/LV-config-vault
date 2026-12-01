@@ -6,6 +6,7 @@ namespace App\Editor;
 
 use App\Editor\Http\Request;
 use App\Editor\Http\Response;
+use App\Keys\KeyTarget;
 use App\Matrix\VaultMatrix;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
@@ -43,7 +44,14 @@ final class EditorApi
     ) {
         $this->assets = $assets ?? new Assets;
         $this->revealer = $keys !== null ? new CellRevealer($vault, $keys, $onReveal) : null;
-        $this->unlock = $keys !== null || $signing !== null ? ($unlock ?? new KeyUnlock($onReveal)) : null;
+        // a signing unlock never counts as a reveal (it must not extend the reveal TTL)
+        $this->unlock = $keys !== null || $signing !== null
+            ? ($unlock ?? new KeyUnlock(static function (UnlockTarget $target) use ($onReveal): void {
+                if (! $target instanceof SigningKeyTarget && $onReveal !== null) {
+                    $onReveal();
+                }
+            }))
+            : null;
     }
 
     public function handle(Request $request, string $csrf): Response
@@ -54,6 +62,8 @@ final class EditorApi
             return Response::json(400, ['error' => 'bad_json']);
         } catch (SaveConflict $e) {
             return Response::json(409, ['error' => 'conflict', 'files' => $e->files]);
+        } catch (SignConflict $e) {
+            return Response::json(409, ['error' => 'conflict', 'files' => array_map(static fn (string $env): string => $env.'.sig', $e->envs)]);
         } catch (SaveRejected $e) {
             return Response::json(422, ['error' => 'invalid', 'messages' => $e->messages]);
         } catch (VaultException $e) {
@@ -180,7 +190,18 @@ final class EditorApi
             return Response::empty(403);
         }
 
-        return $this->unlock?->cancel($this->jobId($request)) === true ? Response::empty(204) : Response::json(404, ['error' => 'unknown_job']);
+        $job = $this->jobId($request);
+        $label = $this->unlock?->targetLabel($job);
+
+        if ($this->unlock?->cancel($job) !== true) {
+            return Response::json(404, ['error' => 'unknown_job']);
+        }
+
+        if ($label === KeyTarget::SIGNING) {
+            $this->signing?->forgetKey(); // a cancelled signing job must leave no key behind, not even one that finished in that very moment
+        }
+
+        return Response::empty(204);
     }
 
     /** Gives the outstanding prompt of the key command its answer (a PIN, yes/no). The value is never echoed or logged. */
@@ -269,7 +290,9 @@ final class EditorApi
     private function save(Request $request): Response
     {
         [$etags, $changes] = $this->body($request);
-        $result = (new SavePlan($this->vault))->save($etags, $changes);
+        $plan = new SavePlan($this->vault);
+        // "changed in this session" means changed by a save here: the signing session watches this write
+        $result = $this->signing !== null ? $this->signing->trackSave(static fn (): SaveResult => $plan->save($etags, $changes)) : $plan->save($etags, $changes);
 
         $data = ['saved' => $result->saved, 'matrix' => VaultMatrix::build($this->vault)->toArray()];
 
@@ -293,6 +316,7 @@ final class EditorApi
             'verified' => $session->verified(),
             'envs' => $session->states(),
             'attention' => $session->attention(),
+            'warnings' => $session->warnings(),
         ];
     }
 
@@ -300,6 +324,13 @@ final class EditorApi
      * Signs the given environments with the signing key. The key may need an unlock first: then 202 with a job, and the client
      * answers it through /api/key/* and posts the same request again. The reviewed manifest hash per environment binds the
      * signature to what the user saw (409 when the vault changed since).
+     *
+     * `pending` and `confirmReview` are advisory flags from the trusted page (it holds the capability token): they are a guard against
+     * a slip, not against the page. `confirmReview` says the user reviewed `git diff vault/` for environments that need it (always
+     * without a local trust anchor, else the ones this editor did not save itself); the server decides which those are.
+     *
+     * The signing key never outlives the request that used it: whatever the outcome, the key is forgotten, except while the
+     * answer is 202 (the unlock was just started and the retry needs the key).
      */
     private function sign(Request $request): Response
     {
@@ -307,21 +338,34 @@ final class EditorApi
             return Response::empty(403);
         }
 
+        $response = null;
+
+        try {
+            return $response = $this->signRequest($request);
+        } finally {
+            if ($response?->status !== 202) {
+                $this->signing?->forgetKey();
+            }
+        }
+    }
+
+    private function signRequest(Request $request): Response
+    {
         $session = $this->signing;
         $data = $this->jsonObject($request);
 
-        if ($session === null || $this->unlock === null || array_diff(array_keys($data), ['envs', 'expected', 'confirmPreexisting', 'pending']) !== []) {
+        if ($session === null || $this->unlock === null || array_diff(array_keys($data), ['envs', 'expected', 'confirmReview', 'pending']) !== []) {
             throw new VaultException('Vault: the sign request has unknown fields.');
         }
 
         $envs = $data['envs'] ?? null;
         $expected = $data['expected'] ?? null;
-        $confirm = $data['confirmPreexisting'] ?? false;
+        $confirm = $data['confirmReview'] ?? false;
 
         if (! is_array($envs) || $envs === [] || ! array_is_list($envs) || array_filter($envs, static fn (mixed $env): bool => ! is_string($env)) !== []
             || ! is_array($expected) || ($expected !== [] && array_is_list($expected)) || array_filter($expected, static fn (mixed $hash): bool => ! is_string($hash)) !== []
             || ! is_bool($confirm) || ! is_bool($data['pending'] ?? false)) {
-            throw new VaultException('Vault: signing needs "envs" (a list), "expected" (environment => manifest hash) and optionally "confirmPreexisting".');
+            throw new VaultException('Vault: signing needs "envs" (a list), "expected" (environment => manifest hash) and optionally "confirmReview".');
         }
 
         if (($data['pending'] ?? false) === true) {
@@ -346,11 +390,7 @@ final class EditorApi
             }
         }
 
-        $preexisting = array_values(array_intersect($envs, $session->attention()['preexisting']));
-
-        if ($preexisting !== [] && ! $confirm) {
-            throw new VaultException(sprintf('Vault: %s was not validly signed before you opened the editor; review `git diff vault/` and confirm to sign it anyway.', implode(', ', $preexisting)));
-        }
+        $session->assertReviewed($envs, $confirm);
 
         foreach ($envs as $env) {
             if ($states[$env]['sha256'] !== $expected[$env]) {
@@ -368,19 +408,12 @@ final class EditorApi
             return Response::json(202, ['pending' => true, 'job' => $job['job'], 'env' => $job['env']]);
         }
 
-        try {
-            $result = $session->sign($envs, $expected);
-        } catch (VaultException $e) {
-            if (str_contains($e->getMessage(), 'changed since it was reviewed')) {
-                return Response::json(409, ['error' => 'conflict', 'files' => array_map(static fn (string $env): string => $env.'.sig', $envs)]);
-            }
-
-            throw $e;
-        }
+        $result = $session->sign($envs, $expected, confirmReview: $confirm); // SignConflict becomes a 409 in handle()
 
         return Response::json(200, [
             'signed' => array_column($result['signed'], 'env'),
             'kid' => $result['kid'],
+            'warning' => $result['warning'],
             'commit' => $session->commitHint($envs),
             'signatures' => $this->signatures(),
         ]);

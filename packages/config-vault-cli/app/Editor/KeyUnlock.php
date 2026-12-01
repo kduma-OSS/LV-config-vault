@@ -51,7 +51,7 @@ final class KeyUnlock
     private readonly \Closure $brokerFactory;
 
     /**
-     * @param  ?\Closure(): void  $onUnlocked  called when a key was unlocked (resets the key TTL)
+     * @param  ?\Closure(UnlockTarget): void  $onUnlocked  called with the target when a key was unlocked (the editor resets the TTL that belongs to that key; extra arguments are ignored by closures that take none)
      * @param  ?\Closure(): ?PromptBroker  $brokerFactory  creates the broker of a job (null result: no browser prompts); default PromptBroker::create()
      * @param  int  $promptSeconds  how long one prompt may wait for an answer before it is failed
      * @param  bool  $passStderr  false for a caller that shows the job's output itself (the terminal editor): the child's stderr is only
@@ -155,7 +155,7 @@ final class KeyUnlock
             $this->finish(self::DONE);
 
             if ($this->onUnlocked !== null) {
-                ($this->onUnlocked)();
+                ($this->onUnlocked)($this->target);
             }
         } catch (VaultException $e) {
             $this->error = ['message' => $e->getMessage(), 'detail' => $this->withPluginErrors($e->detail())];
@@ -283,6 +283,12 @@ final class KeyUnlock
         $this->pump();
 
         return $this->describe();
+    }
+
+    /** The label of the key that $job unlocks (null for an unknown job). */
+    public function targetLabel(string $job): ?string
+    {
+        return $job === $this->id ? $this->target?->label() : null;
     }
 
     /** True when $job is known (a finished job counts: cancelling it changes nothing). */

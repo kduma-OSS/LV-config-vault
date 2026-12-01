@@ -2,8 +2,11 @@
 
 declare(strict_types=1);
 
+use App\Editor\Editor;
 use App\Editor\EditorApi;
+use App\Editor\EnvKeyTarget;
 use App\Editor\Http\Request;
+use App\Editor\KeyTtl;
 use App\Editor\KeyUnlock;
 use App\Editor\SigningSession;
 use App\Keys\SigningKeyResolver;
@@ -32,7 +35,6 @@ function sgnApi(object $t, array $env, bool $verified = true, bool $signing = tr
 {
     $resolver = new SigningKeyResolver($t->dir, null, static fn (string $name): ?string => $env[$name] ?? null);
     $session = $signing ? new SigningSession($t->vault, $verified ? TrustedKeys::fromString($t->key->publicKey()) : null, $resolver) : null;
-    $session?->open();
     $keys = $revealEnv === [] ? null : new KeyResolver($t->dir, static fn (string $name): ?string => $revealEnv[$name] ?? null);
     $api = new EditorApi($t->vault, keys: $keys, unlock: new KeyUnlock, signing: $session);
     [, $matrix] = sgnCall($api, '/api/matrix', null, null, 'GET');
@@ -109,7 +111,7 @@ it('reports the signing block, verified and unverified', function (): void {
 
     expect($matrix['signatures'])->toMatchArray(['enabled' => true, 'canSign' => true, 'cannotSignReason' => null, 'verified' => true])
         ->and($matrix['signatures']['envs']['dev'])->toMatchArray(['status' => 'missing', 'good' => false, 'sessionStale' => false])
-        ->and($matrix['signatures']['attention'])->toBe(['session' => [], 'preexisting' => ['dev', 'prod']])
+        ->and($matrix['signatures']['attention'])->toBe(['session' => [], 'preexisting' => ['dev', 'prod'], 'untrusted' => []])
         ->and($token)->toBeString();
 
     [, , , $unverified] = sgnApi($this, $this->env, verified: false);
@@ -126,7 +128,7 @@ it('says why nothing can be signed', function (): void {
 
 it('marks an environment session-stale after a save and returns the block', function (): void {
     [$api, $token, , $matrix] = sgnApi($this, $this->env);
-    [, $signed] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev', 'prod'], ['confirmPreexisting' => true]), $token);
+    [, $signed] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev', 'prod'], ['confirmReview' => true]), $token);
     [, $before] = sgnCall($api, '/api/matrix', null, null, 'GET');
     $etags = [];
 
@@ -139,12 +141,12 @@ it('marks an environment session-stale after a save and returns the block', func
         ->and($before['signatures']['attention']['session'])->toBe([])
         ->and($status)->toBe(200)
         ->and($saved['signatures']['envs']['dev'])->toMatchArray(['status' => 'stale', 'sessionStale' => true])
-        ->and($saved['signatures']['attention'])->toBe(['session' => ['dev'], 'preexisting' => []]);
+        ->and($saved['signatures']['attention'])->toBe(['session' => ['dev'], 'preexisting' => [], 'untrusted' => []]);
 });
 
 it('signs with a plain VAULT_SIGNING_KEY, without reveal', function (): void {
     [$api, $token, $resolver, $matrix] = sgnApi($this, $this->env);
-    [$status, $data] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmPreexisting' => true]), $token);
+    [$status, $data] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmReview' => true]), $token);
 
     expect($status)->toBe(200)
         ->and($data['signed'])->toBe(['dev'])
@@ -159,7 +161,7 @@ it('signs with a plain VAULT_SIGNING_KEY, without reveal', function (): void {
 it('unlocks the signing key through the PIN prompt and then signs', function (): void {
     $command = sgnPinCommand($this);
     [$api, $token, $resolver, $matrix] = sgnApi($this, ['VAULT_SIGNING_KEY_COMMAND' => $command]);
-    $body = sgnBody($matrix, ['dev'], ['confirmPreexisting' => true]);
+    $body = sgnBody($matrix, ['dev'], ['confirmReview' => true]);
     [$status, $pending] = sgnCall($api, '/api/sign', $body, $token);
 
     expect($status)->toBe(202)->and($pending)->toMatchArray(['pending' => true, 'env' => 'signing.key'])
@@ -181,7 +183,7 @@ it('unlocks the signing key through the PIN prompt and then signs', function ():
 it('leaves no signature and no key when the unlock is cancelled', function (): void {
     $command = sgnPinCommand($this);
     [$api, $token, $resolver, $matrix] = sgnApi($this, ['VAULT_SIGNING_KEY_COMMAND' => $command]);
-    [, $pending] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmPreexisting' => true]), $token);
+    [, $pending] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmReview' => true]), $token);
     sgnWait($api, $token, $pending['job'], fn (array $s): bool => isset($s['prompt']));
     [$status] = sgnCall($api, '/api/key/cancel', ['job' => $pending['job']], $token);
 
@@ -193,7 +195,7 @@ it('leaves no signature and no key when the unlock is cancelled', function (): v
 
 it('answers 409 conflict when the vault changed since it was shown', function (): void {
     [$api, $token, $resolver, $matrix] = sgnApi($this, $this->env);
-    $body = sgnBody($matrix, ['dev'], ['confirmPreexisting' => true]);
+    $body = sgnBody($matrix, ['dev'], ['confirmReview' => true]);
     file_put_contents($this->dir.'/dev.env', "A=changed\n");
     [$status, $data] = sgnCall($api, '/api/sign', $body, $token);
 
@@ -206,17 +208,17 @@ it('refuses pre-existing environments without confirmation', function (): void {
     [$api, $token, , $matrix] = sgnApi($this, $this->env);
     [$status, $data] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev']), $token);
 
-    expect($status)->toBe(422)->and($data['messages'][0])->toContain('not validly signed before you opened the editor')
+    expect($status)->toBe(422)->and($data['messages'][0])->toContain('not validly signed before you saved in this editor')
         ->and(glob($this->dir.'/*.sig'))->toBe([]);
 
-    [$status] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmPreexisting' => true]), $token);
+    [$status] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmReview' => true]), $token);
 
     expect($status)->toBe(200);
 });
 
 it('refuses to sign while changes are pending, and malformed requests', function (): void {
     [$api, $token, , $matrix] = sgnApi($this, $this->env);
-    [$status, $data] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmPreexisting' => true, 'pending' => true]), $token);
+    [$status, $data] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmReview' => true, 'pending' => true]), $token);
 
     expect($status)->toBe(422)->and($data['messages'][0])->toContain('pending changes')
         ->and(sgnCall($api, '/api/sign', ['envs' => ['dev']], $token)[0])->toBe(422)
@@ -228,8 +230,8 @@ it('refuses to sign while changes are pending, and malformed requests', function
 it('needs the capability token and the page rules', function (): void {
     [$api, , , $matrix] = sgnApi($this, $this->env);
 
-    expect(sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmPreexisting' => true]), null)[0])->toBe(403)
-        ->and(sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmPreexisting' => true]), 'wrong')[0])->toBe(403)
+    expect(sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmReview' => true]), null)[0])->toBe(403)
+        ->and(sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmReview' => true]), 'wrong')[0])->toBe(403)
         ->and(sgnCall($api, '/api/key/status', ['job' => 'x'], null)[0])->toBe(403);
 });
 
@@ -242,12 +244,12 @@ it('answers key_busy for a sign while a reveal unlocks, and for a reveal while a
 
     [$api, $token, , $matrix] = sgnApi($this, ['VAULT_SIGNING_KEY_COMMAND' => 'sleep 5; printf %s '.escapeshellarg($this->key->seed())], revealEnv: $slow);
     [, $reveal] = sgnCall($api, '/api/reveal', $cell, $token);
-    [$status, $busy] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmPreexisting' => true]), $token);
+    [$status, $busy] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmReview' => true]), $token);
 
     expect($status)->toBe(409)->and($busy)->toBe(['error' => 'key_busy', 'env' => 'production']);
     sgnCall($api, '/api/key/cancel', ['job' => $reveal['job']], $token);
 
-    [, $sign] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmPreexisting' => true]), $token);
+    [, $sign] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmReview' => true]), $token);
     [$status, $busy] = sgnCall($api, '/api/reveal', $cell, $token);
 
     expect($sign['pending'])->toBeTrue()->and($status)->toBe(409)->and($busy)->toBe(['error' => 'key_busy', 'env' => 'signing.key']);
@@ -287,7 +289,7 @@ it('reports inUse false for a vault without any signing and offers nothing after
 
 it('reports inUse true once a .sig exists', function (): void {
     [$api, $token, , $matrix] = sgnApi($this, $this->env);
-    sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmPreexisting' => true]), $token);
+    sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmReview' => true]), $token);
 
     [, , , $after] = sgnApi($this, [], verified: false);
 
@@ -300,4 +302,134 @@ it('explains that signing is not set up on an explicit sign', function (): void 
 
     expect($matrix['signatures']['cannotSignReason'])->toContain('Signing is not set up');
     expect($status)->toBeIn([403, 422]);
+});
+
+it('treats an external change during the session as pre-existing: signing it needs the review confirmation', function (): void {
+    [$api, $token, , $matrix] = sgnApi($this, $this->env);
+    sgnCall($api, '/api/sign', sgnBody($matrix, ['dev', 'prod'], ['confirmReview' => true]), $token);
+    file_put_contents($this->dir.'/dev.env', "A=pulled\n"); // a git pull while the editor is open
+
+    [, $now] = sgnCall($api, '/api/matrix', null, null, 'GET');
+    expect($now['signatures']['attention'])->toBe(['session' => [], 'preexisting' => ['dev'], 'untrusted' => []]);
+
+    [$status, $data] = sgnCall($api, '/api/sign', sgnBody($now, ['dev']), $token);
+    expect($status)->toBe(422)->and($data['messages'][0])->toContain('review `git diff vault/`');
+
+    [$status] = sgnCall($api, '/api/sign', sgnBody($now, ['dev'], ['confirmReview' => true]), $token);
+    expect($status)->toBe(200);
+});
+
+it('makes the environment a session one after a save of the editor, signable without the confirmation', function (): void {
+    [$api, $token, , $matrix] = sgnApi($this, $this->env);
+    sgnCall($api, '/api/sign', sgnBody($matrix, ['dev', 'prod'], ['confirmReview' => true]), $token);
+    $etags = ['dev.env' => hash('sha256', (string) file_get_contents($this->dir.'/dev.env'))];
+    [, $saved] = sgnCall($api, '/api/save', ['etags' => $etags, 'changes' => [['op' => 'set', 'column' => 'dev', 'name' => 'A', 'value' => 'edited']]], null);
+
+    expect($saved['signatures']['attention'])->toBe(['session' => ['dev'], 'preexisting' => [], 'untrusted' => []]);
+
+    [$status, $data] = sgnCall($api, '/api/sign', sgnBody(['signatures' => $saved['signatures']], ['dev']), $token);
+    expect($status)->toBe(200)->and($data['signatures']['attention']['session'])->toBe([]);
+});
+
+it('requires the review confirmation for every sign without a local anchor', function (): void {
+    [$api, $token, , $matrix] = sgnApi($this, $this->env, verified: false);
+    sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmReview' => true]), $token);
+    $etags = ['dev.env' => hash('sha256', (string) file_get_contents($this->dir.'/dev.env'))];
+    [, $saved] = sgnCall($api, '/api/save', ['etags' => $etags, 'changes' => [['op' => 'set', 'column' => 'dev', 'name' => 'A', 'value' => 'edited']]], null);
+    expect($saved['signatures']['attention']['session'])->toBe(['dev']);
+
+    [$status, $data] = sgnCall($api, '/api/sign', sgnBody($saved, ['dev']), $token);
+    expect($status)->toBe(422)->and($data['messages'][0])->toContain('VAULT_SIGNING_PUBLIC_KEYS is not set here')
+        ->and(sgnCall($api, '/api/sign', sgnBody($saved, ['dev'], ['confirmReview' => true]), $token)[0])->toBe(200);
+});
+
+it('reports a signing key that the anchor lacks as a warning, and stops offering what it signed', function (): void {
+    $other = SigningKey::generate();
+    [$api, $token, , $matrix] = sgnApi($this, ['VAULT_SIGNING_KEY' => $other->seed()]);
+    [$status, $data] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmReview' => true]), $token);
+
+    expect($status)->toBe(200)
+        ->and($data['warning'])->toContain('The signing key '.$other->keyId().' is not in VAULT_SIGNING_PUBLIC_KEYS here; verify will not accept it')
+        ->and($data['signatures']['envs']['dev']['good'])->toBeFalse()
+        ->and($data['signatures']['attention'])->toBe(['session' => [], 'preexisting' => ['prod'], 'untrusted' => ['dev']])
+        ->and($data['signatures']['warnings'][0])->toStartWith('dev: The signing key');
+});
+
+it('forgets the signing key after an unlock when the retry is refused (409, unconfirmed, pending)', function (): void {
+    $command = sgnPinCommand($this);
+    $unlockThen = function (array $extra) use ($command): array {
+        [$api, $token, $resolver, $matrix] = sgnApi($this, ['VAULT_SIGNING_KEY_COMMAND' => $command]);
+        $body = sgnBody($matrix, ['dev'], ['confirmReview' => true]);
+        [, $pending] = sgnCall($api, '/api/sign', $body, $token);
+        $prompt = sgnWait($api, $token, $pending['job'], fn (array $s): bool => isset($s['prompt']))['prompt'];
+        sgnCall($api, '/api/key/answer', ['job' => $pending['job'], 'prompt' => $prompt['id'], 'value' => '123456'], $token);
+        sgnWait($api, $token, $pending['job']);
+        expect($resolver->isResolved())->toBeTrue(); // unlocked, waiting for the retry
+
+        return [sgnCall($api, '/api/sign', $extra + $body, $token), $resolver];
+    };
+
+    foreach ([['confirmReview' => false], ['pending' => true]] as $extra) {
+        [[$status], $resolver] = $unlockThen($extra);
+        expect($status)->toBe(422)->and($resolver->isResolved())->toBeFalse();
+    }
+
+    // the vault changed between the unlock and the retry
+    [$api, $token, $resolver, $matrix] = sgnApi($this, ['VAULT_SIGNING_KEY_COMMAND' => $command]);
+    $body = sgnBody($matrix, ['dev'], ['confirmReview' => true]);
+    [, $pending] = sgnCall($api, '/api/sign', $body, $token);
+    $prompt = sgnWait($api, $token, $pending['job'], fn (array $s): bool => isset($s['prompt']))['prompt'];
+    sgnCall($api, '/api/key/answer', ['job' => $pending['job'], 'prompt' => $prompt['id'], 'value' => '123456'], $token);
+    sgnWait($api, $token, $pending['job']);
+    file_put_contents($this->dir.'/dev.env', "A=changed\n");
+    [$status] = sgnCall($api, '/api/sign', $body, $token);
+
+    expect($status)->toBe(409)->and($resolver->isResolved())->toBeFalse()->and(glob($this->dir.'/*.sig'))->toBe([]);
+});
+
+it('forgets the unlocked signing key when its job is cancelled', function (): void {
+    $command = sgnPinCommand($this);
+    [$api, $token, $resolver, $matrix] = sgnApi($this, ['VAULT_SIGNING_KEY_COMMAND' => $command]);
+    [, $pending] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmReview' => true]), $token);
+    $prompt = sgnWait($api, $token, $pending['job'], fn (array $s): bool => isset($s['prompt']))['prompt'];
+    sgnCall($api, '/api/key/answer', ['job' => $pending['job'], 'prompt' => $prompt['id'], 'value' => '123456'], $token);
+    sgnWait($api, $token, $pending['job']);
+    expect($resolver->isResolved())->toBeTrue();
+
+    [$status] = sgnCall($api, '/api/key/cancel', ['job' => $pending['job']], $token);
+
+    expect($status)->toBe(204)->and($resolver->isResolved())->toBeFalse();
+});
+
+it('forgets an unlocked signing key nobody signed with after its own deadline, not the reveal TTL', function (): void {
+    $command = sgnPinCommand($this);
+    $resolver = new SigningKeyResolver($this->dir, null, static fn (string $name): ?string => $name === 'VAULT_SIGNING_KEY_COMMAND' ? $command : null);
+    $session = new SigningSession($this->vault, TrustedKeys::fromString($this->key->publicKey()), $resolver);
+    $ttl = new KeyTtl;
+    $deadline = new KeyTtl;
+    $unlock = new KeyUnlock(Editor::unlockCallback($ttl, $deadline));
+    $api = new EditorApi($this->vault, unlock: $unlock, signing: $session);
+    [, $matrix] = sgnCall($api, '/api/matrix', null, null, 'GET');
+    $token = $matrix['revealKey'];
+    [, $pending] = sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmReview' => true]), $token);
+    $prompt = sgnWait($api, $token, $pending['job'], fn (array $s): bool => isset($s['prompt']))['prompt'];
+    sgnCall($api, '/api/key/answer', ['job' => $pending['job'], 'prompt' => $prompt['id'], 'value' => '123456'], $token);
+    sgnWait($api, $token, $pending['job']);
+
+    expect($resolver->isResolved())->toBeTrue();
+
+    // the reveal clock was not touched by the signing unlock; before the deadline nothing is forgotten
+    Editor::housekeeping($unlock, $ttl, 0, null, $deadline, 3600, $session);
+    expect($resolver->isResolved())->toBeTrue();
+
+    Editor::housekeeping($unlock, $ttl, 0, null, $deadline, 0, $session);
+    expect($resolver->isResolved())->toBeFalse();
+
+    // and the other way round: a reveal unlock starts the reveal TTL only
+    $ttl2 = new KeyTtl;
+    $deadline2 = new KeyTtl;
+    $callback = Editor::unlockCallback($ttl2, $deadline2);
+    $callback(new EnvKeyTarget(new KeyResolver($this->dir, static fn (): ?string => null), 'dev'));
+
+    expect($deadline2->expired(0))->toBeFalse()->and($ttl2->expired(0))->toBeTrue();
 });

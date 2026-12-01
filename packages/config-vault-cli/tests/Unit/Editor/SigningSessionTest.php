@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Editor\SignConflict;
 use App\Editor\SigningSession;
 use App\Keys\SigningKeyResolver;
 use KDuma\ConfigVault\Signing\SignaturePolicy;
@@ -40,58 +41,122 @@ afterEach(function (): void {
     rmdir($this->dir);
 });
 
-it('reports verified states and sessionStale after a change', function (): void {
+it('reports verified states; an external change is preexisting, a save of the editor is session', function (): void {
     $s = ($this->session)();
-    $s->open();
     expect($s->verified())->toBeTrue()
         ->and($s->states()['dev']['status'])->toBe('missing')
-        ->and($s->attention())->toBe(['session' => [], 'preexisting' => ['dev', 'prod']]);
+        ->and($s->attention())->toBe(['session' => [], 'preexisting' => ['dev', 'prod'], 'untrusted' => []]);
 
-    $s->sign(['dev', 'prod'], ($this->hashes)($s));
+    $s->sign(['dev', 'prod'], ($this->hashes)($s), confirmReview: true);
     expect($s->states()['dev'])->toMatchArray(['status' => 'valid', 'good' => true, 'sessionStale' => false, 'signedBy' => $this->key->keyId()])
-        ->and($s->attention())->toBe(['session' => [], 'preexisting' => []]);
+        ->and($s->attention())->toBe(['session' => [], 'preexisting' => [], 'untrusted' => []]);
 
-    file_put_contents($this->dir.'/dev.env', "A=changed\n");
-    expect($s->states()['dev'])->toMatchArray(['status' => 'stale', 'good' => false, 'sessionStale' => true])
-        ->and($s->states()['prod']['sessionStale'])->toBeFalse()
-        ->and($s->attention())->toBe(['session' => ['dev'], 'preexisting' => []]);
+    // an external change (a git pull) while the editor is open is not "this session"
+    file_put_contents($this->dir.'/dev.env', "A=pulled\n");
+    expect($s->states()['dev'])->toMatchArray(['status' => 'stale', 'good' => false, 'sessionStale' => false])
+        ->and($s->attention())->toBe(['session' => [], 'preexisting' => ['dev'], 'untrusted' => []])
+        ->and($s->reviewRequired(['dev', 'prod']))->toBe(['dev']);
+
+    // the save of the editor is
+    $s->trackSave(static function (): void {
+        file_put_contents(test()->dir.'/prod.env', "A=saved\n");
+    });
+    expect($s->states()['prod'])->toMatchArray(['status' => 'stale', 'good' => false, 'sessionStale' => true])
+        ->and($s->attention())->toBe(['session' => ['prod'], 'preexisting' => ['dev'], 'untrusted' => []])
+        ->and($s->reviewRequired(['dev', 'prod']))->toBe(['dev']);
+
+    // signing takes the environment out of the session set
+    $s->sign(['prod'], ($this->hashes)($s));
+    expect($s->attention())->toBe(['session' => [], 'preexisting' => ['dev'], 'untrusted' => []]);
 });
 
-it('splits session-stale from pre-existing unsigned environments', function (): void {
+it('does not turn an environment that was already not good into a session one by saving to it', function (): void {
+    $s = ($this->session)();
+    $s->trackSave(static fn () => file_put_contents(test()->dir.'/dev.env', "A=saved\n"));
+
+    expect($s->attention())->toBe(['session' => [], 'preexisting' => ['dev', 'prod'], 'untrusted' => []]);
+});
+
+it('counts an environment that a failed save half-wrote and one it created as session', function (): void {
+    $s = ($this->session)();
+    $s->sign(['dev', 'prod'], ($this->hashes)($s), confirmReview: true);
+
+    expect(fn () => $s->trackSave(static function (): void {
+        file_put_contents(test()->dir.'/dev.env', "A=half\n");
+        file_put_contents(test()->dir.'/qa.env', "A=new\n");
+
+        throw new RuntimeException('boom');
+    }))->toThrow(RuntimeException::class);
+    expect($s->attention())->toBe(['session' => ['dev', 'qa'], 'preexisting' => [], 'untrusted' => []]);
+});
+
+it('splits session from pre-existing unsigned environments', function (): void {
     $setup = ($this->session)();
-    $setup->sign(['dev'], ($this->hashes)($setup));
+    $setup->sign(['dev'], ($this->hashes)($setup), confirmReview: true);
 
     $s = ($this->session)();
-    $s->open();
-    file_put_contents($this->dir.'/dev.env', "A=changed\n");
+    $s->trackSave(static fn () => file_put_contents(test()->dir.'/dev.env', "A=changed\n"));
 
-    expect($s->attention())->toBe(['session' => ['dev'], 'preexisting' => ['prod']]);
+    expect($s->attention())->toBe(['session' => ['dev'], 'preexisting' => ['prod'], 'untrusted' => []]);
 });
 
-it('is unverified without an anchor and never says signed', function (): void {
+it('is unverified without an anchor: never says signed, and every sign needs the confirmation', function (): void {
     $s = ($this->session)(false);
-    $s->open();
     expect($s->verified())->toBeFalse()
-        ->and($s->states()['dev'])->toMatchArray(['status' => 'missing', 'good' => false]);
+        ->and($s->states()['dev'])->toMatchArray(['status' => 'missing', 'good' => false])
+        ->and($s->reviewRequired(['dev']))->toBe(['dev'])
+        ->and(fn () => $s->sign(['dev'], ($this->hashes)($s)))->toThrow(VaultException::class, 'VAULT_SIGNING_PUBLIC_KEYS is not set here')
+        ->and(is_file($this->dir.'/dev.sig'))->toBeFalse();
 
-    $s->sign(['dev'], ($this->hashes)($s));
+    $s->sign(['dev'], ($this->hashes)($s), confirmReview: true);
     $state = $s->states()['dev'];
     expect($state['status'])->toBe('in_step')
         ->and($state['good'])->toBeTrue()
         ->and($state['message'])->toBe('in step (unverified)')
         ->and($state['message'])->not->toContain('signed');
 
-    file_put_contents($this->dir.'/dev.env', "A=changed\n");
-    expect($s->states()['dev'])->toMatchArray(['status' => 'out_of_step', 'sessionStale' => true]);
+    // even an environment this editor saved needs the confirmation: the hint in the .sig is forgeable
+    $s->trackSave(static fn () => file_put_contents(test()->dir.'/dev.env', "A=changed\n"));
+    expect($s->states()['dev'])->toMatchArray(['status' => 'out_of_step', 'sessionStale' => true])
+        ->and($s->attention()['session'])->toBe(['dev'])
+        ->and(fn () => $s->sign(['dev'], ($this->hashes)($s)))->toThrow(VaultException::class, 'unverified');
 
     file_put_contents($this->dir.'/dev.sig', '{not json');
     expect($s->states()['dev']['status'])->toBe('unreadable');
 });
 
+it('warns when the key is not in the anchor, and does not keep offering what it signed', function (): void {
+    $other = SigningKey::generate();
+    $s = new SigningSession($this->vault, $this->trusted, ($this->resolver)($other));
+    $s->trackSave(static fn () => file_put_contents(test()->dir.'/dev.env', "A=changed\n"));
+    $result = $s->sign(['dev', 'prod'], ($this->hashes)($s), confirmReview: true);
+
+    expect($result['warning'])->toBe('The signing key '.$other->keyId().' is not in VAULT_SIGNING_PUBLIC_KEYS here; verify will not accept it. Add its public key (`config-vault keys signing.key --public`).')
+        ->and($s->states()['dev']['good'])->toBeFalse()
+        ->and($s->attention())->toBe(['session' => [], 'preexisting' => [], 'untrusted' => ['dev', 'prod']])
+        ->and($s->warnings())->toHaveCount(2)->and($s->warnings()[0])->toContain('dev: The signing key '.$other->keyId());
+
+    // a later save of that environment makes it a session one again
+    $s->trackSave(static fn () => file_put_contents(test()->dir.'/dev.env', "A=again\n"));
+    expect($s->attention())->toBe(['session' => ['dev'], 'preexisting' => [], 'untrusted' => ['prod']]);
+
+    // a key in the anchor gives no warning
+    $ok = ($this->session)();
+    expect($ok->sign(['dev'], ($this->hashes)($ok), confirmReview: true)['warning'])->toBeNull();
+});
+
+it('throws the typed conflict when the vault changed since the review', function (): void {
+    $s = ($this->session)();
+    $hashes = ($this->hashes)($s);
+    file_put_contents($this->dir.'/dev.env', "A=elsewhere\n");
+
+    expect(fn () => $s->sign(['dev', 'prod'], $hashes, confirmReview: true))->toThrow(SignConflict::class, '"dev" changed since it was reviewed')
+        ->and(glob($this->dir.'/*.sig'))->toBe([]);
+});
+
 it('signs with matching hashes and reports the result', function (): void {
     $s = ($this->session)();
-    $s->open();
-    $result = $s->sign(['dev', 'prod'], ($this->hashes)($s));
+    $result = $s->sign(['dev', 'prod'], ($this->hashes)($s), confirmReview: true);
 
     expect($result['kid'])->toBe($this->key->keyId())
         ->and($result['signed'])->toHaveCount(2)
@@ -101,15 +166,14 @@ it('signs with matching hashes and reports the result', function (): void {
 
 it('throws on a hash mismatch and writes nothing', function (): void {
     $s = ($this->session)();
-    $s->open();
     $hashes = ($this->hashes)($s);
     $hashes['prod'] = str_repeat('0', 64);
 
-    expect(fn () => $s->sign(['dev', 'prod'], $hashes))->toThrow(VaultException::class, 'changed since it was reviewed')
+    expect(fn () => $s->sign(['dev', 'prod'], $hashes, confirmReview: true))->toThrow(SignConflict::class, 'changed since it was reviewed')
         ->and(is_file($this->dir.'/prod.sig'))->toBeFalse();
     // the lock was released
     $hashes['prod'] = ($this->hashes)($s)['prod'];
-    expect($s->sign(['prod'], $hashes)['signed'])->toHaveCount(1);
+    expect($s->sign(['prod'], $hashes, confirmReview: true)['signed'])->toHaveCount(1);
 });
 
 it('requires an expected hash and a known environment', function (): void {
@@ -123,19 +187,19 @@ it('refuses when check reports problems unless forced', function (): void {
     $s = ($this->session)();
     $hashes = ($this->hashes)($s);
 
-    expect(fn () => $s->sign(['dev'], $hashes))->toThrow(VaultException::class, 'refusing to sign')
+    expect(fn () => $s->sign(['dev'], $hashes, confirmReview: true))->toThrow(VaultException::class, 'refusing to sign')
         ->and(is_file($this->dir.'/dev.sig'))->toBeFalse()
-        ->and($s->sign(['dev'], $hashes, force: true)['signed'])->toHaveCount(1)
+        ->and($s->sign(['dev'], $hashes, force: true, confirmReview: true)['signed'])->toHaveCount(1)
         ->and(is_file($this->dir.'/dev.sig'))->toBeTrue();
 });
 
 it('forgets the key after signing, also after a failure', function (): void {
     $keys = ($this->resolver)($this->key);
     $s = ($this->session)(true, $keys);
-    $s->sign(['dev'], ($this->hashes)($s));
+    $s->sign(['dev'], ($this->hashes)($s), confirmReview: true);
     expect($keys->isResolved())->toBeFalse();
 
-    expect(fn () => $s->sign(['prod'], ['prod' => 'bad']))->toThrow(VaultException::class)
+    expect(fn () => $s->sign(['prod'], ['prod' => 'bad'], confirmReview: true))->toThrow(SignConflict::class)
         ->and($keys->isResolved())->toBeFalse();
 });
 
@@ -144,7 +208,7 @@ it('explains why it cannot sign without a key source', function (): void {
         $s = new SigningSession($this->vault, null, $keys);
         expect($s->canSign())->toBeFalse()
             ->and($s->cannotSignReason())->toContain('config-vault keys signing.key')
-            ->and(fn () => $s->sign(['dev'], ['dev' => ($this->hashes)($s)['dev']]))->toThrow(VaultException::class, 'Signing is not set up');
+            ->and(fn () => $s->sign(['dev'], ['dev' => ($this->hashes)($s)['dev']], confirmReview: true))->toThrow(VaultException::class, 'Signing is not set up');
     }
 
     $ok = ($this->session)();
@@ -153,12 +217,11 @@ it('explains why it cannot sign without a key source', function (): void {
 
 it('treats an environment added during the session as not good and not session-stale', function (): void {
     $s = ($this->session)();
-    $s->open();
-    $s->sign(['dev', 'prod'], ($this->hashes)($s));
+    $s->sign(['dev', 'prod'], ($this->hashes)($s), confirmReview: true);
     file_put_contents($this->dir.'/qa.env', "A=9\n");
 
     expect($s->states()['qa'])->toMatchArray(['good' => false, 'sessionStale' => false])
-        ->and($s->attention())->toBe(['session' => [], 'preexisting' => ['qa']]);
+        ->and($s->attention())->toBe(['session' => [], 'preexisting' => ['qa'], 'untrusted' => []]);
 });
 
 it('is not in use for a vault without any signing', function (): void {
