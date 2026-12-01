@@ -141,6 +141,7 @@
 
   function adoptMatrix(matrix) {
     state.matrix = matrix;
+    projectedLayout(true);
     const known = new Set(matrix.rows.map((r) => r.name));
     state.newRows = state.newRows.filter((r) => !known.has(r.name));
   }
@@ -158,14 +159,205 @@
     render();
   }
 
+  // IDs exist only during replay. Existing groups use their original path and
+  // new groups use the creating edit's ID, so later edits survive local renames.
+  function layoutTree() {
+    const tree = { id: 'root', items: structuredClone(state.matrix.layout?.document?.sections || []) };
+    function identify(node, parent) {
+      node.id = node.key ? 'key:' + node.key : JSON.stringify([parent.id, node.name ?? node.group]);
+      for (const child of node.items || []) identify(child, node);
+    }
+    tree.items.forEach((node) => identify(node, tree));
+    return tree;
+  }
+
+  function indexTree(tree) {
+    const index = new Map();
+    function visit(node, parent) {
+      index.set(node.id, { node, parent });
+      for (const child of node.items || []) visit(child, node);
+    }
+    visit(tree, null);
+    return index;
+  }
+
+  function applyLayout(tree, edit) {
+    const index = indexTree(tree);
+    const { node, parent } = index.get(edit.target) || {};
+    const destination = index.get(edit.to)?.node;
+    const field = node?.name !== undefined ? 'name' : 'group';
+    const unique = (siblings, name) => !siblings.some((n) => n !== node && (n.name ?? n.group) === name);
+    switch (edit.kind) {
+      case 'create':
+        if (node || !destination || !unique(destination.items, edit.value)) return false;
+        destination.items.push({ id: edit.target, [destination === tree ? 'name' : 'group']: edit.value, items: [] });
+        return true;
+      case 'rename':
+        if (!node || node[field] !== edit.was || !unique(parent.items, edit.value)) return false;
+        node[field] = edit.value;
+        return true;
+      case 'describe':
+        if (!node || (node.description || '') !== edit.was) return false;
+        if (edit.value) node.description = edit.value; else delete node.description;
+        return true;
+      case 'remove':
+        if (!node || parent.id !== edit.from || node.items?.length || (node.description || '') !== edit.was) return false;
+        parent.items.splice(parent.items.indexOf(node), 1);
+        return true;
+      case 'move': {
+        if ((parent?.id ?? null) !== edit.from || !destination || (edit.before && !destination.items.some((n) => n.id === edit.before))) return false;
+        if (parent && edit.previous !== undefined && (parent.items[parent.items.indexOf(node) - 1]?.id ?? null) !== edit.previous) return false;
+        if (parent) parent.items.splice(parent.items.indexOf(node), 1);
+        const offset = edit.before ? destination.items.findIndex((n) => n.id === edit.before) : destination.items.length;
+        destination.items.splice(offset, 0, node || { id: edit.target, key: edit.key });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function projectedLayout(prune = false) {
+    const tree = layoutTree();
+    const failed = new Set();
+    for (const c of state.queue) {
+      if (c.op === 'layout' && (!state.matrix.layout.writable || !applyLayout(tree, c.edit))) failed.add(c.id);
+    }
+    if (prune && failed.size) {
+      for (const c of state.queue.filter((c) => failed.has(c.id))) toast('Skipped layout change: ' + c.name, true);
+      state.queue = state.queue.filter((c) => !failed.has(c.id));
+      touched();
+    }
+    return tree;
+  }
+
+  function layoutDocument() {
+    function item(node) {
+      const { id, items, ...fields } = node;
+      return items ? { ...fields, items: items.map(item) } : fields;
+    }
+    return { version: 1, sections: projectedLayout().items.map(item) };
+  }
+
+  function layoutEdit(name, edit, redraw = true, tree = projectedLayout()) {
+    if (!state.matrix.layout.writable || !applyLayout(tree, edit)) {
+      toast('Cannot apply ' + name, true);
+      return false;
+    }
+    touched();
+    state.queue.push({ op: 'layout', column: 'layout.json', id: ++seq, name, edit });
+    if (redraw) render();
+    return true;
+  }
+
+  function groupName(raw) {
+    const text = raw?.trim();
+    if (!text || text.includes('==') || /[\x00-\x1f\x7f]/.test(text) || new TextEncoder().encode(text).length > 200) {
+      if (raw !== null) toast('Enter a single-line group name of up to 200 bytes without ==.', true);
+      return null;
+    }
+    return text;
+  }
+
+  function createGroup(parent, value) {
+    if (!value) return null;
+    const id = 'new:' + (++seq);
+    return layoutEdit('Create ' + value, { kind: 'create', to: parent.id, target: id, value }) ? id : null;
+  }
+
+  function moveItem(node, parent, destination, before = null) {
+    const edit = { kind: 'move', target: node.id, key: node.key, from: parent?.id ?? null, to: destination.id, before };
+    if (parent) edit.previous = parent.items[parent.items.indexOf(node) - 1]?.id ?? null;
+    return layoutEdit('Move ' + (node.key ?? node.name ?? node.group), edit);
+  }
+
+  function removeItem(node, parent) {
+    layoutEdit('Remove ' + (node.key ?? node.name ?? node.group), {
+      kind: 'remove', target: node.id, from: parent.id, was: node.description || '',
+    });
+  }
+
+  function describeRow(row, raw, batch = null) {
+    if (raw === null) return;
+    if (Array.from(raw).length > 500 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(raw)) {
+      toast('Descriptions must fit on one line of up to 500 characters.', true);
+      return;
+    }
+    if (raw === (row.description || '')) return;
+    layoutEdit('Describe ' + row.name, { kind: 'describe', target: 'key:' + row.name, was: row.description || '', value: raw }, !batch, batch || projectedLayout());
+  }
+
+  function openLayout(row = null) {
+    const tree = projectedLayout();
+    const index = indexTree(tree);
+    const entry = row && index.get('key:' + row.name);
+    const groups = [...index.values()].filter(({ node }) => node.items && node !== tree);
+    const destination = el('select', { 'aria-label': 'Destination' }, groups.map(({ node, parent }) =>
+      el('option', { value: node.id, text: node.name ?? (parent.name + ' / ' + node.group) })));
+    if (entry) destination.value = entry.parent.id;
+    const current = () => index.get(destination.value)?.node;
+    const before = el('select', { 'aria-label': 'Position' });
+    const refresh = () => before.replaceChildren(el('option', { value: '', text: 'At the end' }),
+      ...(current()?.items || []).filter((n) => n !== entry?.node).map((n) => el('option', { value: n.id, text: 'Before ' + (n.key ?? n.group) })));
+    refresh();
+    destination.addEventListener('change', refresh);
+    const again = () => openLayout(row && allRows().find((r) => r.name === row.name));
+    const action = (label, fn) => el('button', { type: 'button', text: label, on: { click: () => { fn(); again(); } } });
+    const controls = [action('New section', () => createGroup(tree, groupName(window.prompt('Section name'))))];
+    if (groups.length) {
+      controls.push(destination);
+      if (row) {
+        controls.push(before, action('Move here', () => moveItem(entry?.node || { id: 'key:' + row.name, key: row.name }, entry?.parent, current(), before.value || null)));
+        if (entry) controls.push(action('Unassign', () => removeItem(entry.node, entry.parent)));
+      } else {
+        controls.push(action('New subsection', () => {
+          const node = current();
+          createGroup(node.name ? node : index.get(node.id).parent, groupName(window.prompt('Subsection name')));
+        }), action('Rename', () => {
+          const node = current(), was = node.name ?? node.group;
+          const value = groupName(window.prompt('Group name', was));
+          if (value && value !== was) layoutEdit('Rename ' + was, { kind: 'rename', target: node.id, was, value });
+        }));
+        for (const [label, delta] of [['Move earlier', -1], ['Move later', 1]]) controls.push(action(label, () => {
+          const node = current(), parent = index.get(node.id).parent;
+          const pos = parent.items.indexOf(node), target = pos + delta;
+          if (target >= 0 && target < parent.items.length) moveItem(node, parent, parent, parent.items[delta < 0 ? target : target + 1]?.id ?? null);
+        }));
+        controls.push(action('Remove empty group', () => removeItem(current(), index.get(current().id).parent)));
+      }
+    }
+    if (row && entry) {
+      controls.push(action('Edit description', () => describeRow(row, window.prompt('Variable description', row.description || ''))));
+      if (row.descriptionHint) controls.push(action('Copy cell comment to description', () => describeRow(row, row.descriptionHint)));
+    }
+    if (!row) {
+      controls.push(action('Copy comments to empty descriptions', () => {
+        const draft = projectedLayout();
+        for (const r of allRows()) if (r.section && !r.description && r.descriptionHint) describeRow(r, r.descriptionHint, draft);
+        render();
+      }));
+      controls.push(el('button', { text: 'Advanced: layer file headers', on: { click: openSections } }));
+    }
+    setModal(row ? 'Layout · ' + row.name : 'Vault layout', [el('div', { class: 'layout-controls' }, controls)]);
+  }
+
   function allRows() {
     const rows = state.matrix.rows.map((r) => ({ ...r, isNew: false }));
     for (const r of state.newRows) rows.push({ name: r.name, section: r.section, cells: {}, isNew: true });
-    return rows;
+    const lookup = new Map(rows.map((r) => [r.name, r]));
+    const ordered = [];
+    const treeIndex = indexTree(projectedLayout());
+    for (const { node, parent } of treeIndex.values()) {
+      const r = lookup.get(node.key);
+      if (!r) continue;
+      const section = parent.name ?? treeIndex.get(parent.id).parent.name;
+      ordered.push({ ...r, section, subsection: parent.group || null, description: node.description || '' });
+      lookup.delete(r.name);
+    }
+    return [...lookup.values()].map((r) => ({ ...r, section: null, subsection: null, description: '' })).concat(ordered);
   }
 
   function allSections() {
-    return (state.matrix.layout?.document.sections || []).map((section) => section.name);
+    return projectedLayout().items.map((section) => section.name);
   }
 
   // ---------- queue ----------
@@ -246,7 +438,13 @@
   function queueSet(col, row, value, mode, comment) {
     const cell = row.cells[col.id];
     const change = { id: ++seq, op: 'set', column: col.id, name: row.name, value, mode };
-    if ((!cell || cell.state === 'missing' || cell.state === 'inherited') && row.section) change.section = row.section;
+    if (!cell || cell.state === 'missing' || cell.state === 'inherited') {
+      const rows = allRows();
+      const earlier = rows.slice(0, rows.findIndex((r) => r.name === row.name)).reverse();
+      const previous = earlier.find((r) => NAME_RE.test(r.name) && definedHere(col.id, r.name));
+      if (previous) change.after = previous.name;
+      else if (col.sections?.some((s) => s.name === row.section)) change.section = row.section;
+    }
     enqueue(change);
     if (comment) enqueue({ id: ++seq, op: 'comment', column: col.id, name: row.name, comment });
   }
@@ -258,6 +456,7 @@
       const gone = state.queue[i];
       wipe(gone);
       state.queue.splice(i, 1);
+      if (gone.op === 'layout') projectedLayout(true);
       if (gone.op === 'set' && !definedHere(gone.column, gone.name)) dropComment(gone.column, gone.name);
     }
     render();
@@ -280,7 +479,7 @@
       const col = columnById(id);
       if (col) etags[col.file] = col.exists ? col.etag : null;
     }
-    const changes = state.queue.map((c) => {
+    const changes = state.queue.filter((c) => c.op !== 'layout').map((c) => {
       const out = { op: c.op, column: c.column, name: c.name };
       if (c.op === 'add-section' || c.op === 'remove-section') {
         if (c.before) out.before = c.before;
@@ -289,10 +488,15 @@
       if (c.op === 'set') {
         out.value = c.value;
         out.mode = c.mode;
+        if (c.after) out.after = c.after;
         if (c.section) out.section = c.section;
       }
       return out;
     });
+    if (state.queue.some((c) => c.op === 'layout')) {
+      etags['layout.json'] = state.matrix.layout.etag;
+      changes.push({ op: 'layout', document: layoutDocument() });
+    }
     return { etags, changes };
   }
 
@@ -317,8 +521,20 @@
   function renderProblems() {
     const box = $('problems');
     box.replaceChildren();
-    box.hidden = state.problems.length === 0;
-    if (box.hidden) return;
+    const layout = state.matrix.layout;
+    const index = indexTree(projectedLayout());
+    const stale = (layout?.stale || []).filter((key) => index.has('key:' + key));
+    if (layout?.reason) box.append(el('p', { text: layout.reason }));
+    if (stale.length) {
+      box.append(el('p', {}, ['Layout entries without definitions: ' + stale.join(', '), layout.writable && btn('Clean up', 'Remove stale entries', () => {
+        for (const key of stale) {
+          const entry = indexTree(projectedLayout()).get('key:' + key);
+          if (entry) removeItem(entry.node, entry.parent);
+        }
+      })]));
+    }
+    box.hidden = state.problems.length === 0 && !box.childElementCount;
+    if (!state.problems.length) return;
     const details = el('details', {}, [
       el('summary', { text: state.problems.length + ' problem' + (state.problems.length === 1 ? '' : 's') + ' reported by the vault check' }),
       el('ul', {}, state.problems.map((p) => el('li', { text: p }))),
@@ -331,8 +547,8 @@
     const current = select.value;
     select.replaceChildren(
       el('option', { value: NO_SECTION, text: '(no section)' }),
-      ...allSections().map((s) => el('option', { value: 's:' + s, text: s })),
-      el('option', { value: '__new', text: 'New section…' }),
+      ...(state.matrix.layout?.writable ? allSections().map((s) => el('option', { value: 's:' + s, text: s })) : []),
+      ...(state.matrix.layout?.writable ? [el('option', { value: '__new', text: 'New section…' })] : []),
     );
     if ([...select.options].some((o) => o.value === current)) select.value = current;
     $('add-section-name').hidden = select.value !== '__new';
@@ -682,6 +898,8 @@
       if (active) state.queue.push({ id: ++seq, op: 'remove', column: col.id, name: row.name });
       n++;
     }
+    const entry = indexTree(projectedLayout()).get('key:' + row.name);
+    if (!skipped.length && entry && state.matrix.layout.writable && window.confirm('Also remove ' + row.name + ' from the layout?')) removeItem(entry.node, entry.parent);
     if (skipped.length) toast(row.name + ' is also defined in read-only column(s): ' + skipped.join(', '), true);
     if (!n && !skipped.length) toast(row.name + ' is not defined in any column.', true);
     render();
@@ -827,7 +1045,13 @@
     if (row.isNew && !state.queue.some((c) => c.name === row.name)) {
       name.append(el('button', {
         class: 'link rm-new', type: 'button', text: '✕', title: 'Remove this new row', 'aria-label': 'Remove new row ' + row.name,
-        on: { click: () => { state.newRows = state.newRows.filter((r) => r.name !== row.name); render(); } },
+        on: { click: () => {
+          touched();
+          state.queue = state.queue.filter((c) => c.op !== 'layout' || c.edit.target !== 'key:' + row.name);
+          state.newRows = state.newRows.filter((r) => r.name !== row.name);
+          projectedLayout(true);
+          render();
+        } },
       }));
     }
     if (!row.isNew) {
@@ -843,6 +1067,7 @@
         for (const col of targets) layerAction(op, col, row);
       }));
     }
+    if (state.matrix.layout?.writable) options.append(btn('Layout…', 'Move variable or edit description', () => openLayout(row)));
     if (options.children.length > 1) name.append(options);
     if (Object.values(row.cells).some((c) => c.disabled) && !Object.values(row.cells).some((c) => ['plain', 'encrypted'].includes(c.state))) tr.classList.add('all-disabled');
     const hint = row.descriptionHint && !row.description ? row.descriptionHint + ' (from ' + (columnById(row.descriptionHintColumn)?.file || row.descriptionHintColumn) + ')' : '';
@@ -1169,6 +1394,7 @@
   function describe(change) {
     if (['disable', 'enable', 'remove-disabled', 'convert-commented'].includes(change.op)) return change.op;
     if (change.op === 'remove') return 'remove';
+    if (change.op === 'layout') return 'edit layout';
     if (change.op === 'comment') return 'comment';
     if (change.op === 'add-section') return 'add section';
     if (change.op === 'remove-section') return 'remove section';
@@ -1321,6 +1547,7 @@
   }
 
   async function reload() {
+    clearSnapshot();
     await load();
     $('modal').close();
     toast('Reloaded from disk. Preview your changes again.');
@@ -1370,7 +1597,13 @@
     } else if (choice.startsWith('s:')) {
       section = choice.slice(2);
     }
+    if (section && !state.matrix.layout.writable) { toast(state.matrix.layout.reason, true); return; }
+    let target = projectedLayout().items.find((n) => n.name === section)?.id;
+    if (section && !target) target = createGroup(projectedLayout(), groupName(section));
+    if (section && !target) return;
     state.newRows.push({ name, section });
+    if (target) layoutEdit('Assign ' + name, { kind: 'move', target: 'key:' + name, key: name, from: null, to: target }, false);
+    state.tab = section;
     $('add-name').value = '';
     $('add-section-name').value = '';
     $('add-section').value = section ? 's:' + section : NO_SECTION;
@@ -1390,7 +1623,7 @@
     $('export-btn').addEventListener('click', () => guarded(exportCsv));
     $('missing-filter').addEventListener('change', (e) => { state.missingIn = e.target.value; state.tab = ALL_SECTIONS; renderGrid(); });
     $('disabled-filter').addEventListener('change', renderGrid);
-    $('sections-btn').addEventListener('click', openSections);
+    $('sections-btn').addEventListener('click', () => state.matrix.layout.writable ? openLayout() : openSections());
     document.addEventListener('visibilitychange', () => { if (document.hidden) hideReveal(); });
     $('filter').addEventListener('input', (e) => { state.filter = e.target.value; renderGrid(); });
     $('add-form').addEventListener('submit', addVariable);
