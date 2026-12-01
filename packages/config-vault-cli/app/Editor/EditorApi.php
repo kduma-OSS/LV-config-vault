@@ -287,6 +287,7 @@ final class EditorApi
 
         return [
             'enabled' => true,
+            'inUse' => $session->inUse(),
             'canSign' => $session->canSign(),
             'cannotSignReason' => $session->cannotSignReason(),
             'verified' => $session->verified(),
@@ -325,6 +326,10 @@ final class EditorApi
 
         if (($data['pending'] ?? false) === true) {
             throw new VaultException('Vault: save or discard your pending changes before signing.');
+        }
+
+        if (! $session->canSign()) {
+            throw new VaultException('Vault: '.$session->cannotSignReason());
         }
 
         /** @var list<string> $envs */

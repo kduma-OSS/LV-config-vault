@@ -3536,7 +3536,7 @@
     render();
     toast('Saved: ' + (json.saved || []).join(', '));
     guarded(refreshMatrix);
-    if (signAttention().session.length) offerSign('Saved. ' + signAttention().session.join(', ') + (signAttention().session.length === 1 ? ' is' : ' are') + ' now unsigned.');
+    if (state.signatures && state.signatures.inUse !== false && signAttention().session.length) offerSign('Saved. ' + signAttention().session.join(', ') + (signAttention().session.length === 1 ? ' is' : ' are') + ' now unsigned.');
   }
 
   async function refreshMatrix() {
@@ -3568,7 +3568,7 @@
     const sig = state.signatures;
     const attention = signAttention();
     const envs = [...attention.session, ...attention.preexisting];
-    box.hidden = !sig || envs.length === 0;
+    box.hidden = !sig || sig.inUse === false || envs.length === 0;
     if (box.hidden) return;
     const pending = state.queue.length > 0;
     const items = envs.map((env) => {
@@ -3683,7 +3683,7 @@
 
   async function quit() {
     if (state.queue.length && !window.confirm('You have ' + state.queue.length + ' unsaved change(s). Quit anyway?')) return;
-    const unsigned = signAttention().session;
+    const unsigned = state.signatures && state.signatures.inUse !== false ? signAttention().session : [];
     if (unsigned.length && !window.confirm(unsigned.join(', ') + (unsigned.length === 1 ? ' is' : ' are') + ' unsigned since your save; quit anyway?')) return;
     const { ok } = await api('/api/quit', {});
     if (!ok) { toast('Could not stop the editor.', true); return; }

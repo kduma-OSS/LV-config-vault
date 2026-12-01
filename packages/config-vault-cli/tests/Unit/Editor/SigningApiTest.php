@@ -273,3 +273,31 @@ it('does not enable reveal when only signing is on', function (): void {
 
     expect($matrix['reveal'])->toBeFalse()->and(sgnCall($api, '/api/reveal', ['column' => 'dev', 'name' => 'A'], $token)[0])->toBe(404);
 });
+
+it('reports inUse false for a vault without any signing and offers nothing after a save', function (): void {
+    [$api, , , $quiet] = sgnApi($this, [], verified: false);
+    $etags = ['dev.env' => hash('sha256', (string) file_get_contents($this->dir.'/dev.env'))];
+    [$status, $saved] = sgnCall($api, '/api/save', ['etags' => $etags, 'changes' => [['op' => 'set', 'column' => 'dev', 'name' => 'A', 'value' => 'again']]], null);
+
+    expect($quiet['signatures']['inUse'])->toBeFalse()
+        ->and($status)->toBe(200)
+        ->and($saved['signatures']['inUse'])->toBeFalse()
+        ->and($saved['signatures']['attention']['session'])->toBe([]);
+});
+
+it('reports inUse true once a .sig exists', function (): void {
+    [$api, $token, , $matrix] = sgnApi($this, $this->env);
+    sgnCall($api, '/api/sign', sgnBody($matrix, ['dev'], ['confirmPreexisting' => true]), $token);
+
+    [, , , $after] = sgnApi($this, [], verified: false);
+
+    expect($after['signatures']['inUse'])->toBeTrue();
+});
+
+it('explains that signing is not set up on an explicit sign', function (): void {
+    [$api, $token, , $matrix] = sgnApi($this, [], verified: false);
+    [$status, $data] = sgnCall($api, '/api/sign', ['envs' => ['dev'], 'expected' => ['dev' => 'x']], $token ?? 'none');
+
+    expect($matrix['signatures']['cannotSignReason'])->toContain('Signing is not set up');
+    expect($status)->toBeIn([403, 422]);
+});

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Editor\SigningSession;
 use App\Keys\SigningKeyResolver;
+use KDuma\ConfigVault\Signing\SignaturePolicy;
 use KDuma\ConfigVault\Signing\SigningKey;
 use KDuma\ConfigVault\Signing\TrustedKeys;
 use KDuma\ConfigVault\Vault;
@@ -143,7 +144,7 @@ it('explains why it cannot sign without a key source', function (): void {
         $s = new SigningSession($this->vault, null, $keys);
         expect($s->canSign())->toBeFalse()
             ->and($s->cannotSignReason())->toContain('config-vault keys signing.key')
-            ->and(fn () => $s->sign(['dev'], ['dev' => ($this->hashes)($s)['dev']]))->toThrow(VaultException::class, 'No signing key');
+            ->and(fn () => $s->sign(['dev'], ['dev' => ($this->hashes)($s)['dev']]))->toThrow(VaultException::class, 'Signing is not set up');
     }
 
     $ok = ($this->session)();
@@ -158,4 +159,34 @@ it('treats an environment added during the session as not good and not session-s
 
     expect($s->states()['qa'])->toMatchArray(['good' => false, 'sessionStale' => false])
         ->and($s->attention())->toBe(['session' => [], 'preexisting' => ['qa']]);
+});
+
+it('is not in use for a vault without any signing', function (): void {
+    $s = ($this->session)(false, ($this->resolver)(null));
+
+    expect($s->inUse())->toBeFalse()
+        ->and($s->cannotSignReason())->toContain('Signing is not set up');
+});
+
+it('is in use with a .sig, a key file, an anchor, a key source or a warn/enforce mode', function (): void {
+    $none = fn (): SigningSession => ($this->session)(false, ($this->resolver)(null));
+
+    expect(($this->session)(true, ($this->resolver)(null))->inUse())->toBeTrue()
+        ->and(($this->session)(false)->inUse())->toBeTrue();
+
+    file_put_contents($this->dir.'/dev.sig', '{}');
+    expect($none()->inUse())->toBeTrue();
+    unlink($this->dir.'/dev.sig');
+
+    foreach (['signing.key', 'signing.key.age'] as $file) {
+        file_put_contents($this->dir.'/'.$file, 'x');
+        expect($none()->inUse())->toBeTrue();
+        unlink($this->dir.'/'.$file);
+    }
+
+    foreach (['warn' => true, 'enforce' => true, 'off' => false, '' => false, 'bogus' => true] as $mode => $expected) {
+        $policy = new SignaturePolicy($this->vault, static fn (string $name): ?string => $name === 'VAULT_SIGNATURE_MODE' ? $mode : null);
+        $s = new SigningSession($this->vault, null, ($this->resolver)(null), $policy);
+        expect($s->inUse())->toBe($expected);
+    }
 });

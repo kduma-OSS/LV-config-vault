@@ -11,6 +11,7 @@ use KDuma\ConfigVault\Signing\Manifest;
 use KDuma\ConfigVault\Signing\ManifestHint;
 use KDuma\ConfigVault\Signing\ManifestSigner;
 use KDuma\ConfigVault\Signing\ManifestVerifier;
+use KDuma\ConfigVault\Signing\SignatureMode;
 use KDuma\ConfigVault\Signing\SignaturePolicy;
 use KDuma\ConfigVault\Signing\SignatureStatus;
 use KDuma\ConfigVault\Signing\TrustedKeys;
@@ -38,6 +39,7 @@ final class SigningSession
         private readonly Vault $vault,
         private readonly ?TrustedKeys $trusted,
         private readonly ?SigningKeyResolver $keys,
+        private readonly ?SignaturePolicy $policy = null,
     ) {}
 
     /** The local anchor (null when unset or unusable) and the key source come from the container, as the CLI commands get them. */
@@ -45,20 +47,45 @@ final class SigningSession
     {
         $app = Container::getInstance();
 
+        $policy = $app->make(SignaturePolicy::class);
+
         try {
-            $trusted = $app->make(SignaturePolicy::class)->trusted();
+            $trusted = $policy->trusted();
             $trusted = $trusted->isEmpty() ? null : $trusted;
         } catch (VaultException) {
             $trusted = null;
         }
 
-        return new self($vault, $trusted, $app->make(SigningKeyResolver::class));
+        return new self($vault, $trusted, $app->make(SigningKeyResolver::class), $policy);
     }
 
     /** True when states are verified against a local anchor; false when they are hash-only ("unverified"). */
     public function verified(): bool
     {
         return $this->trusted !== null;
+    }
+
+    /**
+     * Whether this vault uses signing at all: a .sig, a signing key file, a local anchor, a key source, or a warn/enforce
+     * mode (an invalid mode counts). The editors show their signing UI (banner, offer, quit prompt) only then. Cheap: no manifest builds.
+     */
+    public function inUse(): bool
+    {
+        if ($this->verified() || $this->canSign()) {
+            return true;
+        }
+
+        $directory = $this->vault->directory();
+
+        if (is_file($directory.'/signing.key') || is_file($directory.'/signing.key.age') || (glob($directory.'/*.sig') ?: []) !== []) {
+            return true;
+        }
+
+        try {
+            return $this->policy !== null && $this->policy->mode() !== SignatureMode::Off;
+        } catch (VaultException) {
+            return true;
+        }
     }
 
     public function canSign(): bool
@@ -83,6 +110,10 @@ final class SigningSession
     {
         if ($this->canSign()) {
             return null;
+        }
+
+        if (! $this->inUse()) {
+            return 'Signing is not set up for this vault: create a signing key with `config-vault keys signing.key` (see README)';
         }
 
         return 'No signing key: set VAULT_SIGNING_KEY / VAULT_SIGNING_KEY_COMMAND, or create one with `config-vault keys signing.key`';
