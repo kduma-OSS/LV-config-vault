@@ -126,7 +126,9 @@ final readonly class SignatureFile
 
     /**
      * A file for the manifest hash with one more signature. Signatures of another manifest hash are dropped.
-     * Existing entries of the same kid are replaced in place (the first) and removed (the others).
+     * Existing entries of the same kid are replaced in place (the first) and removed (the others). If that would
+     * exceed MAX_SIGNATURES (only a hand-crafted file can get there), the result keeps only the new signature: the
+     * other entries cannot be checked without their public keys, and a file the parser rejects must never be written.
      *
      * @param  Entry  $entry
      */
@@ -149,7 +151,7 @@ final readonly class SignatureFile
             $result[] = $entry;
         }
 
-        return new self($manifestSha256, $result);
+        return new self($manifestSha256, count($result) > self::MAX_SIGNATURES ? [$entry] : $result);
     }
 
     /** The first signature for a manifest hash. @param  Entry  $entry */
@@ -179,13 +181,19 @@ final readonly class SignatureFile
 
         foreach ($keys as $key) {
             if (! in_array($key, $allowed, true)) {
-                throw VaultException::invalidFile($fileName, sprintf('unknown key "%s" in %s', substr($key, 0, 40), $where));
+                throw VaultException::invalidFile($fileName, sprintf('unknown key%s in %s', self::keyLabel($key), $where));
             }
         }
 
         if (array_diff($allowed, $keys) !== []) {
             throw VaultException::invalidFile($fileName, sprintf('%s lacks "%s"', $where, array_values(array_diff($allowed, $keys))[0]));
         }
+    }
+
+    /** Names a key only when it looks harmless (the file is pusher-controlled and the message reaches terminals). */
+    private static function keyLabel(string $key): string
+    {
+        return preg_match('/^[A-Za-z0-9_.-]{1,64}\z/', $key) === 1 ? sprintf(': %s', $key) : '';
     }
 
     private static function countKeys(mixed $value): int

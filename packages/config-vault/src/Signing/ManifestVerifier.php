@@ -61,22 +61,22 @@ final readonly class ManifestVerifier
     }
 
     /**
-     * Trust-free state from the files alone: Missing (no file), Invalid (unreadable), Stale (the recorded hash differs)
-     * or Valid. Valid here only means "the recorded manifest_sha256 matches" and is UNVERIFIED: anyone can write that
-     * hash. Never present it as signed; only verify() says so.
+     * Trust-free state from the files alone, for notes and hints: Missing (no file), Unreadable (a file or layer cannot
+     * be read or parsed), InStep (the recorded manifest_sha256 equals the current one) or OutOfStep. InStep is
+     * UNVERIFIED: anyone can write that hash, so it never means "signed"; only verify() says that.
      */
-    public function hint(string $env): SignatureStatus
+    public function hint(string $env): ManifestHint
     {
         try {
             $file = SignatureFile::read($this->vault->signaturePath($env));
 
             if ($file === null) {
-                return SignatureStatus::Missing;
+                return ManifestHint::Missing;
             }
 
-            return hash_equals(Manifest::sha256(Manifest::build($this->vault, $env)), $file->manifestSha256()) ? SignatureStatus::Valid : SignatureStatus::Stale;
+            return hash_equals(Manifest::sha256(Manifest::build($this->vault, $env)), $file->manifestSha256()) ? ManifestHint::InStep : ManifestHint::OutOfStep;
         } catch (VaultException) {
-            return SignatureStatus::Invalid;
+            return ManifestHint::Unreadable;
         }
     }
 }

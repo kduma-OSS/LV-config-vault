@@ -69,8 +69,8 @@ final readonly class Vault
     /** Gitignore pattern of the plaintext signing key (vault/signing.key); signing.key.age may be committed. */
     public const string SIGNING_KEY_PATTERN = 'signing.key';
 
-    /** Names that only the real environment can set; inside a layer they can never take effect. */
-    private const array RESERVED_NAMES = ['VAULT_SIGNATURE_MODE', 'VAULT_SIGNING_PUBLIC_KEYS'];
+    /** Names that belong to the real environment; a layer must not define them (the trust anchor and keys cannot come from the vault). */
+    private const array RESERVED_NAMES = ['VAULT_SIGNATURE_MODE', 'VAULT_SIGNING_PUBLIC_KEYS', 'VAULT_LOADED'];
 
     public function directory(): string
     {
@@ -80,7 +80,7 @@ final readonly class Vault
     /** The vault exists once it has at least one layer (*.env) or public key; a directory with only .gitignore is no vault. */
     public function exists(): bool
     {
-        return (glob($this->directory.'/*.env') ?: []) !== [] || (glob($this->directory.'/*.public.key') ?: []) !== [];
+        return $this->filesEndingWith('.env') !== [] || $this->filesEndingWith('.public.key') !== [];
     }
 
     /** The structure (sections, notes, key order, descriptions) merged from every layer file. */
@@ -185,17 +185,22 @@ final readonly class Vault
     }
 
     /**
-     * Every existing layer file of the environment (no default.env), base layer first.
+     * Every existing layer file of the environment (no default.env), base layer first, then the variants sorted. Only
+     * valid layer file names count (see {@see self::variants()}), exactly the files the loader can load; a file such
+     * as `dev.a.b.env` is not a layer and is left out (check() reports it). Directory scan, not glob(): a vault path
+     * with glob metacharacters (`[1]`) must not hide a layer.
      *
      * @return list<string>
      */
     public function environmentLayerPaths(string $env): array
     {
         $paths = [$this->layerPath($env, null)];
-        $variants = glob($this->directory.'/'.$env.'.*.env') ?: [];
-        sort($variants);
 
-        return array_values(array_filter(array_unique([...$paths, ...$variants]), is_file(...)));
+        foreach ($this->variants($env) as $variant) {
+            $paths[] = $this->layerPath($env, $variant);
+        }
+
+        return array_values(array_filter($paths, is_file(...)));
     }
 
     public function defaultPath(): string
@@ -392,8 +397,7 @@ final readonly class Vault
         $config = $this->config();
         $allowedReferences = array_values(array_unique([...$config->references, ...$allowedReferences]));
 
-        $paths = glob($this->directory.'/*.env') ?: [];
-        sort($paths);
+        $paths = $this->filesEndingWith('.env');
         $problems = $config->problems;
 
         if ($this->exists() && ($missing = $this->missingGitignorePatterns()) !== []) {
@@ -413,7 +417,7 @@ final readonly class Vault
             $classified = $this->classifyLayerFile($file);
 
             if ($classified === null) {
-                $problems[] = sprintf('Vault: %s is not a valid layer file name ({env}.env or {env}.{variant}.env).', $file);
+                $problems[] = sprintf('Vault: %s is not a valid layer file name ({env}.env or {env}.{variant}.env).', VaultException::safeName($file));
 
                 continue;
             }
@@ -442,7 +446,7 @@ final readonly class Vault
 
             foreach (array_keys($entries) as $name) {
                 if (in_array((string) $name, self::RESERVED_NAMES, true) || KeyResolver::isKeyVariable((string) $name)) {
-                    $problems[] = sprintf('Vault: %s is defined in %s, but it can never take effect from the vault; set it in the real environment.', $name, $file);
+                    $problems[] = sprintf('Vault: %s is defined in %s, but it must be set in the real environment, not in the vault.', $name, $file);
                 }
             }
 
@@ -500,15 +504,14 @@ final readonly class Vault
      */
     private function signatureProblems(?string $only): array
     {
-        $paths = glob($this->directory.'/*.sig') ?: [];
-        sort($paths);
+        $paths = $this->filesEndingWith('.sig');
         $problems = [];
 
         foreach ($paths as $path) {
             $env = substr(basename($path), 0, -strlen('.sig'));
 
             if (! self::isValidName($env) || $env === 'default') {
-                $problems[] = sprintf('Vault: %s is not a valid signature file name ({env}.sig).', basename($path));
+                $problems[] = sprintf('Vault: %s is not a valid signature file name ({env}.sig).', VaultException::safeName(basename($path)));
 
                 continue;
             }
@@ -534,8 +537,7 @@ final readonly class Vault
      */
     private function recipientsProblems(?string $only): array
     {
-        $paths = glob($this->directory.'/*.recipients.json') ?: [];
-        sort($paths);
+        $paths = $this->filesEndingWith('.recipients.json');
         $problems = [];
 
         foreach ($paths as $path) {
@@ -546,7 +548,7 @@ final readonly class Vault
             }
 
             if (! self::isValidName($env) || $env === 'default') {
-                $problems[] = sprintf('Vault: %s is not a valid recipients manifest name ({env}.recipients.json).', basename($path));
+                $problems[] = sprintf('Vault: %s is not a valid recipients manifest name ({env}.recipients.json).', VaultException::safeName(basename($path)));
 
                 continue;
             }
@@ -622,7 +624,7 @@ final readonly class Vault
     {
         $names = [];
 
-        foreach (glob($this->directory.'/*.env') ?: [] as $path) {
+        foreach ($this->filesEndingWith('.env') as $path) {
             $classified = $this->classifyLayerFile(basename($path));
 
             if ($classified !== null && $classified[0] !== null) {
@@ -630,7 +632,7 @@ final readonly class Vault
             }
         }
 
-        foreach (glob($this->directory.'/*.public.key') ?: [] as $path) {
+        foreach ($this->filesEndingWith('.public.key') as $path) {
             $name = substr(basename($path), 0, -strlen('.public.key'));
 
             if ($name !== 'default' && self::isValidName($name)) {
@@ -657,7 +659,7 @@ final readonly class Vault
 
         $variants = [];
 
-        foreach (glob($this->directory.'/'.$env.'.*.env') ?: [] as $path) {
+        foreach ($this->filesEndingWith('.env') as $path) {
             $classified = $this->classifyLayerFile(basename($path));
 
             if ($classified !== null && $classified[0] === $env && $classified[1] !== null) {
@@ -668,6 +670,27 @@ final readonly class Vault
         sort($variants);
 
         return $variants;
+    }
+
+    /**
+     * Paths of the vault directory entries whose names end with the suffix, sorted, dot files excluded (what
+     * glob('*suffix') matched). Directory scan: glob() reads metacharacters of the vault path itself.
+     *
+     * @return list<string>
+     */
+    private function filesEndingWith(string $suffix): array
+    {
+        $names = [];
+
+        foreach (is_dir($this->directory) ? (scandir($this->directory) ?: []) : [] as $name) {
+            if ($name[0] !== '.' && strlen($name) > strlen($suffix) && str_ends_with($name, $suffix)) {
+                $names[] = $name;
+            }
+        }
+
+        sort($names, SORT_STRING);
+
+        return array_map(fn (string $name): string => $this->directory.'/'.$name, $names);
     }
 
     /**

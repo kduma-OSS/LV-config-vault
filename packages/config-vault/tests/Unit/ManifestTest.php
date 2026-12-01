@@ -23,17 +23,14 @@ it('builds the exact canonical message', function (): void {
     file_put_contents($this->dir.'/dev.public.key', "  pubkey  \n");
     file_put_contents($this->dir.'/config.json', "{}\r\n");
 
-    $expected = "config-vault-manifest\0v1\0".json_encode([
-        'env' => 'dev',
-        'layers' => [
-            ['file' => 'default.env', 'entries' => [['QQ==', 'MQ==', []], ['Qg==', null]]],
-            ['file' => 'dev.env', 'entries' => [['QQ==', base64_encode('x ${A}'), [2]], ['QQ==', '', []], ['Qw==', base64_encode('${X}'), []]]],
-            ['file' => 'dev.eu.env', 'entries' => [['RA==', base64_encode('é'), []]]],
-        ],
-        'config_sha256' => hash('sha256', "{}\n"),
-        'public_key' => 'pubkey',
-        'recipients_sha256' => null,
-    ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    // A full literal on purpose: the signed bytes are a format, not something to derive from the code under test.
+    $expected = "config-vault-manifest\0v1\0"
+        .'{"env":"dev","layers":[{"file":"default.env","entries":[["QQ==","MQ==",[]],["Qg==",null]]},'
+        .'{"file":"dev.env","entries":[["QQ==","eCAke0F9",[2]],["QQ==","",[]],["Qw==","JHtYfQ==",[]]]},'
+        .'{"file":"dev.eu.env","entries":[["RA==","w6k=",[]]]}],'
+        .'"config_sha256":"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",'
+        .'"public_key_sha256":"b84b25628f800e36925811aa24aaf28c9f827333d2df990762b5c3a86eff7c9b",'
+        .'"recipients_sha256":null}';
 
     $message = Manifest::build(new Vault($this->dir), 'dev');
 
@@ -82,4 +79,61 @@ it('throws the loader error for broken layers and invalid names', function (): v
 
     expect(fn () => Manifest::build($vault, '../x'))->toThrow(VaultException::class, 'invalid environment name')
         ->and(fn () => Manifest::build($vault, 'default'))->toThrow(VaultException::class);
+});
+
+it('hashes the public key, so any bytes work, and ignores whitespace around it', function (): void {
+    file_put_contents($this->dir.'/dev.env', "A=1\n");
+    file_put_contents($this->dir.'/dev.public.key', "\xff\xfe not base64\n");
+    $vault = new Vault($this->dir);
+    $message = Manifest::build($vault, 'dev');
+
+    file_put_contents($this->dir.'/dev.public.key', "  \xff\xfe not base64 \r\n\n");
+
+    expect($message)->toContain('"public_key_sha256":"'.hash('sha256', "\xff\xfe not base64").'"')
+        ->and(Manifest::build($vault, 'dev'))->toBe($message);
+});
+
+it('leaves out layer files that are not valid layer names, whatever their bytes', function (): void {
+    file_put_contents($this->dir.'/dev.env', "A=1\n");
+    file_put_contents($this->dir.'/dev.eu.env', "B=1\n");
+    $vault = new Vault($this->dir);
+    $before = Manifest::build($vault, 'dev');
+
+    foreach (["dev.\xFF.env", "dev.\e[2K.env", 'dev.a.b.env', 'dev. .env'] as $name) {
+        file_put_contents($this->dir.'/'.$name, "A=2\n");
+    }
+
+    expect(Manifest::build($vault, 'dev'))->toBe($before)
+        ->and($vault->environmentLayerPaths('dev'))->toBe([$this->dir.'/dev.env', $this->dir.'/dev.eu.env']);
+});
+
+it('puts every layer the loader can load into the manifest, also under a path with glob metacharacters', function (): void {
+    $dir = $this->dir.'/[1]';
+    mkdir($dir);
+    file_put_contents($dir.'/default.env', "A=1\n");
+    file_put_contents($dir.'/dev.env', "B=1\n");
+    file_put_contents($dir.'/dev.eu.env', "C=1\n");
+    file_put_contents($dir.'/dev.us.env', "C=2\n");
+    $vault = new Vault($dir);
+
+    foreach ($vault->variants('dev') as $variant) {
+        foreach ($vault->layerPaths('dev', $variant) as $path) {
+            expect(Manifest::build($vault, 'dev'))->toContain('"file":"'.basename($path).'"');
+        }
+    }
+
+    expect($vault->variants('dev'))->toBe(['eu', 'us'])
+        ->and($vault->environments())->toBe(['dev'])
+        ->and($vault->exists())->toBeTrue();
+
+    $before = Manifest::build($vault, 'dev');
+    file_put_contents($dir.'/dev.eu.env', "C=tampered\n");
+
+    expect(Manifest::build($vault, 'dev'))->not->toBe($before);
+
+    foreach (array_diff(scandir($dir), ['.', '..']) as $file) {
+        unlink($dir.'/'.$file);
+    }
+
+    rmdir($dir);
 });

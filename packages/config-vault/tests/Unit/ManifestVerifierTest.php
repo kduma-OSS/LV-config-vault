@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use KDuma\ConfigVault\Signing\Manifest;
+use KDuma\ConfigVault\Signing\ManifestHint;
 use KDuma\ConfigVault\Signing\ManifestSigner;
 use KDuma\ConfigVault\Signing\ManifestVerifier;
 use KDuma\ConfigVault\Signing\SignatureFile;
@@ -40,7 +41,7 @@ it('verifies a freshly signed vault', function (): void {
         ->and($result->valid())->toBeTrue()
         ->and($result->signedBy)->toBe($this->key->keyId())
         ->and($result->env)->toBe('dev')
-        ->and($this->verifier->hint('dev'))->toBe(SignatureStatus::Valid);
+        ->and($this->verifier->hint('dev'))->toBe(ManifestHint::InStep);
 });
 
 it('goes stale on every change that is loaded', function (Closure $change): void {
@@ -50,7 +51,7 @@ it('goes stale on every change that is loaded', function (Closure $change): void
 
     expect($result->status)->toBe(SignatureStatus::Stale)
         ->and($result->message)->toContain('dev')->toContain('config-vault sign dev')
-        ->and($this->verifier->hint('dev'))->toBe(SignatureStatus::Stale);
+        ->and($this->verifier->hint('dev'))->toBe(ManifestHint::OutOfStep);
 })->with([
     'value changed' => [fn (string $d) => file_put_contents("$d/dev.env", "C=4\nD='\${A}'\nE=\n")],
     'entry added' => [fn (string $d) => file_put_contents("$d/dev.env", "C=3\nD='\${A}'\nE=\nG=1\n")],
@@ -76,11 +77,73 @@ it('goes stale on every change that is loaded', function (Closure $change): void
     'non-UTF-8 value' => [fn (string $d) => file_put_contents("$d/dev.env", "C=\"\xff\xfe\"\nD='\${A}'\nE=\n")],
 ]);
 
-it('stays valid when only comments, blank lines or CRLF of the JSON files change', function (): void {
+it('stays valid when only comments or blank lines change', function (): void {
     file_put_contents($this->dir.'/dev.env', "# new comment\n\n\nC=3 # trailing\nD='\${A}'\n\n# more\nE=\n");
     file_put_contents($this->dir.'/default.env', "\n# other\nA=1\nB=2\n");
 
     expect(($this->status)())->toBe(SignatureStatus::Valid);
+});
+
+it('stays valid when only CRLF line endings of the JSON files or of a layer change', function (): void {
+    $before = fn (string $file): string => file_get_contents($this->dir.'/'.$file);
+    file_put_contents($this->dir.'/config.json', "{\n\"public\": {\"prefixes\": [\"VITE_\"]}\n}\n");
+    file_put_contents($this->dir.'/dev.recipients.json', "{\n  \"version\": 1\n}\n");
+    (new ManifestSigner($this->vault))->sign('dev', $this->key);
+
+    foreach (['config.json', 'dev.recipients.json'] as $file) {
+        file_put_contents($this->dir.'/'.$file, str_replace("\n", "\r\n", $before($file)));
+    }
+
+    expect(($this->status)())->toBe(SignatureStatus::Valid);
+});
+
+it('stays valid when only the line endings of a layer change', function (): void {
+    foreach (['default.env', 'dev.env', 'dev.eu.env'] as $file) {
+        file_put_contents($this->dir.'/'.$file, str_replace("\n", "\r\n", file_get_contents($this->dir.'/'.$file)));
+    }
+
+    expect(($this->status)())->toBe(SignatureStatus::Valid);
+});
+
+it('stays valid when only whitespace around the public key changes', function (): void {
+    $key = trim(file_get_contents($this->dir.'/dev.public.key'));
+    file_put_contents($this->dir.'/dev.public.key', "  $key \r\n\n");
+
+    expect(($this->status)())->toBe(SignatureStatus::Valid);
+});
+
+it('never throws for a non-UTF-8 public key or an unloadable file name', function (): void {
+    file_put_contents($this->dir.'/dev.public.key', "\xff\xfe\x00");
+    file_put_contents($this->dir.'/dev.'."\xFF".'.env', "A=evil\n");
+
+    expect(($this->status)())->toBe(SignatureStatus::Stale)
+        ->and($this->verifier->hint('dev'))->toBe(ManifestHint::OutOfStep);
+});
+
+it('detects a tampered variant in a vault under a path with glob metacharacters', function (): void {
+    $dir = $this->dir.'/[1]';
+    mkdir($dir);
+
+    foreach (['default.env', 'dev.env', 'dev.eu.env'] as $file) {
+        copy($this->dir.'/'.$file, $dir.'/'.$file);
+    }
+
+    $vault = new Vault($dir);
+    (new ManifestSigner($vault))->sign('dev', $this->key);
+    $verifier = new ManifestVerifier($vault);
+
+    expect($verifier->verify('dev', $this->trusted)->status)->toBe(SignatureStatus::Valid);
+
+    file_put_contents($dir.'/dev.eu.env', "F=tampered\n");
+
+    expect($verifier->verify('dev', $this->trusted)->status)->toBe(SignatureStatus::Stale)
+        ->and($verifier->hint('dev'))->toBe(ManifestHint::OutOfStep);
+
+    foreach (array_diff(scandir($dir), ['.', '..']) as $file) {
+        unlink($dir.'/'.$file);
+    }
+
+    rmdir($dir);
 });
 
 it('is valid when one of several signatures is by a trusted key', function (): void {
@@ -168,7 +231,7 @@ it('reports a missing signature', function (): void {
 
     expect($result->status)->toBe(SignatureStatus::Missing)
         ->and($result->message)->toContain('config-vault sign dev')
-        ->and($this->verifier->hint('dev'))->toBe(SignatureStatus::Missing);
+        ->and($this->verifier->hint('dev'))->toBe(ManifestHint::Missing);
 });
 
 it('reports a malformed signature file as invalid', function (string $content, string $problem): void {
@@ -178,7 +241,7 @@ it('reports a malformed signature file as invalid', function (string $content, s
 
     expect($result->status)->toBe(SignatureStatus::Invalid)
         ->and($result->message)->toContain($problem)
-        ->and($this->verifier->hint('dev'))->toBe(SignatureStatus::Invalid);
+        ->and($this->verifier->hint('dev'))->toBe(ManifestHint::Unreadable);
 })->with(function (): array {
     $sha = str_repeat('a', 64);
     $entry = ['kid' => 'abcdef01', 'signature' => base64_encode(str_repeat('s', 64)), 'signed_at' => '2026-01-01T00:00:00Z'];
@@ -231,5 +294,5 @@ it('reports an unreadable vault as invalid instead of throwing', function (): vo
 
     $result = $this->verifier->verify('dev', $this->trusted);
 
-    expect($result->status)->toBe(SignatureStatus::Invalid)->and($this->verifier->hint('dev'))->toBe(SignatureStatus::Invalid);
+    expect($result->status)->toBe(SignatureStatus::Invalid)->and($this->verifier->hint('dev'))->toBe(ManifestHint::Unreadable);
 });

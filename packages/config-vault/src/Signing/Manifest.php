@@ -9,8 +9,8 @@ use KDuma\ConfigVault\VaultException;
 
 /**
  * The canonical text that gets signed for one environment: the parsed dotenv entries of every layer that applies
- * to it (default.env, {env}.env, every {env}.{variant}.env), and the hashes of config.json and the recipients
- * manifest and the public key. Comments and blank lines are not part of it, everything that is loaded is.
+ * to it (default.env, {env}.env, every {env}.{variant}.env), and the hashes of config.json, the recipients
+ * manifest and the public key (hashed, so any bytes work). Comments and blank lines are not part of it, everything that is loaded is.
  */
 final readonly class Manifest
 {
@@ -50,13 +50,18 @@ final readonly class Manifest
 
         $publicKey = self::read($vault->publicKeyPath($env));
 
-        return self::PREFIX.json_encode([
-            'env' => $env,
-            'layers' => $layers,
-            'config_sha256' => self::hashOf(self::read($vault->directory().'/'.Vault::CONFIG_FILE)),
-            'public_key' => $publicKey === null ? null : trim($publicKey),
-            'recipients_sha256' => self::hashOf(self::read($vault->recipientsPath($env))),
-        ], self::JSON_FLAGS);
+        try {
+            return self::PREFIX.json_encode([
+                'env' => $env,
+                'layers' => $layers,
+                'config_sha256' => self::hashOf(self::read($vault->directory().'/'.Vault::CONFIG_FILE)),
+                'public_key_sha256' => $publicKey === null ? null : hash('sha256', trim($publicKey)),
+                'recipients_sha256' => self::hashOf(self::read($vault->recipientsPath($env))),
+            ], self::JSON_FLAGS);
+        } catch (\JsonException) {
+            // Everything that goes in is ASCII (layer names are validated, the rest is hashed or base64), so this is a backstop.
+            throw VaultException::invalidFile('manifest', 'cannot be encoded');
+        }
     }
 
     /** @return string hex sha256 of the message */

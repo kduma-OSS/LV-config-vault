@@ -49,7 +49,7 @@ it('flags reserved names defined in a layer', function (string $name): void {
     $problems = $this->vault->check();
 
     expect($problems)->toHaveCount(1)->and($problems[0])->toContain($name)->toContain('default.env')->toContain('real environment');
-})->with(['VAULT_SIGNATURE_MODE', 'VAULT_SIGNING_PUBLIC_KEYS', 'VAULT_SIGNING_KEY', 'VAULT_SIGNING_KEY_COMMAND', 'VAULT_SIGNING_KEY_X']);
+})->with(['VAULT_SIGNATURE_MODE', 'VAULT_SIGNING_PUBLIC_KEYS', 'VAULT_SIGNING_KEY', 'VAULT_SIGNING_KEY_COMMAND', 'VAULT_SIGNING_KEY_X', 'VAULT_LOADED', 'VAULT_DECRYPTION_KEY', 'VAULT_DECRYPTION_KEY_COMMAND']);
 
 it('requires the signing.key gitignore pattern only when a signing key exists', function (string $file): void {
     file_put_contents($this->dir.'/'.$file, 'x');

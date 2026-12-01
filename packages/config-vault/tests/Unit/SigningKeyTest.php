@@ -102,3 +102,20 @@ it('parses the signature mode and fails closed', function (mixed $raw, ?Signatur
     'zero' => [0, null],
     'yes' => ['yes', null],
 ]);
+
+it('cannot be serialized, and var_export shows no seed', function (): void {
+    $key = SigningKey::generate();
+
+    expect(fn () => serialize($key))->toThrow(LogicException::class)
+        ->and(fn () => unserialize('O:'.strlen(SigningKey::class).':"'.SigningKey::class.'":0:{}'))->toThrow(LogicException::class)
+        ->and(var_export($key, true))->not->toContain($key->seed())->not->toContain(bin2hex(base64_decode($key->seed())))
+        ->and(print_r($key, true))->not->toContain($key->seed());
+});
+
+it('trims a seed from the environment but not a base64 of a signature', function (): void {
+    $key = SigningKey::generate();
+
+    expect(SigningKey::fromSeed(" \n".$key->seed()."\n")->keyId())->toBe($key->keyId())
+        ->and(SigningKey::verify('m', ' '.$key->sign('m'), $key->publicKey()))->toBeFalse()
+        ->and(SigningKey::verify('m', $key->sign('m'), $key->publicKey().' '))->toBeFalse();
+});

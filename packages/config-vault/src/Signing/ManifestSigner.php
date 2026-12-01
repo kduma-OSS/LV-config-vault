@@ -58,7 +58,21 @@ final readonly class ManifestSigner
             'signed_at' => ($this->now === null ? new \DateTimeImmutable : ($this->now)())->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z'),
         ];
 
-        ($existing === null ? SignatureFile::create($sha, $entry) : $existing->withSignature($sha, $entry))->write($path);
+        $file = $existing === null ? SignatureFile::create($sha, $entry) : $existing->withSignature($sha, $entry);
+
+        if ($existing !== null && $existing->manifestSha256() === $sha) {
+            $kept = array_column($file->signatures(), 'kid');
+            $dropped = count(array_filter($existing->signatures(), static fn (array $e): bool => ! in_array($e['kid'], $kept, true))); // only when the 16-entry limit forced a reset
+        }
+
+        // Backstop: never write what the parser would reject.
+        try {
+            SignatureFile::parse($file->render(), basename($path));
+        } catch (\JsonException|VaultException) {
+            throw VaultException::signingFailed('the signature file it would write is not valid');
+        }
+
+        $file->write($path);
 
         return ['env' => $env, 'kid' => $kid, 'changed' => true, 'dropped' => $dropped];
     }
