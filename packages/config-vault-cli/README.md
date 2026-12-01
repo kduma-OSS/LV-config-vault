@@ -113,11 +113,17 @@ config-vault export dev --only=VITE_ --output=.env.local   # to a 0600 file inst
 config-vault check                            # consistency of all vault files, needs no private key (CI)
 config-vault check production --decrypt       # also decrypts every entry (preflight before a deploy)
 
+config-vault keys signing.key                 # generate the signing key (vault/signing.key, gitignored); prints the public key, never the private one
+config-vault keys signing.key --wrap-age=age1yubikey1...   # keep it only as age-encrypted vault/signing.key.age (commit it)
+config-vault keys signing.key --public        # print only the base64 public key (for VAULT_SIGNING_PUBLIC_KEYS)
+config-vault sign dev                         # sign vault/dev.sig (a YubiKey may ask for a touch); --all signs every environment
+config-vault verify dev                       # check vault/dev.sig against VAULT_SIGNING_PUBLIC_KEYS (CI; needs no private key)
+
 config-vault edit --open                      # local web editor on 127.0.0.1 (stops after 15 idle minutes; --idle=MIN, --port=N);
                                               # --open uses a temporary local file, so the token never appears in process arguments
 config-vault edit --reveal --key-ttl=5        # also allow revealing single secrets in the browser (needs the private key; a YubiKey PIN is asked in the browser)
 config-vault yubikey setup                    # once per machine: save your YubiKey identity for reading age-wrapped keys and print your recipient (works outside a project)
-config-vault yubikey status                   # identities file, stored identities, age/age-plugin-yubikey availability, environments with an age-wrapped key
+config-vault yubikey status                   # identities file, stored identities, age/age-plugin-yubikey availability, environments (and the signing key) with an age-wrapped key
 config-vault tui                              # full-screen terminal editor on the same model as the web editor (needs an interactive POSIX terminal)
 config-vault tui --reveal --key-ttl=5         # also allow revealing single secrets (the key stays in memory 5 minutes after its last use; the YubiKey PIN of the age envelope is asked in the editor)
 ```
@@ -137,9 +143,11 @@ The editor sends an in-memory page key in the `X-Vault-Page` header alongside it
 | `check` | `vault:check` | Check consistency (and decryptability with `--decrypt`) |
 | `tui` | CLI only | Full-screen terminal editor of the vault (matrix, edit, comment, add, sections, review and save); `--reveal` allows revealing single secrets, `--key-ttl=` sets how long the key stays in memory; needs an interactive POSIX terminal |
 | `yubikey` | CLI only | `setup` saves the identities of your YubiKey (age-plugin-yubikey) into the identities file and prints your recipient, `status` shows what is set up; needs no vault or key |
+| `sign` | CLI only | Sign the manifest of an environment (`vault/{env}.sig`) with the signing key; `--all` for every environment, `--force` to sign despite `check` problems |
+| `verify` | `vault:verify` | Verify `vault/{env}.sig` against `VAULT_SIGNING_PUBLIC_KEYS` (or `--public-key=`), whatever `VAULT_SIGNATURE_MODE` says; needs no private key |
 | `edit` | CLI only | Local web editor of the vault (`--open`, `--idle=`, `--port=`, `--reveal`, `--key-ttl=`); needs no private key and never shows secrets unless `--reveal` |
 
-`keys`, `access`, `yubikey`, `edit` and `tui` are CLI only: the Laravel package has no equivalent artisan command (the `vault:*` commands it removed are listed in the
+`keys`, `access`, `sign`, `yubikey`, `edit` and `tui` are CLI only: the Laravel package has no equivalent artisan command (the `vault:*` commands it removed are listed in the
 [plugin README](../laravel-config-vault/README.md#authoring-with-the-cli)).
 
 `config-vault help <command>` shows every argument and option, `config-vault --version` the version of the tool.
@@ -162,6 +170,10 @@ of `check --decrypt`.
 
 > **Warning:** `VAULT_DECRYPTION_KEY_COMMAND_{ENV}` in a project's `.env` (or environment) is a shell command that is executed to get the key,
 > exactly as `artisan vault:*` would do. Only run `config-vault` in repositories you trust.
+
+The **signing key** (see [Signing](#signing)) has its own sources, first match wins: `VAULT_SIGNING_KEY` (the base64 seed), `VAULT_SIGNING_KEY_COMMAND`
+(a command that prints it, run in the project directory; it may ask for a PIN or touch), `vault/signing.key` (gitignored), then `vault/signing.key.age` read with the same age identities.
+Only `config-vault` ever holds it: servers and CI have only public keys. The seed is never printed or logged, and the stderr of a key command is redacted.
 
 A malformed `.env` stops the command with `The environment file is invalid!` and the parser message.
 
@@ -209,6 +221,19 @@ It resolves the key through the usual sources (a YubiKey may ask for a PIN or to
 - Remove one: rewrap without it. This does not revoke it, the old `.age` file stays in git history: after a loss or compromise, rotate (`--rotate`).
 - Several identity files can be concatenated for `age -d -i` (one per YubiKey).
 
+### The signing key (`keys signing.key`)
+
+`signing.key` stands in for an environment name (an environment cannot contain a dot, so it never collides with one, not even an environment called `signing`).
+`config-vault keys signing.key` generates an Ed25519 signing key:
+
+- `vault/.gitignore` gets the `signing.key` pattern first, then `vault/signing.key` is written (0600, base64 of the 32-byte seed). The command prints the **public** key and its key id, never the private one: `--show` is refused.
+- With `--wrap-age=age1...` (repeatable) the seed is stored only as `vault/signing.key.age` (commit it). Like for an environment, the recipients are not listed anywhere until you run
+  `config-vault access init signing.key name=age1...`.
+- It refuses to overwrite an existing `signing.key` or `signing.key.age` without `--force`, which asks first. `--force` with an existing envelope needs `--wrap-age` again.
+- `--rewrap --wrap-age=...` re-encrypts the current seed for a new recipient set (the key itself does not change), `--public` prints only the base64 public key and a newline on stdout (`VAULT_SIGNING_PUBLIC_KEYS="$(config-vault keys signing.key --public)"`; anything else it says goes to stderr).
+- `--rotate` is refused: nothing is encrypted with the signing key. To replace it: `keys signing.key --force`, add the new public key to `VAULT_SIGNING_PUBLIC_KEYS` next to the old one and deploy,
+  remove the old key from it, then `config-vault sign --all` and commit the `vault/*.sig` files. Until then the old signatures verify only under the old key.
+
 ## Named recipients
 
 An environment can name the age recipients that can read its `{env}.decrypt.key.age`. They are listed in the committed `vault/{env}.recipients.json`
@@ -246,6 +271,40 @@ it equals the manifest set. Under `--no-interaction` a managed `keys` run refuse
 as described in [Key management](#key-management).
 
 Removing a recipient does not revoke it: the old envelope stays in git history. After a loss or compromise rotate the key (`keys --rotate`).
+
+The same actions work for the signing key: `access list|add|remove|init|sync signing.key ...` manages `vault/signing.key.recipients.json` and `vault/signing.key.age`, with the same confirmations
+and checks (messages say "the signing key"). `init` wraps an existing `signing.key`/`signing.key.age`, or generates the key when there is none. The seed is resolved through the
+[signing key sources](#where-the-private-key-comes-from) before the lock is taken. Note that `signing.key.recipients.json` is **not covered by any signature** (it is the only manifest that is
+not): the complete list that is shown before every re-wrap is its only safeguard, so review it. After a loss of a recipient, replace the key (see above) instead of only removing it.
+
+## Signing
+
+Sealed boxes give confidentiality, not authenticity: anyone who can push to the repository can write a valid ciphertext or swap a value. A **signed manifest** (`vault/{env}.sig`,
+Ed25519, see the [Laravel package](../laravel-config-vault/README.md#signed-vaults) for the format and the `VAULT_SIGNATURE_MODE` modes `off`, `warn` and `enforce`) detects that
+before the vault is loaded. The private key stays with the person who signs (best on a YubiKey, through age), servers and CI hold only the public key.
+
+```bash
+config-vault keys signing.key --wrap-age=age1yubikey1...   # once: the signing key, only as age-encrypted vault/signing.key.age
+config-vault access init signing.key me=age1yubikey1... backup=age1...   # (optional) name who can read it
+config-vault keys signing.key --public                      # the public key: set it as VAULT_SIGNING_PUBLIC_KEYS on the servers and as a GitHub variable
+
+config-vault set dev APP_NAME MyApp --plain                 # a change makes vault/dev.sig stale (the command says so)
+git diff vault/                                             # review: signing says "this is what I meant to deploy"
+config-vault sign dev                                       # touch the YubiKey; commit vault/dev.sig with the change
+```
+
+In CI run `config-vault verify` (or `php artisan vault:verify`) with `VAULT_SIGNING_PUBLIC_KEYS` set; servers set `VAULT_SIGNATURE_MODE=enforce` and the same variable.
+
+`config-vault sign {env}` or `sign --all`:
+
+- prints the current state of each environment first: with `VAULT_SIGNING_PUBLIC_KEYS` set here it verifies (`valid`, `stale`, `untrusted`...), otherwise it says "unverified" and judges from the files only
+  (a `.sig` hash can be forged, so it is never called "signed" without verification);
+- resolves the signing key once (an announced PIN or touch), takes the vault lock and refuses environments for which `config-vault check` reports problems unless `--force`;
+- prints `Signed dev as ab12cd34`, or `dev: already signed by ab12cd34` (the file is not rewritten; signatures are deterministic), and `dropped N signature(s) made for an older state` when the vault changed since;
+- warns when `VAULT_SIGNING_PUBLIC_KEYS` is set here and does not contain the key that signed, and ends with the files to commit (`Commit vault/dev.sig`). The key is forgotten at the end.
+
+What goes stale: any change of a layer value, `config.json`, `{env}.public.key` or `{env}.recipients.json`, and disabling or enabling a definition (`disable`, `enable`: a disabled `#~` definition is not loaded, so it is not signed, and restoring one loads it). What does not: comments and the vault layout (sections, groups, headings, separators, descriptions, notes, the position of a variable). `set`, `remove`, `disable`, `enable`, `keys` (rotate, force, rewrap) and `access` on an
+environment tell you when its signature no longer matches. Changing the signing key itself (`keys signing.key`, `access ... signing.key`) stales nothing.
 
 ## YubiKey
 
