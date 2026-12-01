@@ -65,7 +65,7 @@ run "--version" --version
 
 run "list --raw" list --raw
 commands=$(printf '%s\n' "$output" | awk 'NF { printf "%s ", $1 }')
-expected="access check comment completion edit export help keys list remove set show tui yubikey "
+expected="access check comment completion disable edit enable export help keys list remove set show tui yubikey "
 [[ $commands == "$expected" ]] || fail "the commands are '$commands', expected '$expected'"
 
 run "keys dev" keys dev
