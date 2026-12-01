@@ -133,9 +133,11 @@ final readonly class Vault
 
         $path = $this->gitignorePath();
         $existing = is_file($path) ? (string) file_get_contents($path) : '';
-        $block = ($existing === '' ? '' : (str_ends_with($existing, "\n") ? "\n" : "\n\n"))
-            .'# Config vault: private keys and write leftovers never go to git (*.decrypt.key.age may)'."\n"
-            .implode("\n", $missing)."\n";
+        $header = '# Config vault: private keys and write leftovers never go to git (*.decrypt.key.age may)';
+        // Patterns added later (signing.key) join the existing block instead of repeating its header.
+        $block = str_contains($existing, $header)
+            ? (str_ends_with($existing, "\n") ? '' : "\n").implode("\n", $missing)."\n"
+            : ($existing === '' ? '' : (str_ends_with($existing, "\n") ? "\n" : "\n\n")).$header."\n".implode("\n", $missing)."\n";
 
         AtomicFile::write($path, $existing.$block, 0644);
     }

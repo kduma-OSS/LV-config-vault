@@ -96,3 +96,14 @@ it('does not take signature files for environments', function (): void {
 
     expect($this->vault->environments())->toBe(['dev']);
 });
+
+it('adds the signing key pattern to an existing vault .gitignore without repeating the header', function (): void {
+    $vault = new Vault($this->dir);
+    $vault->ensureGitignore();
+    $vault->ensureGitignore([Vault::SIGNING_KEY_PATTERN]);
+    $content = (string) file_get_contents($this->dir.'/.gitignore');
+
+    expect(substr_count($content, '# Config vault:'))->toBe(1)
+        ->and($vault->missingGitignorePatterns([Vault::SIGNING_KEY_PATTERN]))->toBe([])
+        ->and($content)->toEndWith("signing.key\n");
+});
