@@ -336,8 +336,7 @@ final class SecretReveal
 
         // a killed child (age) may have left echo off; the message and the Enter below need a sane terminal
         $tty->cooked();
-        $tty->print("\n".OutputSafe::clean($failure['message'])."\nPress Enter to return to the editor.");
-        $tty->readLine();
+        $tty->readLine("\n".OutputSafe::clean($failure['message'])."\nPress Enter to return to the editor.");
         $tty->print("\n");
 
         return $failure;

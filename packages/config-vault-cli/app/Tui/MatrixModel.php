@@ -59,10 +59,21 @@ final class MatrixModel
 
     public function description(string $name): string
     {
-        $row = $this->row($name);
-        $description = $row->description ?? $row->descriptionHint ?? '';
+        $description = $this->layoutDescription($name) ?? $this->row($name)?->descriptionHint;
 
-        return OutputSafe::clean(mb_scrub($description, 'UTF-8'), ' ', false);
+        return OutputSafe::clean(mb_scrub($description ?? '', 'UTF-8'), ' ', false);
+    }
+
+    public function hasDescription(string $name): bool
+    {
+        return $this->layoutDescription($name) !== null;
+    }
+
+    private function layoutDescription(string $name): ?string
+    {
+        $position = $this->queue->positions($this->matrix)[$name] ?? null;
+
+        return $position !== null ? $position['description'] : $this->row($name)?->description;
     }
 
     /** The text of a cell as the matrix shows it, at most $width display columns (see MatrixLayout::cellText()). */
@@ -87,7 +98,11 @@ final class MatrixModel
     {
         $count = $this->queue->count();
 
-        return ($count === 0 ? 'No pending changes' : $count.' pending change(s)')
+        $layout = $this->matrix->layout();
+
+        return (($layout['stale'] ?? []) === [] ? '' : count($layout['stale']).' stale layout entries · ')
+            .(($layout['reason'] ?? null) === null ? '' : 'Layout read-only · ')
+            .($count === 0 ? 'No pending changes' : $count.' pending change(s)')
             .($this->nav->missingIn !== null ? ' · missing in '.$this->nav->missingIn : '')
             .($this->nav->shownAll ? '' : ' · default + '.$this->nav->shownEnv);
     }

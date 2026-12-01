@@ -198,6 +198,9 @@ function yubikeyScenario(?string $binary = null): void
 function tuiPtyScenario(?string $binary, array $arguments, Closure $session): int
 {
     $project = seededProject($binary);
+    $project->write('vault/layout.json', json_encode(['version' => 1, 'sections' => [
+        ['name' => 'Storage', 'items' => [['key' => 'FOO', 'description' => 'Filesystem'], ['key' => 'SECRET']]],
+    ]], JSON_THROW_ON_ERROR));
     $out = tempnam(sys_get_temp_dir(), 'pty-');
     $pty = Pty::start(['sh', __DIR__.'/Fixtures/pty/around.sh', $out, ...$project->terminalCommand($arguments)], 100, 24, cwd: $project->path());
 
@@ -233,6 +236,8 @@ function tuiPtyKeys(Pty $pty, string ...$keys): void
 function tuiOpenScenario(?string $binary): void
 {
     $exit = tuiPtyScenario($binary, ['tui'], function (Pty $pty): void {
+        $pty->waitFor('Storage');
+        $pty->waitFor('Filesystem');
         $pty->waitFor('SECRET');
         $pty->waitFor('quit');
         tuiPtyKeys($pty, 'q');

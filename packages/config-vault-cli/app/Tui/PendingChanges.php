@@ -9,6 +9,8 @@ use App\Matrix\CellState;
 use App\Matrix\Matrix;
 use App\Matrix\MatrixCell;
 use App\Matrix\MatrixColumn;
+use KDuma\ConfigVault\Layout\Layout;
+use KDuma\ConfigVault\Layout\LayoutDraft;
 use KDuma\ConfigVault\VaultException;
 
 /**
@@ -22,6 +24,11 @@ final class PendingChanges
 {
     /** @var list<array<string, string|null>> a comment change has a null "comment" to remove the comment */
     private array $queue = [];
+
+    /** @var array<string, array{section:string,subsection:?string,description:?string}> */
+    private array $positions = [];
+
+    private ?Matrix $positionMatrix = null;
 
     /** @return list<array<string, string|null>> */
     public function all(): array
@@ -47,6 +54,13 @@ final class PendingChanges
      */
     public function enqueue(#[\SensitiveParameter] array $change): void
     {
+        $this->positionMatrix = null;
+        if (str_starts_with((string) $change['op'], 'layout-')) {
+            $this->queue[] = $change;
+
+            return;
+        }
+
         foreach ($this->queue as $i => $existing) {
             $sameCell = ($existing['column'] ?? null) === $change['column'] && ($existing['name'] ?? null) === $change['name'];
             $sameVariable = $sameCell && in_array($existing['op'], [Change::SET, Change::REMOVE], true) && in_array($change['op'], [Change::SET, Change::REMOVE], true);
@@ -118,6 +132,7 @@ final class PendingChanges
             return;
         }
 
+        $this->positionMatrix = null;
         $change = $this->queue[$index];
         $this->wipe($index);
         array_splice($this->queue, $index, 1);
@@ -135,6 +150,7 @@ final class PendingChanges
         }
 
         $this->queue = [];
+        $this->positionMatrix = null;
     }
 
     /**
@@ -154,7 +170,7 @@ final class PendingChanges
             'enable' => 'Enable '.$change['name'].' in '.$change['column'],
             'remove-disabled' => 'Remove disabled '.$change['name'].' from '.$change['column'],
             'convert-commented' => 'Convert commented '.$change['name'].' in '.$change['column'],
-            default => $change['op'],
+            default => $change['label'] ?? (string) $change['op'],
         };
     }
 
@@ -178,7 +194,118 @@ final class PendingChanges
             }
         }
 
-        return $names;
+        if (! $this->hasLayoutChanges()) {
+            return $names;
+        }
+
+        $ordered = [];
+        foreach ($this->positions($matrix) as $name => $position) {
+            if (array_key_exists($name, $names)) {
+                $ordered[$name] = $position['section'];
+            }
+        }
+
+        foreach ($names as $name => $section) {
+            if (! array_key_exists($name, $ordered)) {
+                $ordered[$name] = $matrix->layout() !== [] ? null : $section;
+            }
+        }
+
+        return array_filter($ordered, static fn (?string $section): bool => $section === null) + $ordered;
+    }
+
+    public function hasLayoutChanges(): bool
+    {
+        foreach ($this->queue as $change) {
+            if (str_starts_with((string) $change['op'], 'layout-')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function draft(Matrix $matrix): LayoutDraft
+    {
+        $draft = new LayoutDraft($matrix->layout()['document'] ?? []);
+        foreach ($this->queue as $change) {
+            if (! str_starts_with((string) $change['op'], 'layout-')) {
+                continue;
+            }
+            try {
+                $draft = $draft->withEdit($change);
+            } catch (VaultException) {
+                // A later edit may depend on a group whose creation was undone.
+            }
+        }
+
+        return $draft;
+    }
+
+    /** @return array<string, array{section:string,subsection:?string,description:?string}> */
+    public function positions(Matrix $matrix): array
+    {
+        if ($this->positionMatrix !== $matrix) {
+            $this->positions = Layout::parse($this->draft($matrix)->document())->positions();
+            $this->positionMatrix = $matrix;
+        }
+
+        return $this->positions;
+    }
+
+    /**
+     * @param  array<string, string|null>  $edit
+     * @param  ?array{section:string,subsection:?string,description:?string}  $position
+     */
+    public static function layoutField(array $edit, ?array $position): ?string
+    {
+        if ($edit['op'] === 'layout-description') {
+            return $position['description'] ?? null;
+        }
+
+        return $position === null ? null : json_encode([$position['section'], $position['subsection']], JSON_THROW_ON_ERROR);
+    }
+
+    /** @return list<string> Labels of edits no longer applicable on this base. */
+    public function pruneLayout(Matrix $matrix): array
+    {
+        $draft = new LayoutDraft($matrix->layout()['document'] ?? []);
+        $rejected = [];
+        foreach ($this->queue as $index => $change) {
+            if (! str_starts_with((string) $change['op'], 'layout-')) {
+                continue;
+            }
+            try {
+                if (! ($matrix->layout()['writable'] ?? false)) {
+                    throw new VaultException('Layout is read-only.');
+                }
+                if (array_key_exists('expected', $change)) {
+                    $positions = Layout::parse($draft->document())->positions();
+                    if ($change['expected'] !== self::layoutField($change, $positions[(string) $change['name']] ?? null)) {
+                        throw new VaultException('This field changed on disk.');
+                    }
+                }
+                $draft = $draft->withEdit($change);
+            } catch (VaultException $e) {
+                $rejected[] = $this->label($change).' ('.$e->getMessage().')';
+                unset($this->queue[$index]);
+                $this->positionMatrix = null;
+            }
+        }
+        $this->queue = array_values($this->queue);
+
+        return $rejected;
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function payload(Matrix $matrix): array
+    {
+        $changes = array_values(array_filter($this->queue, static fn (array $change): bool => ! str_starts_with((string) $change['op'], 'layout-')));
+        if ($this->hasLayoutChanges()) {
+            $changes[] = ['op' => 'layout', 'document' => $this->draft($matrix)->document()];
+        }
+
+        return $changes;
     }
 
     public function disabledOperation(string $column, string $name): ?string
@@ -251,6 +378,12 @@ final class PendingChanges
         $etags = [];
 
         foreach ($this->queue as $change) {
+            if (str_starts_with((string) $change['op'], 'layout-')) {
+                $etags['layout.json'] = $matrix->layout()['etag'] ?? null;
+
+                continue;
+            }
+
             $column = null;
 
             foreach ($matrix->columns() as $c) {

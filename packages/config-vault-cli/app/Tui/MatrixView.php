@@ -68,6 +68,10 @@ final class MatrixView implements FooterButtons
      * "menu" is the entry of the binding in the Actions menu (Tab; its first key is what the entry presses), null for none: every
      * binding that returns an action or opens something has one, moves and Ctrl+C (Quit is there) do not.
      */
+    public const string DESCRIPTION = 'description';
+
+    public const string MOVE = 'move-layout';
+
     public const string LAYER_STATE = 'layer-state';
 
     public const array BINDINGS = [
@@ -81,7 +85,9 @@ final class MatrixView implements FooterButtons
         ['keys' => ['char:m'], 'label' => 'm', 'help' => 'Show only the variables missing in a column', 'action' => null, 'menu' => 'Show only missing variables'],
         ['keys' => [Key::ENTER], 'label' => 'Enter', 'help' => 'Open the cell: change, remove, comment, reveal', 'action' => self::OPEN, 'menu' => 'Open the cell'],
         ['keys' => ['char:a'], 'label' => 'a', 'help' => 'Add a variable', 'action' => self::ADD, 'menu' => 'Add a variable'],
-        ['keys' => ['char:S'], 'label' => 'S', 'help' => 'Sections: add or remove a section in a layer file', 'action' => self::SECTIONS, 'menu' => 'Sections'],
+        ['keys' => ['char:S'], 'label' => 'S', 'help' => 'Choose or edit a layout section', 'action' => self::SECTIONS, 'menu' => 'Layout'],
+        ['keys' => ['char:d'], 'label' => 'd', 'help' => 'Edit the selected variable description', 'action' => self::DESCRIPTION, 'menu' => 'Edit description'],
+        ['keys' => ['char:v'], 'label' => 'v', 'help' => 'Move the selected variable to a section', 'action' => self::MOVE, 'menu' => 'Move variable to section'],
         ['keys' => ['char:x'], 'label' => 'x', 'help' => 'Enable or disable the selected cell', 'action' => self::LAYER_STATE, 'menu' => 'Enable or disable cell'],
         ['keys' => ['char:u'], 'label' => 'u', 'help' => 'Undo a pending change', 'action' => self::UNDO, 'menu' => 'Undo a pending change'],
         ['keys' => ['char:D'], 'label' => 'D', 'help' => 'Discard all pending changes', 'action' => self::DISCARD, 'menu' => 'Discard all pending changes'],
@@ -121,6 +127,9 @@ final class MatrixView implements FooterButtons
      */
     private ?array $drawn = null;
 
+    /** @var list<array{from:int,to:int,name:string}> */
+    private array $tabs = [];
+
     public function __construct(
         private readonly MatrixModel $model,
     ) {}
@@ -147,6 +156,7 @@ final class MatrixView implements FooterButtons
         $ids = array_map(static fn (MatrixColumn $c): string => $c->id, $columns);
         $cursorRow = $this->position($lines, $nav->name);
         $cursorColumn = $nav->column === null ? 0 : (int) array_search($nav->column, $ids, true);
+        $description = $frame->width < 80 && $nav->name !== null ? $model->description($nav->name) : '';
         $layout = MatrixLayout::fit(
             $frame->width,
             $rows,
@@ -159,6 +169,7 @@ final class MatrixView implements FooterButtons
             $this->top,
             $this->left,
             $cursorRow > 0 && $lines[$cursorRow - 1]['header'],
+            $description !== '',
         );
         [$this->top, $this->left] = [$layout->top, $layout->left];
         $this->page = max(1, $layout->rows - 1);
@@ -180,26 +191,7 @@ final class MatrixView implements FooterButtons
             $frame->put(1, $x, '┼', Style::DIM);
         }
 
-        if ($nav->name !== null) {
-            $sections = $model->queue->names($model->matrix);
-            $active = $sections[$nav->name];
-            $tabs = array_values(array_unique(array_values($sections), SORT_REGULAR));
-            if (count($tabs) > 1 || $active !== null) {
-                $at = 0;
-                // Keep the active tab visible when all section names cannot fit.
-                $ordered = $tabs;
-                $labels = array_map(static fn (?string $section): string => Text::clip($section ?? 'Unassigned', 22), $tabs);
-                if (Text::width(implode('   ', $labels)) + 2 > $frame->width) {
-                    $ordered = [$active];
-                }
-                $frame->put(1, 0, str_repeat(' ', $frame->width));
-                foreach ($ordered as $section) {
-                    $label = ' '.Text::clip($section ?? 'Unassigned', 22).' ';
-                    $frame->put(1, $at, $label, $section === $active ? Style::BOLD | Style::REVERSE : Style::DIM);
-                    $at += Text::width($label) + 1;
-                }
-            }
-        }
+        $this->drawTabs($frame, $names);
 
         if ($layout->left > 0) {
             $frame->put(0, $layout->nameWidth - 1, '‹', Style::BOLD);
@@ -227,7 +219,7 @@ final class MatrixView implements FooterButtons
             $frame->put($y, 0, Text::clip($name, $layout->nameWidth), $selectedRow ? Style::BOLD | Style::UNDERLINE : Style::PLAIN);
 
             if ($layout->descriptionWidth > 0) {
-                $style = $model->row($name)?->description === null ? Style::DIM : Style::PLAIN;
+                $style = $model->hasDescription($name) ? Style::PLAIN : Style::DIM;
                 $frame->put($y, $layout->nameWidth + 1, Text::clip($model->description($name), $layout->descriptionWidth - 1), $style);
             }
 
@@ -240,7 +232,47 @@ final class MatrixView implements FooterButtons
             }
         }
 
-        $this->info($frame, $rows - 1, $columns);
+        $this->info($frame, $rows - 1 - (int) ($description !== ''), $columns);
+        if ($description !== '') {
+            $frame->put($rows - 1, 1, $description, $model->hasDescription((string) $nav->name) ? Style::PLAIN : Style::DIM);
+        }
+    }
+
+    /** @param list<string> $names visible variables in layout order */
+    private function drawTabs(Frame $frame, array $names): void
+    {
+        $this->tabs = [];
+        $model = $this->model;
+        if ($model->nav->name === null) {
+            return;
+        }
+
+        $sections = $model->queue->names($model->matrix);
+        $active = $sections[$model->nav->name] ?? '';
+        $starts = [];
+        foreach ($names as $name) {
+            $starts[$sections[$name] ?? ''] ??= $name;
+        }
+        if (count($starts) === 1 && $active === '') {
+            return;
+        }
+
+        $labels = [];
+        foreach ($starts as $section => $name) {
+            $labels[$section] = ' '.Text::clip($section === '' ? 'Unassigned' : (string) $section, 22).' ';
+        }
+        if (Text::width(implode(' ', $labels)) > $frame->width) {
+            $labels = [$active => $labels[$active]];
+        }
+
+        $frame->put(1, 0, str_repeat(' ', $frame->width));
+        $at = 0;
+        foreach ($labels as $section => $label) {
+            $width = Text::width($label);
+            $frame->put(1, $at, $label, (string) $section === $active ? Style::BOLD | Style::REVERSE : Style::DIM);
+            $this->tabs[] = ['from' => $at, 'to' => $at + $width, 'name' => $starts[$section]];
+            $at += $width + 1;
+        }
     }
 
     public function handle(Key $key, Screen $screen): ?Done
@@ -299,6 +331,16 @@ final class MatrixView implements FooterButtons
             return null;
         }
 
+        if ($event->y === 1) {
+            foreach ($this->tabs as $tab) {
+                if ($event->x >= $tab['from'] && $event->x < $tab['to']) {
+                    $nav->select($model->matrix, $model->queue, $tab['name']);
+
+                    return null;
+                }
+            }
+        }
+
         [$name, $column] = $this->hit($event->x, $event->y);
 
         if ($name === null && $column === null) {
@@ -334,6 +376,9 @@ final class MatrixView implements FooterButtons
             ['key' => '/', 'label' => 'find', 'press' => new Key(Key::CHAR, '/'), 'priority' => 7],
             ['key' => '?', 'label' => 'help', 'press' => new Key(Key::CHAR, '?'), 'priority' => 8],
             ['key' => 'Tab', 'label' => 'menu', 'press' => new Key(Key::TAB), 'priority' => 0],
+            ['key' => 'S', 'label' => 'layout', 'press' => new Key(Key::CHAR, 'S'), 'priority' => 9],
+            ['key' => 'd', 'label' => 'description', 'press' => new Key(Key::CHAR, 'd'), 'priority' => 10],
+            ['key' => 'v', 'label' => 'move', 'press' => new Key(Key::CHAR, 'v'), 'priority' => 11],
             ['key' => 'q', 'label' => 'quit', 'press' => new Key(Key::CHAR, 'q'), 'priority' => 1],
         ];
     }
@@ -531,10 +576,6 @@ final class MatrixView implements FooterButtons
             return Style::DIM;
         }
 
-        if ($this->model->row($name)?->disabledOnly) {
-            return Style::DIM;
-        }
-
         return $state === null || $state === CellState::Inherited ? Style::DIM : Style::PLAIN;
     }
 
@@ -556,10 +597,6 @@ final class MatrixView implements FooterButtons
         $cell = $this->model->cell($nav->name, $nav->column);
         if ($cell?->disabled !== null) {
             $line .= ' · disabled: '.MatrixLayout::disabledText($cell->disabled);
-        }
-        $description = $this->model->description($nav->name);
-        if ($frame->width < 80 && $description !== '') {
-            $line .= ' · '.$description;
         }
         $frame->put($row, 1, $line);
 

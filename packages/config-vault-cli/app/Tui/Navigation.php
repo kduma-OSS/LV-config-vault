@@ -53,6 +53,7 @@ final class Navigation
     public function rows(Matrix $matrix, PendingChanges $queue): array
     {
         $groups = [];
+        $positions = $queue->positions($matrix);
         $subsections = [];
 
         foreach ($matrix->rows() as $row) {
@@ -87,7 +88,7 @@ final class Navigation
 
             $previous = null;
             foreach ($groups[$section] as $name) {
-                $subsection = $subsections[$name] ?? null;
+                $subsection = isset($positions[$name]) ? $positions[$name]['subsection'] : ($subsections[$name] ?? null);
                 if ($subsection !== null && $subsection !== $previous) {
                     $rows[] = ['header' => true, 'name' => $subsection, 'subsection' => true];
                 }

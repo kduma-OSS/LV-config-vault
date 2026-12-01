@@ -170,7 +170,7 @@ final class PosixTty implements Tty
         }
     }
 
-    public function readLine(): void
+    public function readLine(?string $prompt = null): void
     {
         if (! $this->suspended) {
             return;
@@ -183,6 +183,10 @@ final class PosixTty implements Tty
             if (! $this->takeLine()) {
                 return;
             }
+        }
+
+        if ($prompt !== null) {
+            $this->print($prompt);
         }
 
         while (! $this->closed() && ! $this->takeInterrupt()) {

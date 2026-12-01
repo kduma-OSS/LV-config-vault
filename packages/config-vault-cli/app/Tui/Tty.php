@@ -47,9 +47,9 @@ interface Tty
 
     /**
      * Inside suspend(): waits until a line is entered on the normal screen ("Press Enter to ..."). Lines typed before the call are
-     * thrown away first. Returns as well when the input is closed (closed() turns true) or Ctrl+C arrives (with interruptible()).
+     * thrown away before the optional prompt is printed. Returns as well when the input is closed (closed() turns true) or Ctrl+C arrives (with interruptible()).
      */
-    public function readLine(): void;
+    public function readLine(?string $prompt = null): void;
 
     /** @return array{0: int, 1: int} [columns, rows]; [80, 24] when unknown */
     public function size(): array;

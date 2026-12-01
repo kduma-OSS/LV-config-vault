@@ -9,6 +9,7 @@ use App\Tui\PendingChanges;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
+use Tests\Tui\TuiVault;
 
 /**
  * A vault with default.env, staging.env, staging.web.env and a missing production.env (only its key exists).
@@ -430,4 +431,24 @@ it('yields a queue the change set accepts', function (): void {
 
     expect($set)->toHaveCount(8)
         ->and(array_map(static fn ($c): string => $c->op, $set->all()))->toBe(['set', 'set', 'set', 'remove', 'comment', 'comment', 'add-section', 'remove-section']);
+});
+
+it('replays independent edits and drops a description changed by another editor', function (): void {
+    [$dir] = pendingFixture();
+    file_put_contents($dir.'/default.env', "FIRST=one\nSECOND=two\n");
+    $write = static fn (string $description) => file_put_contents($dir.'/layout.json', json_encode(['version' => 1, 'sections' => [
+        ['name' => 'Storage', 'items' => [['key' => 'FIRST', 'description' => $description], ['key' => 'SECOND']]],
+    ]], JSON_THROW_ON_ERROR));
+    $write('Old');
+    $matrix = TuiVault::matrix($dir);
+    $queue = new PendingChanges;
+    $queue->enqueue(['op' => 'layout-description', 'name' => 'FIRST', 'text' => 'Mine', 'expected' => 'Old']);
+    $queue->enqueue(['op' => 'layout-description', 'name' => 'SECOND', 'text' => 'Another edit', 'expected' => null]);
+    expect($queue->etags($matrix))->toHaveKey('layout.json');
+
+    $write('Theirs');
+    $reloaded = TuiVault::matrix($dir);
+    expect($queue->pruneLayout($reloaded))->toBe(['layout-description (This field changed on disk.)'])
+        ->and($queue->positions($reloaded)['FIRST']['description'])->toBe('Theirs')
+        ->and($queue->positions($reloaded)['SECOND']['description'])->toBe('Another edit');
 });

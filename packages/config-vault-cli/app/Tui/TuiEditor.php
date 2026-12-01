@@ -17,6 +17,7 @@ use App\Matrix\MatrixColumn;
 use App\Matrix\VaultMatrix;
 use KDuma\ConfigVault\Layer\CommentText;
 use KDuma\ConfigVault\Layer\LayerDocument;
+use KDuma\ConfigVault\Layout\Layout;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use KDuma\LaravelConfigVault\Commands\OutputSafe;
@@ -43,6 +44,8 @@ final class TuiEditor
 
     /** A quit was declined: the next Ctrl+C on the matrix discards the queue and quits. */
     private bool $armed = false;
+
+    private int $nextLayoutId = 0;
 
     /** @var list<array{level: string, text: string}> */
     private array $messages = [];
@@ -103,7 +106,9 @@ final class TuiEditor
                     $quit = match ($action) {
                         MatrixView::OPEN => $this->openCell(),
                         MatrixView::ADD => $this->addVariable(),
-                        MatrixView::SECTIONS => $this->sections(),
+                        MatrixView::SECTIONS => $this->layoutMenu(),
+                        MatrixView::DESCRIPTION => $this->rowLayoutAction('description'),
+                        MatrixView::MOVE => $this->rowLayoutAction('move'),
                         MatrixView::LAYER_STATE => $this->openCell(true),
                         MatrixView::UNDO => $this->undoPending(),
                         MatrixView::DISCARD => $this->confirmDiscard(),
@@ -237,6 +242,16 @@ final class TuiEditor
         }
 
         $options = $stateOnly ? $layerState : [...$options, ...$layerState];
+        if (! $stateOnly && ($this->model->matrix->layout()['writable'] ?? false)) {
+            $options['description'] = 'Edit variable description';
+            $options['move'] = 'Move variable to section';
+            if ($this->model->row($name)?->descriptionHint !== null) {
+                $options['copy-description'] = 'Copy comment to description';
+            }
+            if ($this->model->queue->positions($this->model->matrix)[$name] ?? null) {
+                $options['forget'] = 'Remove from layout';
+            }
+        }
 
         $options['back'] = 'Back';
 
@@ -245,6 +260,7 @@ final class TuiEditor
 
         match ($action) {
             'remove-everywhere' => $this->removeEverywhere($name),
+            'description', 'move', 'copy-description', 'forget' => $this->rowLayoutAction($action),
             'disable', 'enable', 'remove-disabled', 'convert-commented' => $queue->enqueue(['op' => $action, 'column' => $columnId, 'name' => $name]),
             'reveal-disabled' => $this->revealSecret($columnId, $name, true),
             'undo' => $queue->undo($this->model->matrix, $columnId, $name),
@@ -288,6 +304,9 @@ final class TuiEditor
         }
 
         $model = $this->model;
+        $forget = ($model->matrix->layout()['writable'] ?? false) && isset($model->queue->positions($model->matrix)[$name])
+            && $this->screen->confirm('Also remove '.$name.' from the layout?');
+
         foreach ($model->matrix->columns() as $column) {
             $cell = $model->cell($name, $column->id);
             if (in_array($cell?->state, [CellState::Plain, CellState::Encrypted], true)) {
@@ -298,6 +317,9 @@ final class TuiEditor
             }
         }
 
+        if ($forget) {
+            $this->queueLayout(['op' => 'layout-forget', 'name' => $name, 'label' => 'Remove '.$name.' from layout']);
+        }
     }
 
     /** Hands the reveal to the stage that owns the key and the value view; the environment picks the key. */
@@ -336,6 +358,11 @@ final class TuiEditor
             $lines[] = 'Pending: '.$disabledOperation;
         }
 
+        $description = $this->model->description($name);
+        if ($description !== '') {
+            $lines[] = 'Description: '.$description;
+        }
+
         $comment = $this->commentNotice($name, $column, $cell);
 
         if ($comment !== null) {
@@ -371,7 +398,8 @@ final class TuiEditor
             return $queued['comment'] === null ? 'Comment: will be removed (pending).' : 'Comment (pending): '.OutputSafe::clean((string) $queued['comment']);
         }
 
-        if ($cell?->comment === null) {
+        $row = $this->model->row($name);
+        if ($cell?->comment === null || (! $this->model->hasDescription($name) && $row?->descriptionHintColumn === $column->id)) {
             return null;
         }
 
@@ -474,14 +502,33 @@ final class TuiEditor
         );
     }
 
-    /** A set on a cell the layer does not define yet lands in the variable's section (a new name: the section chosen for it). */
-    private function queueSet(string $name, MatrixColumn $column, ?MatrixCell $cell, #[\SensitiveParameter] string $value, string $mode, ?string $section = null): void
+    /** @param ?array<string, ?string> $names variables in their layout order */
+    private function queueSet(string $name, MatrixColumn $column, ?MatrixCell $cell, #[\SensitiveParameter] string $value, string $mode, ?string $section = null, ?array $names = null): void
     {
         $change = ['op' => Change::SET, 'column' => $column->id, 'name' => $name, 'value' => $value, 'mode' => $mode];
-        $section ??= ($cell === null || $cell->state === CellState::Missing || $cell->state === CellState::Inherited) ? ($this->model->queue->names($this->model->matrix)[$name] ?? null) : null;
+        if ($cell === null || $cell->state === CellState::Missing || $cell->state === CellState::Inherited) {
+            $names ??= $this->model->queue->names($this->model->matrix);
+            $section ??= $names[$name] ?? null;
+            $previous = null;
+            foreach (array_keys($names) as $key) {
+                $key = (string) $key;
+                if ($key === $name) {
+                    break;
+                }
+                if (Vault::isValidVariableName($key)
+                    && ! $this->model->queue->isMissing($this->model->matrix, $key, $column->id)
+                    && ($this->model->queue->pending($column->id, $key)['op'] ?? null) === null
+                    && $this->model->queue->disabledOperation($column->id, $key) !== 'disable'
+                    && in_array($this->model->cell($key, $column->id)?->state, [CellState::Plain, CellState::Encrypted], true)) {
+                    $previous = $key;
+                }
+            }
 
-        if ($section !== null) {
-            $change['section'] = $section;
+            if ($previous !== null) {
+                $change['after'] = $previous;
+            } elseif ($section !== null && in_array($section, $this->model->queue->sectionsFor($column), true)) {
+                $change['section'] = $section;
+            }
         }
 
         $this->model->queue->enqueue($change);
@@ -547,19 +594,36 @@ final class TuiEditor
             return false;
         }
 
-        $sections = $model->queue->sectionsFor($column);
-        $options = ['none' => '(no section)', 'new' => 'New section...'];
-
-        foreach ($sections as $i => $section) {
-            $options['s'.$i] = Text::clip($section, 40);
+        $draft = $model->queue->draft($model->matrix);
+        $writable = (bool) ($model->matrix->layout()['writable'] ?? false);
+        $placement = '';
+        $section = null;
+        $newSection = null;
+        if ($writable) {
+            $groups = $draft->groups(true);
+            $placement = $this->screen->pick('Section', ['none' => '(no section)', 'new' => 'New section...', ...$groups], 'none');
+            if ($placement === 'new') {
+                $newSection = $this->askSectionName();
+                $placement = 'new:'.++$this->nextLayoutId;
+                $draft = $draft->withEdit(['op' => 'layout-add', 'id' => $placement, 'text' => $newSection]);
+            }
+            $section = $draft->groups(true)[$placement] ?? null;
         }
 
-        $choice = $this->screen->pick('Section', $options, 'none');
-        $section = match (true) {
-            $choice === 'none' => null,
-            $choice === 'new' => $this->askSectionName(),
-            default => $sections[(int) substr($choice, 1)],
-        };
+        $names = $model->queue->names($model->matrix);
+        if ($section !== null) {
+            $withNew = $draft->withEdit(['op' => 'layout-move', 'id' => $placement, 'name' => $name]);
+            $positions = Layout::parse($withNew->document())->positions();
+            $ordered = array_filter($names, static fn (?string $value): bool => $value === null);
+            foreach ($positions as $key => $position) {
+                if ($key === $name || array_key_exists($key, $names)) {
+                    $ordered[$key] = $position['section'];
+                }
+            }
+            $names = $ordered;
+        } else {
+            $names = array_filter($names, static fn (?string $value): bool => $value === null);
+        }
 
         $kinds = ['plain' => 'Plain value'];
 
@@ -570,11 +634,18 @@ final class TuiEditor
         $kind = count($kinds) > 1 ? $this->screen->pick('Kind of value', $kinds) : 'plain';
 
         if ($kind === 'secret') {
-            $this->queueSet($name, $column, null, $this->secretField($name, $column), Change::SECRET, $section);
+            $this->queueSet($name, $column, null, $this->secretField($name, $column), Change::SECRET, $section, $names);
         } else {
             $value = $this->screen->text('Value of '.$name.' in '.$column->id, '', static fn (string $v): ?string => Vault::isEncrypted($v) ? self::VAULT_PREFIX : null);
             $mode = str_contains($value, '${') ? $this->askMode() : Change::LITERAL;
-            $this->queueSet($name, $column, null, $value, $mode, $section);
+            $this->queueSet($name, $column, null, $value, $mode, $section, $names);
+        }
+
+        if ($newSection !== null) {
+            $this->queueLayout(['op' => 'layout-add', 'id' => $placement, 'text' => $newSection, 'label' => 'Add layout group '.$newSection]);
+        }
+        if ($section !== null) {
+            $this->queueLayout(['op' => 'layout-move', 'id' => $placement, 'name' => $name, 'label' => 'Place '.$name.' in '.$section]);
         }
 
         // the variable is queued: the cursor goes to it, and a cancelled comment step keeps it (as before)
@@ -632,6 +703,175 @@ final class TuiEditor
     }
 
     // ---------- sections ----------
+
+    private function layoutMenu(): bool
+    {
+        $matrix = $this->model->matrix;
+        $options = ['select' => 'Go to a section', 'headers' => 'Advanced: layer file headers', 'back' => 'Back'];
+        if ($matrix->layout()['writable'] ?? false) {
+            $options = ['select' => $options['select'], 'add' => 'New section', 'subsection' => 'New subsection',
+                'rename' => 'Rename a section or subsection', 'reorder' => 'Reorder a section or subsection',
+                'remove' => 'Remove an empty section or subsection', 'copy' => 'Copy comments to descriptions', ...$options];
+            if (($matrix->layout()['stale'] ?? []) !== []) {
+                $options['stale'] = 'Remove stale layout entries';
+            }
+        }
+
+        $reason = $matrix->layout()['reason'] ?? null;
+        $action = $this->screen->pick('Layout', $options, note: is_string($reason) ? OutputSafe::clean($reason) : null);
+        if ($action === 'headers') {
+            return $this->sections();
+        }
+        if ($action === 'select') {
+            $names = $this->model->queue->names($matrix);
+            $sections = [];
+            foreach ($this->model->nav->names($matrix, $this->model->queue) as $name) {
+                $sections['navigate:'.($names[$name] ?? '')] ??= ['label' => $names[$name] ?? 'Unassigned', 'name' => $name];
+            }
+
+            if ($sections !== []) {
+                $picked = $this->screen->pick('Go to a section', array_map(static fn (array $s): string => $s['label'], $sections));
+                $this->model->nav->select($matrix, $this->model->queue, $sections[$picked]['name']);
+            }
+
+            return false;
+        }
+        if ($action === 'back') {
+            return false;
+        }
+        if ($action === 'copy') {
+            $this->copyDescriptions();
+
+            return false;
+        }
+        if ($action === 'stale') {
+            if ($this->screen->confirm('Remove stale layout entries?')) {
+                foreach ($matrix->layout()['stale'] as $name) {
+                    $this->queueLayout(['op' => 'layout-forget', 'name' => $name, 'label' => 'Remove '.$name.' from layout']);
+                }
+            }
+
+            return false;
+        }
+
+        $draft = $this->model->queue->draft($matrix);
+        $groups = $draft->groups($action === 'subsection');
+        if ($action !== 'add' && $groups === []) {
+            $this->screen->status('There are no sections in the layout.');
+
+            return false;
+        }
+
+        if ($action === 'add' || $action === 'subsection') {
+            $parent = $action === 'subsection' ? $this->screen->pick('Parent section', $groups) : '';
+            $name = $this->askSectionName();
+            $this->queueLayout(['op' => 'layout-add', 'id' => 'new:'.++$this->nextLayoutId, 'parent' => $parent, 'text' => $name, 'label' => 'Add layout group '.$name]);
+
+            return false;
+        }
+
+        $id = $this->screen->pick('Choose a layout group', $groups);
+        $text = match ($action) {
+            'rename' => $this->askSectionName(),
+            'reorder' => $this->screen->pick('Move '.$groups[$id], ['-1' => 'Earlier', '1' => 'Later']),
+            default => '',
+        };
+
+        $this->queueLayout(['op' => 'layout-'.$action, 'id' => $id, 'parent' => $draft->parent($id), 'text' => $text, 'label' => ucfirst($action).' layout group '.$groups[$id]]);
+
+        return false;
+    }
+
+    private function copyDescriptions(): void
+    {
+        $model = $this->model;
+        $positions = $model->queue->positions($model->matrix);
+        $assigned = [];
+        $unassigned = [];
+
+        foreach ($model->matrix->rows() as $row) {
+            $position = $positions[$row->name] ?? null;
+            if ($row->descriptionHint === null || ($position['description'] ?? null) !== null) {
+                continue;
+            }
+            $text = $model->description($row->name);
+            if ($text === '' || mb_strlen($text) > 500) {
+                continue;
+            }
+
+            if ($position === null) {
+                $unassigned[$row->name] = $text;
+            } else {
+                $assigned[$row->name] = $text;
+            }
+        }
+
+        $target = null;
+        $draft = $model->queue->draft($model->matrix);
+        if ($unassigned !== []) {
+            $groups = $draft->groups();
+            if ($groups !== []) {
+                $target = $this->screen->pick('Section for unassigned variables', ['skip' => 'Skip unassigned variables', ...$groups]);
+            }
+        }
+
+        foreach ($assigned as $name => $text) {
+            $this->queueLayout(['op' => 'layout-description', 'name' => (string) $name, 'text' => $text, 'label' => 'Copy comment for '.$name]);
+        }
+
+        $count = count($assigned);
+        if ($target !== null && $target !== 'skip') {
+            foreach ($unassigned as $name => $text) {
+                $this->queueLayout(['op' => 'layout-description', 'name' => (string) $name, 'text' => $text, 'id' => $target, 'parent' => $draft->parent($target), 'label' => 'Copy comment for '.$name]);
+            }
+            $count += count($unassigned);
+        }
+
+        $this->screen->status('Queued descriptions: '.$count.'.');
+    }
+
+    private function rowLayoutAction(string $action): bool
+    {
+        $model = $this->model;
+        $name = $model->nav->name;
+        if ($name === null || ! ($model->matrix->layout()['writable'] ?? false)) {
+            return false;
+        }
+
+        $draft = $model->queue->draft($model->matrix);
+        $id = '';
+        if ($action === 'move' || ($action !== 'forget' && ! isset($model->queue->positions($model->matrix)[$name]))) {
+            $groups = $draft->groups();
+            if ($groups === []) {
+                $this->screen->status('Create a section in Layout first.');
+
+                return false;
+            }
+            $id = $this->screen->pick('Place '.$name.' in section', $groups);
+        }
+
+        $text = match ($action) {
+            'description' => $this->screen->text('Description for '.$name, $model->queue->positions($model->matrix)[$name]['description'] ?? '', static fn (string $text): ?string => mb_strlen($text) > 500 || preg_match('/[\p{Cc}\p{Zl}\p{Zp}]/u', $text) !== 0 ? 'Use one line of at most 500 characters.' : null),
+            'copy-description' => OutputSafe::clean(mb_scrub($model->row($name)->descriptionHint ?? '', 'UTF-8'), ' ', false),
+            default => '',
+        };
+        $op = $action === 'copy-description' ? 'description' : $action;
+        $this->queueLayout(['op' => 'layout-'.$op, 'name' => $name, 'id' => $id, 'parent' => $draft->parent($id), 'text' => $text, 'label' => ucfirst($op).' '.$name.' in layout']);
+
+        return false;
+    }
+
+    /** @param array<string, string|null> $edit */
+    private function queueLayout(array $edit): void
+    {
+        if (in_array($edit['op'], ['layout-description', 'layout-move', 'layout-forget'], true)) {
+            $position = $this->model->queue->positions($this->model->matrix)[(string) $edit['name']] ?? null;
+            $edit['expected'] = PendingChanges::layoutField($edit, $position);
+        }
+        $this->model->queue->draft($this->model->matrix)->withEdit($edit);
+        $this->model->queue->enqueue($edit);
+        $this->model->reconcile();
+    }
 
     private function sections(): bool
     {
@@ -732,8 +972,14 @@ final class TuiEditor
             return false;
         }
 
+        $rejected = $queue->pruneLayout($this->model->matrix);
+        if ($rejected !== []) {
+            $this->problems($rejected);
+
+            return false;
+        }
         $etags = $queue->etags($this->model->matrix);
-        $set = ChangeSet::parse($queue->all(), $this->vault);
+        $set = ChangeSet::parse($queue->payload($this->model->matrix), $this->vault);
         $plan = new SavePlan($this->vault);
 
         try {
@@ -831,6 +1077,10 @@ final class TuiEditor
     private function conflict(SaveConflict $e): void
     {
         $this->model->replace(VaultMatrix::build($this->vault));
+        $rejected = $this->model->queue->pruneLayout($this->model->matrix);
+        if ($rejected !== []) {
+            $this->problems($rejected);
+        }
         $this->screen->status('Files changed on disk since they were read: '.OutputSafe::clean(implode(', ', $e->files)).'. Nothing was written. The vault is reloaded; your pending changes are kept, review them again.', Screen::ERROR);
     }
 

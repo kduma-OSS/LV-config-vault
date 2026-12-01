@@ -457,3 +457,20 @@ it('never puts the plaintext of a secret into any frame while browsing', functio
         expect($frame->diff(null))->not->toContain(TuiVault::SECRET);
     }
 });
+
+it('follows the active section and displays descriptions at the appropriate width', function (int $width): void {
+    $dir = TuiVault::make(['default.env' => "FREE=free\nFIRST=one\nLAST=two\n"]);
+    file_put_contents($dir.'/layout.json', json_encode(['version' => 1, 'sections' => [
+        ['name' => 'Start', 'items' => [['group' => 'First group', 'items' => [['key' => 'FIRST', 'description' => 'Source endpoint']]]]],
+        ['name' => 'Finish', 'items' => [['key' => 'LAST']]],
+    ]], JSON_THROW_ON_ERROR));
+
+    $browser = B::open($dir, $width);
+    $browser->tty->type(']', 'q');
+    expect($browser->run())->toBe(MatrixView::QUIT)
+        ->and($browser->cursor())->toBe('FIRST/default')
+        ->and($browser->screen())->toContain('Start', 'First group', 'Source endpoint')
+        ->and(str_contains($browser->tty->screen()[0], 'Description'))->toBe($width >= 80);
+    $browser->tty->type(']', 'q');
+    expect($browser->run())->toBe(MatrixView::QUIT)->and($browser->cursor())->toBe('LAST/default');
+})->with([[40], [79], [80], [120]]);

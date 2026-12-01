@@ -53,8 +53,8 @@ beforeEach(function (): void {
 it('leaves the terminal settings byte-identical after start and stop', function (array $env): void {
     ['pty' => $pty, 'out' => $out] = ttyScenario('start-stop', $env);
     $pty->waitFor('<<READY>>');
-    $output = $pty->output();
     $result = ttyResult($pty, $out);
+    $output = $pty->output();
 
     expect($result['code'])->toBe(0)
         ->and($result['before'])->not->toBe('')
