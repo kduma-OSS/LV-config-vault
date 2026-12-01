@@ -150,6 +150,10 @@ final class PendingChanges
             Change::ADD_SECTION => 'Add section '.$change['name'].' in '.$change['column'],
             Change::REMOVE_SECTION => 'Remove section '.$change['name'].' from '.$change['column'],
             Change::COMMENT => ($change['comment'] === null ? 'Remove the comment on ' : 'Comment on ').$change['name'].' in '.$change['column'],
+            'disable' => 'Disable '.$change['name'].' in '.$change['column'],
+            'enable' => 'Enable '.$change['name'].' in '.$change['column'],
+            'remove-disabled' => 'Remove disabled '.$change['name'].' from '.$change['column'],
+            'convert-commented' => 'Convert commented '.$change['name'].' in '.$change['column'],
             default => $change['op'],
         };
     }
@@ -177,10 +181,28 @@ final class PendingChanges
         return $names;
     }
 
+    public function disabledOperation(string $column, string $name): ?string
+    {
+        foreach ($this->queue as $change) {
+            if (in_array($change['op'], ['disable', 'enable', 'remove-disabled', 'convert-commented'], true) && $change['column'] === $column && $change['name'] === $name) {
+                return $change['op'];
+            }
+        }
+
+        return null;
+    }
+
     /** Whether the variable is defined nowhere in the column's chain once the queue is applied: a pending set counts as present, a pending remove continues to the next layer. */
     public function isMissing(Matrix $matrix, string $name, string $column): bool
     {
         foreach ($this->inheritanceChain($matrix, $column) as $id) {
+            $disabled = $this->disabledOperation($id, $name);
+            if ($disabled === 'enable') {
+                return false;
+            }
+            if ($disabled === 'disable') {
+                continue;
+            }
             $pending = $this->pending($id, $name);
 
             if ($pending !== null) {

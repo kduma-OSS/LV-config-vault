@@ -154,7 +154,7 @@ it('offers exactly the actions of an encrypted cell, in order, and no reveal wit
     $s->run();
 
     expect($panel)->toContain('API_TOKEN in staging')->toContain("Secret: \u{1F512} ")->and($panel)->not->toContain('Reveal')
-        ->and(S::entries($panel))->toBe(['› Set a plain value', 'Replace the secret', 'Remove from this layer', 'Add a comment', 'Back'])
+        ->and(S::entries($panel))->toBe(['› Set a plain value', 'Replace the secret', 'Remove from this layer', 'Add a comment', 'Remove from every layer', 'Disable in this layer', 'Back'])
         ->and($s->tty->transcript())->not->toContain(TuiVault::SEED_SECRET);
 });
 
@@ -221,13 +221,13 @@ it('refuses to edit a non-UTF-8 value in its own layer and leaves the file alone
     // old: refuses to edit a non-UTF-8 value in its own layer and leaves the file alone
     $s = editor(['default.env' => "LATIN=\"caf\xE9 ol\xE9\"\nAPP_NAME=Vault\n"]);
     $bytes = $s->file('default.env');
-    $s->keys($s->open('LATIN', 'default'), $s->snap($panel), B::ENTER);
+    $s->keys($s->open('LATIN', 'default'), $s->snap($panel), B::ESC);
     $s->keys($s->open('LATIN', 'staging'), $s->snap($inherited), B::ESC);
     $s->keys(S::QUIT);
 
     expect($s->run())->toBe(0)
         ->and($panel)->toContain('LATIN in default is not valid UTF-8; edit the file by hand.', 'Plain value: (not UTF-8)', 'Back')
-        ->and($panel)->not->toContain('plain value')->and($panel)->not->toContain('Remove')->and($panel)->not->toContain('comment')
+        ->and($panel)->not->toContain('Change the plain value', 'Remove from this layer', 'Add a comment')
         ->and($inherited)->toContain('Set a plain value')
         ->and($s->tty->transcript())->not->toContain('Value of LATIN')
         ->and($s->file('default.env'))->toBe($bytes);
@@ -246,7 +246,7 @@ it('labels a non-UTF-8 value, also when inherited, and does not count it as miss
 it('shows why a read-only column cannot be edited and offers only Back (or the reveal) there', function (): void {
     // old: prints the reason of every read-only column (the columns were unreachable there; the panel is new)
     $s = editor(['staging.web.env' => "ML=\"one\ntwo\"\n"], reveal: true);
-    $s->keys($s->snap($matrix), $s->open('MAIL_HOST', 'staging.web'), $s->snap($panel), B::ENTER);
+    $s->keys($s->snap($matrix), $s->open('MAIL_HOST', 'staging.web'), $s->snap($panel), B::ESC);
     $s->keys($s->open('API_TOKEN', 'staging.web'), $s->snap($secret), B::ESC, S::QUIT);
     $s->run();
 
@@ -905,4 +905,28 @@ it('never draws a stored secret without a reveal closure, whatever is opened', f
     expect($field)->toMatch('/│ > {10}/u')->and($field)->not->toContain('Current value')
         ->and($inherited)->not->toContain('Reveal')
         ->and($s->tty->transcript())->not->toContain(TuiVault::SEED_SECRET)->and($s->tty->transcript())->not->toContain('Reveal');
+});
+
+it('disables and enables an override while displaying the inherited effective value', function (): void {
+    $s = editor(['default.env' => "APP_NAME=base\n", 'staging.env' => "export APP_NAME='stage' # note\n"]);
+    $original = $s->file('staging.env');
+    $s->keys($s->open('APP_NAME', 'staging'), S::choose('Disable in this layer'), S::SAVE, B::ENTER, S::YES);
+    $s->keys($s->open('APP_NAME', 'staging'), $s->snap($disabled), S::choose('Enable in this layer'), S::SAVE, B::ENTER, S::YES, S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($disabled)->toContain('Inherited from default: base', 'Disabled definition: stage')
+        ->and($s->file('staging.env'))->toBe($original);
+});
+
+it('converts a commented override and removes active and disabled definitions together', function (): void {
+    $s = editor(['default.env' => "APP_NAME=base\n", 'staging.env' => "# APP_NAME=stage\n"]);
+    $s->keys($s->at('APP_NAME', 'staging'), 'x', S::choose('Convert commented'), S::SAVE, B::ENTER, S::YES);
+    $s->keys($s->step(static function (S $session): void {
+        expect($session->file('staging.env'))->toContain('#~ APP_NAME=stage');
+    }));
+    $s->keys($s->open('APP_NAME', 'staging'), S::choose('Remove from every layer'), S::YES, S::SAVE, B::ENTER, S::YES, S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($s->file('default.env'))->not->toContain('APP_NAME')
+        ->and($s->file('staging.env'))->not->toContain('APP_NAME');
 });

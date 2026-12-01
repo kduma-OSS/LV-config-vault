@@ -68,11 +68,45 @@ final class VaultMatrix
             }
         }
 
+        $disabled = [];
+        $candidates = [];
+        foreach ($columns as $column) {
+            foreach ($documents[$column->id]->disabledEntries() as $entry) {
+                $rows[$entry->name] ??= new MatrixRow($entry->name, $entry->section, $entry->comments, disabledOnly: true);
+                $encrypted = Vault::isEncrypted($entry->value);
+                $binary = ! mb_check_encoding($entry->value, 'UTF-8');
+                $disabled[$column->id][$entry->name] = [
+                    'value' => $encrypted || $binary ? null : $entry->value,
+                    'kid' => $encrypted ? KeyPair::ciphertextKeyId($entry->value) : null,
+                    'fingerprint' => $encrypted ? KeyPair::ciphertextFingerprint($entry->value) : KeyPair::fingerprint($entry->value),
+                    'comment' => $entry->comment(),
+                    'binary' => $binary,
+                    'encrypted' => $encrypted,
+                ];
+            }
+            foreach ($documents[$column->id]->commentedCandidates() as $entry) {
+                $candidates[$column->id][$entry->name] = ($candidates[$column->id][$entry->name] ?? 0) + 1;
+                $rows[$entry->name] ??= new MatrixRow($entry->name, null, [], disabledOnly: true);
+            }
+        }
+
         $cells = [];
 
         foreach ($rows as $row) {
             foreach ($columns as $column) {
-                $cells[$row->name][$column->id] = self::cell($row->name, $column, $values, $comments);
+                $effective = self::cell($row->name, $column, $values, $comments);
+                $cells[$row->name][$column->id] = new MatrixCell(
+                    $effective->state,
+                    $effective->value,
+                    $effective->expression,
+                    $effective->kid,
+                    $effective->fingerprint,
+                    $effective->inheritedFrom,
+                    $effective->binary,
+                    $effective->comment,
+                    $disabled[$column->id][$row->name] ?? null,
+                    ($candidates[$column->id][$row->name] ?? 0) === 1,
+                );
             }
         }
 

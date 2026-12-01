@@ -436,9 +436,9 @@ it('exports the matrix as csv without secret values', function (): void {
     expect($status)->toBe(200)
         ->and($response->header('Content-Type'))->toBe('text/csv; charset=utf-8')
         ->and($response->header('Content-Disposition'))->toBe('attachment; filename="vault.csv"')
-        ->and($response->body)->toStartWith("section,name,default,default comment,production,production comment\r\n")
-        ->and($response->body)->toContain("Core,APP,base,,prod,\r\n")
-        ->and($response->body)->toMatch('/TOKEN,,,encrypted kid=[0-9a-f]{8} fp=[0-9a-f]{8},\r\n/')
+        ->and($response->body)->toStartWith("section,name,default,default comment,production,production comment,default disabled,production disabled\r\n")
+        ->and($response->body)->toContain("Core,APP,base,,prod,,,\r\n")
+        ->and($response->body)->toMatch('/TOKEN,,,encrypted kid=[0-9a-f]{8} fp=[0-9a-f]{8},,,\r\n/')
         ->and($response->body)->not->toContain($this->secret);
 });
 
@@ -519,3 +519,24 @@ it('rejects bad comment changes without echoing the comment text', function (arr
     'too many lines' => [[['op' => 'comment', 'column' => 'production', 'name' => 'APP', 'comment' => str_repeat("%MARK%\n", 25)]]],
     'section header lookalike' => [[['op' => 'comment', 'column' => 'production', 'name' => 'APP', 'comment' => '== %MARK% ==']]],
 ]);
+
+it('reveals only a valid parked ciphertext with an explicit boolean selector', function (): void {
+    $vault = new Vault($this->dir);
+    $ciphertext = $vault->encrypt('production', 'TOKEN', $this->secret);
+    ($this->write)('production.env', "#~ TOKEN=$ciphertext\n\n#~ BROKEN=vault:invalid\n");
+    $keys = new KeyResolver($this->dir, fn (string $name): ?string => $name === 'VAULT_DECRYPTION_KEY' ? $this->pair->secretKey() : null);
+    $api = new EditorApi($vault, keys: $keys);
+    [, $matrix, $matrixResponse] = apiCall($api, 'GET', '/api/matrix');
+    $reveal = fn (array $data) => $api->handle(new Request('POST', '/api/reveal', '/api/reveal', [], ['x-vault-reveal' => $matrix['revealKey']], json_encode($data)), 'csrf-token');
+    $selector = ['column' => 'production', 'name' => 'TOKEN'];
+
+    expect($matrixResponse->body)->not->toContain($ciphertext)->not->toContain($this->secret)
+        ->and($reveal($selector + ['disabled' => null])->status)->toBe(422)
+        ->and($reveal($selector)->status)->toBe(422)
+        ->and($reveal(['column' => 'production', 'name' => 'BROKEN', 'disabled' => true])->status)->toBe(422)
+        ->and($keys->isResolved('production'))->toBeFalse();
+
+    $response = $reveal($selector + ['disabled' => true]);
+    expect($response->status)->toBe(200)
+        ->and(json_decode($response->body, true)['value'])->toBe($this->secret);
+});

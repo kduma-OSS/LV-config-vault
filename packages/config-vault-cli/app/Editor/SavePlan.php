@@ -7,9 +7,13 @@ namespace App\Editor;
 use App\Keys\VaultLock;
 use KDuma\ConfigVault\AtomicFile;
 use KDuma\ConfigVault\Layer\AddSection;
+use KDuma\ConfigVault\Layer\ConvertCommentedKey;
+use KDuma\ConfigVault\Layer\DisableKey;
+use KDuma\ConfigVault\Layer\EnableKey;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\LayerEdit;
 use KDuma\ConfigVault\Layer\Position;
+use KDuma\ConfigVault\Layer\RemoveDisabled;
 use KDuma\ConfigVault\Layer\RemoveKey;
 use KDuma\ConfigVault\Layer\RemoveSection;
 use KDuma\ConfigVault\Layer\SetComment;
@@ -221,6 +225,25 @@ final readonly class SavePlan
         ));
 
         foreach ($group as $change) {
+            $stateEdit = match ($change->op) {
+                Change::DISABLE => new DisableKey($change->name),
+                Change::ENABLE => new EnableKey($change->name),
+                Change::REMOVE_DISABLED => new RemoveDisabled($change->name),
+                Change::CONVERT_COMMENTED => new ConvertCommentedKey($change->name),
+                default => null,
+            };
+            if ($stateEdit !== null) {
+                $edits[] = $stateEdit;
+                if ($change->op === Change::DISABLE) {
+                    $top = array_values(array_diff($top, [$change->name]));
+                    $defined = array_values(array_diff($defined, [$change->name]));
+                } elseif ($change->op === Change::ENABLE) {
+                    $defined[] = $change->name;
+                }
+
+                continue;
+            }
+
             if ($change->op === Change::REMOVE) {
                 $edits[] = new RemoveKey($change->name, true);
                 $top = array_values(array_diff($top, [$change->name]));

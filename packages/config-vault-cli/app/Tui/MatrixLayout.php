@@ -93,7 +93,21 @@ final readonly class MatrixLayout
             default => '',
         };
 
+        if ($cell?->disabled !== null) {
+            $text = '⊘'.($text === '' ? ' disabled' : ' '.$text);
+        }
+
         return Text::clip($text, max(1, $width - strlen($mark))).$mark;
+    }
+
+    /** @param array<string, mixed> $disabled */
+    public static function disabledText(array $disabled): string
+    {
+        if ($disabled['encrypted'] ?? false) {
+            return '🔒 '.($disabled['kid'] ?? '').' '.($disabled['fingerprint'] ?? '');
+        }
+
+        return ($disabled['binary'] ?? false) ? '(not UTF-8)' : (($disabled['value'] ?? '') === '' ? '(empty)' : (string) $disabled['value']);
     }
 
     /** The first visible index after scrolling as little as possible to show $cursor (and the item before it with $leadIn). */

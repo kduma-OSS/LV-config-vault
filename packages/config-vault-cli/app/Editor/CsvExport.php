@@ -17,7 +17,7 @@ final class CsvExport
     public static function render(Matrix $matrix): string
     {
         $ids = array_map(static fn ($column): string => $column->id, $matrix->columns());
-        $lines = [self::line(['section', 'name', ...array_merge(...array_map(static fn (string $id): array => [$id, $id.' comment'], $ids))])];
+        $lines = [self::line(['section', 'name', ...array_merge(...array_map(static fn (string $id): array => [$id, $id.' comment'], $ids)), ...array_map(static fn (string $id): string => $id.' disabled', $ids)])];
 
         foreach ($matrix->rows() as $row) {
             $fields = [$row->section ?? '', $row->name];
@@ -28,6 +28,9 @@ final class CsvExport
                 $fields[] = $cell->state === CellState::Plain || $cell->state === CellState::Encrypted ? $cell->comment ?? '' : ''; // an inherited cell shows the comment of its own layer
             }
 
+            foreach ($ids as $id) {
+                $fields[] = $matrix->cell($row->name, $id)->disabled !== null ? 'disabled' : '';
+            }
             $lines[] = self::line($fields);
         }
 

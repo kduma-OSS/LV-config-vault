@@ -34,8 +34,8 @@ final class TuiSession
 
     /**
      * @param  ?\Closure(SavePlan, array<string, ?string>, ChangeSet): (SaveResult|list<string>)  $persist  default: SavePlan::save()
-     * @param  bool|\Closure(Screen): (\Closure(string, string, ?string): void)  $reveal  true: a reveal closure that only records its
-     *                                                                                    calls; a closure: makes the real one (e.g. SecretReveal::reveal(...)) for this screen; calls are recorded either way
+     * @param  bool|\Closure(Screen): (\Closure(string, string, ?string, bool): void)  $reveal  true: a reveal closure that only records its
+     *                                                                                          calls; a closure: makes the real one (e.g. SecretReveal::reveal(...)) for this screen; calls are recorded either way
      * @param  bool  $interruptible  whether the FakeTty has signals (Ctrl+C inside suspend() reaches the code)
      */
     public function __construct(
@@ -61,11 +61,11 @@ final class TuiSession
             $this->screen,
             new Vault($dir),
             $persist ?? static fn (SavePlan $plan, array $etags, ChangeSet $set): SaveResult => $plan->save($etags, $set),
-            $reveal !== false ? function (string $column, string $name, ?string $env) use ($real): void {
+            $reveal !== false ? function (string $column, string $name, ?string $env, bool $disabled = false) use ($real): void {
                 $this->reveals[] = [$column, $name, $env];
 
                 if ($real !== null) {
-                    $real($column, $name, $env);
+                    $real($column, $name, $env, $disabled);
                 }
             } : null,
         );

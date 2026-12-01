@@ -49,7 +49,7 @@ final class TuiEditor
 
     /**
      * @param  \Closure(SavePlan, array<string, ?string>, ChangeSet): (SaveResult|list<string>)  $persist  writes the plan (TuiCommand::persist())
-     * @param  ?\Closure(string, string, ?string): void  $reveal  reveals one secret: column, name, environment of the column; null: no reveal action
+     * @param  ?\Closure(string, string, ?string, bool): void  $reveal  reveals one secret: column, name, environment of the column; null: no reveal action
      */
     public function __construct(
         private readonly Screen $screen,
@@ -104,6 +104,7 @@ final class TuiEditor
                         MatrixView::OPEN => $this->openCell(),
                         MatrixView::ADD => $this->addVariable(),
                         MatrixView::SECTIONS => $this->sections(),
+                        MatrixView::LAYER_STATE => $this->openCell(true),
                         MatrixView::UNDO => $this->undoPending(),
                         MatrixView::DISCARD => $this->confirmDiscard(),
                         MatrixView::SAVE => $this->review(),
@@ -153,7 +154,7 @@ final class TuiEditor
 
     // ---------- the cell panel ----------
 
-    private function openCell(): bool
+    private function openCell(bool $stateOnly = false): bool
     {
         $name = $this->model->nav->name;
         $columnId = $this->model->nav->column;
@@ -167,7 +168,8 @@ final class TuiEditor
         $state = $cell->state ?? CellState::Missing;
         $queue = $this->model->queue;
         $binary = $state === CellState::Plain && $cell?->binary === true;
-        $editable = $column->editable && ! $binary;
+        $disabledOperation = $queue->disabledOperation($columnId, $name);
+        $editable = $column->editable && ! $binary && ! in_array($disabledOperation, ['disable', 'enable'], true);
         $options = [];
 
         // a queued change can always be undone, even when a reload made the column read-only meanwhile
@@ -206,12 +208,45 @@ final class TuiEditor
             }
         }
 
+        if (! $stateOnly && $this->canRemoveEverywhere($name)) {
+            $options['remove-everywhere'] = 'Remove from every layer';
+        }
+
+        $layerState = [];
+        if ($column->editable && $disabledOperation === null && $queue->pending($columnId, $name) === null && $queue->pendingComment($columnId, $name) === null) {
+            if ($cell?->disabled !== null) {
+                if ($state === CellState::Missing || $state === CellState::Inherited) {
+                    $layerState['enable'] = 'Enable in this layer';
+                }
+                $layerState['remove-disabled'] = 'Remove disabled definition';
+            } elseif ($state === CellState::Plain || $state === CellState::Encrypted) {
+                $layerState['disable'] = 'Disable in this layer';
+            } elseif ($cell?->commentedCandidate) {
+                $layerState['convert-commented'] = 'Convert commented definition to disabled';
+            }
+        }
+
+        if ($this->reveal !== null && ($cell?->disabled['encrypted'] ?? false)) {
+            $layerState['reveal-disabled'] = 'Reveal disabled secret (shown once)';
+        }
+
+        if ($stateOnly && $layerState === []) {
+            $this->screen->status('There are no enable, disable or conversion actions for this cell.');
+
+            return false;
+        }
+
+        $options = $stateOnly ? $layerState : [...$options, ...$layerState];
+
         $options['back'] = 'Back';
 
         // deliberate: the first entry may undo a change or reveal a secret, which one click on [ Choose ] must not do
         $action = $this->screen->pick($name.' in '.$columnId, $options, null, $this->cellNote($name, $column, $cell), deliberate: true);
 
         match ($action) {
+            'remove-everywhere' => $this->removeEverywhere($name),
+            'disable', 'enable', 'remove-disabled', 'convert-commented' => $queue->enqueue(['op' => $action, 'column' => $columnId, 'name' => $name]),
+            'reveal-disabled' => $this->revealSecret($columnId, $name, true),
             'undo' => $queue->undo($this->model->matrix, $columnId, $name),
             'undo-comment' => $queue->undoComment($columnId, $name),
             'comment' => $this->askComment($name, $column, $cell),
@@ -226,11 +261,50 @@ final class TuiEditor
         return false;
     }
 
+    private function canRemoveEverywhere(string $name): bool
+    {
+        $found = false;
+        foreach ($this->model->matrix->columns() as $column) {
+            $cell = $this->model->cell($name, $column->id);
+            if ($cell?->disabled !== null || in_array($cell?->state, [CellState::Plain, CellState::Encrypted], true)) {
+                if (! $column->editable) {
+                    return false;
+                }
+                $found = true;
+            }
+
+            if ($this->model->queue->disabledOperation($column->id, $name) !== null || $this->model->queue->pending($column->id, $name) !== null) {
+                return false;
+            }
+        }
+
+        return $found;
+    }
+
+    private function removeEverywhere(string $name): void
+    {
+        if (! $this->screen->confirm('Remove '.$name.' from every layer?')) {
+            return;
+        }
+
+        $model = $this->model;
+        foreach ($model->matrix->columns() as $column) {
+            $cell = $model->cell($name, $column->id);
+            if (in_array($cell?->state, [CellState::Plain, CellState::Encrypted], true)) {
+                $model->queue->enqueue(['op' => Change::REMOVE, 'column' => $column->id, 'name' => $name]);
+            }
+            if ($cell?->disabled !== null) {
+                $model->queue->enqueue(['op' => 'remove-disabled', 'column' => $column->id, 'name' => $name]);
+            }
+        }
+
+    }
+
     /** Hands the reveal to the stage that owns the key and the value view; the environment picks the key. */
-    private function revealSecret(string $column, string $name): void
+    private function revealSecret(string $column, string $name, bool $disabled = false): void
     {
         if ($this->reveal !== null) {
-            ($this->reveal)($column, $name, ChangeSet::columns($this->vault)[$column][0] ?? null);
+            ($this->reveal)($column, $name, ChangeSet::columns($this->vault)[$column][0] ?? null, $disabled);
         }
     }
 
@@ -253,6 +327,13 @@ final class TuiEditor
                 ($pending['value'] ?? '') === '' => '(empty)',
                 default => Text::clip((string) $pending['value'], 60),
             };
+        }
+
+        if ($cell?->disabled !== null) {
+            $lines[] = 'Disabled definition: '.MatrixLayout::disabledText($cell->disabled);
+        }
+        if (($disabledOperation = $this->model->queue->disabledOperation($column->id, $name)) !== null) {
+            $lines[] = 'Pending: '.$disabledOperation;
         }
 
         $comment = $this->commentNotice($name, $column, $cell);

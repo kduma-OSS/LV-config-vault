@@ -144,3 +144,7 @@ textarea.comment-input { flex: 1 1 100%; min-width: 160px; font: 12px var(--mono
 .key-error p { margin: 0 0 4px; }
 .key-error ul { margin: 4px 0; padding-left: 18px; font: 12px/1.4 var(--mono); }
 .key-warning { font-weight: 700; }
+
+.parked, .all-disabled .name { color: var(--muted); }
+.parked, .layer-actions { font-size: 12px; }
+details > summary { cursor: pointer; }

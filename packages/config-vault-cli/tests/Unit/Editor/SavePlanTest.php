@@ -6,6 +6,8 @@ use App\Editor\ChangeSet;
 use App\Editor\SaveConflict;
 use App\Editor\SavePlan;
 use App\Editor\SaveRejected;
+use App\Matrix\CellState;
+use App\Matrix\VaultMatrix;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
@@ -317,4 +319,14 @@ it('removes the comment lines with a removed key and refuses remove plus comment
         ['op' => 'comment', 'column' => 'production', 'name' => 'C', 'comment' => 'x'],
         ['op' => 'remove', 'column' => 'production', 'name' => 'C'],
     ])))->toThrow(VaultException::class, 'removed and commented');
+});
+
+it('keeps a row with only a disabled definition in the matrix', function (): void {
+    $changes = ($this->changes)([['op' => 'disable', 'column' => 'production', 'name' => 'B']]);
+    $this->plan->save(['production.env' => ($this->etag)('production.env')], $changes);
+    $matrix = VaultMatrix::build($this->vault);
+
+    expect($matrix->cell('B', 'production')->disabled['value'])->toBe('2')
+        ->and($matrix->cell('B', 'production')->state)->toBe(CellState::Missing)
+        ->and($matrix->rows()[1]->disabledOnly)->toBeTrue();
 });

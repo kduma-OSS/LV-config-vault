@@ -68,6 +68,8 @@ final class MatrixView implements FooterButtons
      * "menu" is the entry of the binding in the Actions menu (Tab; its first key is what the entry presses), null for none: every
      * binding that returns an action or opens something has one, moves and Ctrl+C (Quit is there) do not.
      */
+    public const string LAYER_STATE = 'layer-state';
+
     public const array BINDINGS = [
         ['keys' => [Key::UP, Key::DOWN, Key::LEFT, Key::RIGHT, 'char:k', 'char:j', 'char:h', 'char:l'], 'label' => '↑ ↓ ← →  k j h l', 'help' => 'Move between cells', 'action' => null, 'menu' => null],
         ['keys' => [Key::PAGE_UP, Key::PAGE_DOWN], 'label' => 'PgUp PgDn', 'help' => 'One screen up or down', 'action' => null, 'menu' => null],
@@ -79,6 +81,7 @@ final class MatrixView implements FooterButtons
         ['keys' => [Key::ENTER], 'label' => 'Enter', 'help' => 'Open the cell: change, remove, comment, reveal', 'action' => self::OPEN, 'menu' => 'Open the cell'],
         ['keys' => ['char:a'], 'label' => 'a', 'help' => 'Add a variable', 'action' => self::ADD, 'menu' => 'Add a variable'],
         ['keys' => ['char:S'], 'label' => 'S', 'help' => 'Sections: add or remove a section in a layer file', 'action' => self::SECTIONS, 'menu' => 'Sections'],
+        ['keys' => ['char:x'], 'label' => 'x', 'help' => 'Enable or disable the selected cell', 'action' => self::LAYER_STATE, 'menu' => 'Enable or disable cell'],
         ['keys' => ['char:u'], 'label' => 'u', 'help' => 'Undo a pending change', 'action' => self::UNDO, 'menu' => 'Undo a pending change'],
         ['keys' => ['char:D'], 'label' => 'D', 'help' => 'Discard all pending changes', 'action' => self::DISCARD, 'menu' => 'Discard all pending changes'],
         ['keys' => ['char:s'], 'label' => 's', 'help' => 'Review the pending changes and save them', 'action' => self::SAVE, 'menu' => 'Review and save'],
@@ -492,6 +495,10 @@ final class MatrixView implements FooterButtons
 
         $state = $this->model->cell($name, $column->id)?->state;
 
+        if ($this->model->row($name)?->disabledOnly) {
+            return Style::DIM;
+        }
+
         return $state === null || $state === CellState::Inherited ? Style::DIM : Style::PLAIN;
     }
 
@@ -510,6 +517,10 @@ final class MatrixView implements FooterButtons
 
         $text = $this->model->cellText($nav->name, $nav->column, $frame->width);
         $line = $nav->name.' in '.$nav->column.': '.($text === '' ? 'missing' : $text);
+        $cell = $this->model->cell($nav->name, $nav->column);
+        if ($cell?->disabled !== null) {
+            $line .= ' · disabled: '.MatrixLayout::disabledText($cell->disabled);
+        }
         $frame->put($row, 1, $line);
 
         foreach ($columns as $column) {

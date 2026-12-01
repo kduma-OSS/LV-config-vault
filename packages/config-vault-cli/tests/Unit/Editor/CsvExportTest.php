@@ -35,18 +35,18 @@ it('renders header, states and RFC 4180 quoting with CRLF', function (): void {
     ]));
 
     expect($csv)->toBe(
-        "section,name,default,default comment,production,production comment\r\n"
-        ."Core,APP,base,,\"say \"\"hi\"\", ok\",\r\n"
-        .",KEY,,,encrypted kid=a1b2c3d4 fp=0f0f0f0f,\r\n"
-        ."Core,DEBUG,false,,inherited from default,\r\n"
-        ."Core,MULTI,\"a\nb\",,,\r\n"
+        "section,name,default,default comment,production,production comment,default disabled,production disabled\r\n"
+        ."Core,APP,base,,\"say \"\"hi\"\", ok\",,,\r\n"
+        .",KEY,,,encrypted kid=a1b2c3d4 fp=0f0f0f0f,,,\r\n"
+        ."Core,DEBUG,false,,inherited from default,,,\r\n"
+        ."Core,MULTI,\"a\nb\",,,,,\r\n"
     )->and(str_starts_with($csv, "\xEF\xBB\xBF"))->toBeFalse();
 });
 
 it('protects fields that a spreadsheet would read as formulas', function (string $value, string $expected): void {
     $csv = CsvExport::render(csvMatrix(['X' => [null, new MatrixCell(CellState::Plain, $value), new MatrixCell(CellState::Missing)]]));
 
-    expect($csv)->toBe("section,name,default,default comment,production,production comment\r\n,X,".$expected.",,,\r\n");
+    expect($csv)->toBe("section,name,default,default comment,production,production comment,default disabled,production disabled\r\n,X,".$expected.",,,,,\r\n");
 })->with([
     'equals' => ['=1+1', "'=1+1"],
     'plus' => ['+x', "'+x"],
@@ -65,8 +65,8 @@ it('adds a comment column per layer, empty for inherited and missing cells, quot
     ]));
 
     expect($csv)->toBe(
-        "section,name,default,default comment,production,production comment\r\n"
-        .",APP,base,\"line one\nline, two\",inherited from default,\r\n"
-        .",KEY,,,encrypted kid=a1b2c3d4 fp=0f0f0f0f,'=cmd\r\n"
+        "section,name,default,default comment,production,production comment,default disabled,production disabled\r\n"
+        .",APP,base,\"line one\nline, two\",inherited from default,,,\r\n"
+        .",KEY,,,encrypted kid=a1b2c3d4 fp=0f0f0f0f,'=cmd,,\r\n"
     );
 });

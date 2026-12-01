@@ -7,6 +7,14 @@ namespace App\Editor;
 /** One validated change of a layer file (built by ChangeSet, which owns all the rules). */
 final readonly class Change
 {
+    public const string DISABLE = 'disable';
+
+    public const string ENABLE = 'enable';
+
+    public const string REMOVE_DISABLED = 'remove-disabled';
+
+    public const string CONVERT_COMMENTED = 'convert-commented';
+
     public const string SET = 'set';
 
     public const string REMOVE = 'remove';

@@ -90,10 +90,10 @@ final class SecretReveal
      *
      * @throws InputClosed
      */
-    public function reveal(string $column, string $name, ?string $env = null): void
+    public function reveal(string $column, string $name, ?string $env = null, bool $disabled = false): void
     {
         try {
-            $env = $this->revealer->locate($column, $name)['env'];
+            $env = $this->revealer->locate($column, $name, $disabled)['env'];
         } catch (VaultException $e) {
             $this->screen->status(OutputSafe::clean($e->getMessage()), Screen::ERROR);
 
@@ -105,7 +105,7 @@ final class SecretReveal
         }
 
         try {
-            $value = $this->revealer->reveal($column, $name);
+            $value = $this->revealer->reveal($column, $name, $disabled);
         } catch (VaultException $e) {
             $this->screen->status(OutputSafe::clean($e->getMessage()), Screen::ERROR);
 

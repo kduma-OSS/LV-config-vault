@@ -402,3 +402,16 @@ it('forgets every key on shutdown', function (): void {
 
     expect($rig->keys->isResolved('staging'))->toBeFalse();
 });
+
+it('reveals a parked secret only in the value view', function (): void {
+    $dir = TuiVault::sample();
+    $path = $dir.'/staging.env';
+    $contents = file_get_contents($path);
+    file_put_contents($path, preg_replace('/^API_TOKEN=/m', '#~ API_TOKEN=', $contents));
+    $rig = revealRig(static fn (string $dir, string $key): array => ['VAULT_DECRYPTION_KEY_STAGING' => $key], $dir);
+    $s = $rig->s;
+    $s->keys($s->open('API_TOKEN', 'staging'), S::choose('Reveal disabled secret'), B::ESC, S::QUIT);
+
+    expect($s->run())->toBe(0);
+    expectOnlyInValueView($s->tty, TuiVault::SECRET);
+});

@@ -127,11 +127,13 @@ final class EditorApi
         $column = $data['column'] ?? null;
         $name = $data['name'] ?? null;
 
-        if (array_diff(array_keys($data), ['column', 'name']) !== [] || ! is_string($column) || ! is_string($name) || $this->revealer === null || $this->unlock === null) {
+        $disabled = array_key_exists('disabled', $data) ? $data['disabled'] : false;
+
+        if (! is_bool($disabled) || array_diff(array_keys($data), ['column', 'name', 'disabled']) !== [] || ! is_string($column) || ! is_string($name) || $this->revealer === null || $this->unlock === null) {
             throw new VaultException('Vault: reveal needs a "column" and a "name" of a variable.');
         }
 
-        $env = $this->revealer->locate($column, $name)['env']; // validation comes before any key work
+        $env = $this->revealer->locate($column, $name, $disabled)['env']; // validation comes before any key work
 
         try {
             $job = $this->unlock->begin($env);
@@ -143,7 +145,7 @@ final class EditorApi
             return Response::json(202, ['pending' => true, 'job' => $job['job'], 'env' => $job['env']]);
         }
 
-        $value = $this->revealer->reveal($column, $name);
+        $value = $this->revealer->reveal($column, $name, $disabled);
         $data = ['column' => $column, 'name' => $name, 'value' => $value];
 
         if (! mb_check_encoding($value, 'UTF-8')) {

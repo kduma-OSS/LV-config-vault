@@ -157,7 +157,7 @@
   }
 
   function allRows() {
-    const rows = state.matrix.rows.map((r) => ({ name: r.name, section: r.section, cells: r.cells, isNew: false }));
+    const rows = state.matrix.rows.map((r) => ({ ...r, isNew: false }));
     for (const r of state.newRows) rows.push({ name: r.name, section: r.section, cells: {}, isNew: true });
     return rows;
   }
@@ -615,7 +615,7 @@
     revealWaitTimer = setTimeout(() => { if (token === revealInFlight) setRevealWait(true); }, 400);
     let res;
     try {
-      res = await api('/api/reveal', { column: originCol, name }, { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true });
+      res = await api('/api/reveal', { column: originCol, name, ...(at.startsWith('disabled:') ? { disabled: true } : {}) }, { headers: { 'X-Vault-Reveal': state.revealKey }, soft403: true });
     } finally {
       if (token === revealInFlight) { clearTimeout(revealWaitTimer); setRevealWait(false); }
     }
@@ -675,9 +675,13 @@
       const i = state.queue.findIndex((c) => isVarOp(c) && c.column === col.id && c.name === row.name);
       if (i >= 0) { wipe(state.queue[i]); state.queue.splice(i, 1); n++; }
       dropComment(col.id, row.name);
-      if (!cell || (cell.state !== 'plain' && cell.state !== 'encrypted')) continue;
-      if (!col.editable) { skipped.push(colLabel(col)); continue; }
-      state.queue.push({ id: ++seq, op: 'remove', column: col.id, name: row.name });
+      const active = cell?.state === 'plain' || cell?.state === 'encrypted';
+      if (!active && !cell?.disabled) continue;
+      if (!col.editable || !NAME_RE.test(row.name)) { skipped.push(colLabel(col)); continue; }
+      if (cell.disabled && !state.queue.some((c) => c.op === 'remove-disabled' && c.column === col.id && c.name === row.name)) {
+        state.queue.push({ id: ++seq, op: 'remove-disabled', column: col.id, name: row.name });
+      }
+      if (active) state.queue.push({ id: ++seq, op: 'remove', column: col.id, name: row.name });
       n++;
     }
     if (skipped.length) toast(row.name + ' is also defined in read-only column(s): ' + skipped.join(', '), true);
@@ -777,6 +781,7 @@
     const body = el('tbody');
     const needle = state.filter.trim().toLowerCase();
     const rows = allRows().filter((r) => (!needle || r.name.toLowerCase().includes(needle))
+      && (!$('disabled-filter').checked || Object.values(r.cells).some((cell) => cell.disabled))
       && (!state.missingIn || ((r.cells[state.missingIn] || { state: 'missing' }).state === 'missing')));
     const groups = [{ title: '(no section)', section: null }, ...allSections().map((s) => ({ title: s, section: s }))];
     let shown = 0;
@@ -788,6 +793,18 @@
     }
     if (!shown) body.append(el('tr', {}, [el('td', { colspan: cols.length + 1, class: 'hint', text: needle ? 'No variable matches the filter.' : 'No variables yet. Use "Add variable".' })]));
     table.replaceChildren(el('thead', {}, [head]), body);
+  }
+
+  function parkingOp(cell) {
+    if (!cell) return null;
+    const active = cell.state === 'plain' || cell.state === 'encrypted';
+    if (active && !cell.disabled) return 'disable';
+    if (!active && cell.disabled) return 'enable';
+    return null;
+  }
+
+  function layerAction(op, col, row) {
+    enqueue({ id: ++seq, op, column: col.id, name: row.name });
   }
 
   function renderRow(row) {
@@ -805,6 +822,15 @@
         on: { click: () => removeEverywhere(row) },
       }));
     }
+    const options = el('details', {}, [el('summary', { text: 'Row actions' })]);
+    for (const op of ['enable', 'disable']) {
+      const targets = state.matrix.columns.filter((c) => c.editable && NAME_RE.test(row.name) && parkingOp(row.cells[c.id]) === op);
+      if (targets.length) options.append(btn(op + ' everywhere', op + ' in every applicable layer', () => {
+        for (const col of targets) layerAction(op, col, row);
+      }));
+    }
+    if (options.children.length > 1) name.append(options);
+    if (Object.values(row.cells).some((c) => c.disabled) && !Object.values(row.cells).some((c) => ['plain', 'encrypted'].includes(c.state))) tr.classList.add('all-disabled');
     tr.append(name);
     for (const col of state.matrix.columns) tr.append(renderCell(col, row));
     return tr;
@@ -824,6 +850,24 @@
   function renderCell(col, row) {
     const td = renderCellBody(col, row);
     if (isEditing(col, row)) return td;
+    const cell = row.cells[col.id] || {};
+    if (cell.disabled) {
+      const parked = cell.disabled;
+      const at = 'disabled:' + col.id;
+      td.prepend(el('div', { class: 'parked', title: parked.comment || '' }, [
+        el('del', { text: parked.encrypted ? '🔒 ' + (parked.kid || 'encrypted') : (parked.binary ? '(not UTF-8)' : parked.value || '(empty)') }),
+        fpBadge(parked.fingerprint),
+        parked.kid && (revealedNode(at, col.id, row.name) || revealButton(at, col.id, row.name, row.name + ' (disabled)')),
+      ]));
+    }
+    if (col.editable && NAME_RE.test(row.name)) {
+      const menu = el('details', { class: 'layer-actions' }, [el('summary', { text: 'Layer actions' })]);
+      for (const op of [parkingOp(cell), cell.disabled && 'remove-disabled', !cell.disabled && cell.commentedCandidate && 'convert-commented'].filter(Boolean)) {
+        menu.append(btn(op, op + ' ' + row.name, () => layerAction(op, col, row)));
+      }
+      menu.append(btn('set null', 'Set the literal null', () => queueSet(col, row, 'null', 'literal')));
+      td.append(menu);
+    }
     const pc = pendingCommentFor(col.id, row.name);
     if (pc) td.classList.add('pending');
     const node = commentNode(col, row, pc);
@@ -1106,6 +1150,7 @@
   }
 
   function describe(change) {
+    if (['disable', 'enable', 'remove-disabled', 'convert-commented'].includes(change.op)) return change.op;
     if (change.op === 'remove') return 'remove';
     if (change.op === 'comment') return 'comment';
     if (change.op === 'add-section') return 'add section';
@@ -1327,6 +1372,7 @@
     });
     $('export-btn').addEventListener('click', () => guarded(exportCsv));
     $('missing-filter').addEventListener('change', (e) => { state.missingIn = e.target.value; renderGrid(); });
+    $('disabled-filter').addEventListener('change', renderGrid);
     $('sections-btn').addEventListener('click', openSections);
     document.addEventListener('visibilitychange', () => { if (document.hidden) hideReveal(); });
     $('filter').addEventListener('input', (e) => { state.filter = e.target.value; renderGrid(); });

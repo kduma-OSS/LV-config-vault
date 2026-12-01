@@ -6,6 +6,7 @@ namespace App\Tui;
 
 use App\Matrix\Matrix;
 use App\Matrix\MatrixCell;
+use App\Matrix\MatrixRow;
 
 /**
  * What MatrixView shows: the current matrix, the queue and the navigation. The controller owns it and changes it between runs
@@ -15,7 +16,7 @@ use App\Matrix\MatrixCell;
  */
 final class MatrixModel
 {
-    /** @var array<string, true> names of the matrix rows (PHP may turn the keys into ints; only isset() is used) */
+    /** @var array<string, MatrixRow> names of the matrix rows (PHP may turn the keys into ints; only isset() is used) */
     private array $rows = [];
 
     public function __construct(
@@ -33,7 +34,7 @@ final class MatrixModel
         $this->rows = [];
 
         foreach ($matrix->rows() as $row) {
-            $this->rows[$row->name] = true;
+            $this->rows[$row->name] = $row;
         }
 
         $this->reconcile();
@@ -50,16 +51,26 @@ final class MatrixModel
         return isset($this->rows[$name]) ? $this->matrix->cell($name, $column) : null;
     }
 
+    public function row(string $name): ?MatrixRow
+    {
+        return $this->rows[$name] ?? null;
+    }
+
     /** The text of a cell as the matrix shows it, at most $width display columns (see MatrixLayout::cellText()). */
     public function cellText(string $name, string $column, int $width): string
     {
+        $operation = $this->queue->disabledOperation($column, $name);
+        if ($operation !== null) {
+            return Text::clip($operation.' *', $width);
+        }
+
         return MatrixLayout::cellText($this->cell($name, $column), $this->queue->pending($column, $name), $this->queue->pendingComment($column, $name) !== null, $width);
     }
 
     /** Whether the cell shows a queued change (value, removal or comment). */
     public function isPending(string $name, string $column): bool
     {
-        return $this->queue->pending($column, $name) !== null || $this->queue->pendingComment($column, $name) !== null;
+        return $this->queue->pending($column, $name) !== null || $this->queue->pendingComment($column, $name) !== null || $this->queue->disabledOperation($column, $name) !== null;
     }
 
     /** The right part of the footer: the queue and the filter. */

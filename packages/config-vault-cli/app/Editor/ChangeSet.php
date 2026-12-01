@@ -18,6 +18,10 @@ use KDuma\ConfigVault\VaultException;
 final readonly class ChangeSet implements \Countable, \IteratorAggregate
 {
     private const array OPERATIONS = [
+        Change::DISABLE => ['op', 'column', 'name'],
+        Change::ENABLE => ['op', 'column', 'name'],
+        Change::REMOVE_DISABLED => ['op', 'column', 'name'],
+        Change::CONVERT_COMMENTED => ['op', 'column', 'name'],
         Change::SET => ['op', 'column', 'name', 'value', 'mode', 'section', 'after'],
         Change::REMOVE => ['op', 'column', 'name'],
         Change::COMMENT => ['op', 'column', 'name', 'comment'],
@@ -118,6 +122,10 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
 
         if ($isSectionOp) {
             return new Change($op, $column, basename($path), $path, $env, (string) $name, before: $before);
+        }
+
+        if (in_array($op, [Change::DISABLE, Change::ENABLE, Change::REMOVE_DISABLED, Change::CONVERT_COMMENTED], true)) {
+            return new Change($op, $column, basename($path), $path, $env, (string) $name);
         }
 
         if ($op !== Change::COMMENT) { // a comment never touches the value
