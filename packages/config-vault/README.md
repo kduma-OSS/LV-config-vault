@@ -85,6 +85,30 @@ MAIL_PASSWORD=vault:v1:3fa9c1d2:5e884898:Z2VuZXJhdGVkLWNpcGhlcnRleHQ...
 - Names starting with a public prefix (`VITE_`, `MIX_` by default; `public.prefixes` of `vault/config.json`) are public in a JS bundle and must not be encrypted (`$vault->isPublicName()`, reported by `check()`).
 - Ciphertexts are not padded, so their length reveals the approximate length of the secret.
 
+## Shared editor layout
+
+Editors store shared section order, subsections and variable descriptions in the optional UTF-8 file `vault/layout.json`. To migrate an existing Storage section, open it in either editor, create the FTP subsection and move the host variable into it. Preview and save to create a document like this:
+
+```json
+{
+  "version": 1,
+  "sections": [
+    { "name": "Storage", "items": [
+      { "key": "FILESYSTEM_IMAGES", "description": "Image filesystem" },
+      { "group": "FTP", "items": [
+        { "key": "FILESYSTEM_FTP_HOST", "description": "Import server" }
+      ] }
+    ] }
+  ]
+}
+```
+
+Each key can appear once. A section can mix variables and groups. Groups contain variables. Descriptions are optional public text on one line (up to 500 characters). Loading and exporting use the layer files. File headers and cell comments survive layout changes. With no layout file, the editors derive sections from the layers. Older releases through 0.6.0 ignore the layout file. Keys they add appear as unassigned, and keys they remove retain their layout entry until cleaned up.
+
+## Disabled layer definitions
+
+Prefix a single assignment with `#~ ` to park its value in the layer. For example, `#~ FILESYSTEM_FTP_HOST=archive` lets the environment inherit a host from its parent layer. With no active parent definition the key is absent. An active variant still overrides its parent. The marker works with older dotenv loaders because the whole line is a comment. The editors can explicitly convert ordinary commented assignments into parked entries. Key rotation in a vault with parked secrets requires a version that supports this marker.
+
 ## Private key sources
 
 `KeyResolver` looks for the private key of environment `E` (`{ENV}` = `E` upper-cased, `-` as `_`), the first match wins:

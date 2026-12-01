@@ -259,8 +259,18 @@ Validates the vault files **without the private key**: every layer parses, `defa
 no duplicate keys in a file, no encrypted value with a public prefix (the vault's `public.prefixes`, `VITE_*`/`MIX_*` by default), and the same strict reference rule as `vault:export --public` for every public entry (per environment and variant): it may reference through `${VAR}` only other public entries or names given with `--allow-ref=NAME`, never an encrypted entry or a key.
 Names listed in `public.references` of `vault/config.json` (and `--allow-ref=NAME`, which adds to it) are allowed; the build and the CLI's editor and TUI read the same file, so no flags are needed in CI. Problems of `vault/config.json` are reported (those in `public` also fail the public export). An unknown environment is an error. Exits with 1 and lists problems; succeeds without a `vault/` directory. Safe in CI.
 
-With `--decrypt` (and no `{env}` it uses the application's `APP_ENV`) it also finds the private key (`--variant` or `VAULT_VARIANT` selects the layers) and decrypts every entry that would be loaded.
+With `--decrypt` (and no `{env}` it uses the application's `APP_ENV`) it also finds the private key (`--variant` or `VAULT_VARIANT` selects the layers) and decrypts every effective entry and each parked ciphertext in the selected layers.
 It writes nothing and does not touch the config cache; a missing/wrong key or missing variant file exits with 1. This is the deploy preflight.
+
+### Disable or enable a layer definition
+
+```bash
+php artisan vault:disable production FILESYSTEM_FTP_HOST --variant=import
+php artisan vault:enable production FILESYSTEM_FTP_HOST --variant=import
+php artisan vault:disable production FILESYSTEM_FTP_HOST --everywhere
+```
+
+The first command parks the original assignment with the `#~ ` marker. The variant then inherits its effective value from production or the default layer. Enabling restores the assignment. Use `default` by itself as the environment to edit the shared layer. Use `--everywhere` with a named environment to edit its base layer and variants. Use `--variant` to address a single variant. An active definition in the same file must be removed before enabling a parked value.
 
 ## Authoring with the CLI
 

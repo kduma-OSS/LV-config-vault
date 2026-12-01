@@ -2,7 +2,7 @@
 
 Standalone command line tool for the [config vault](../../README.md), for any project that has a `vault/` directory, with or without Laravel.
 It is the superset of the Artisan commands of [`kduma/laravel-config-vault`](../laravel-config-vault/README.md): the day-to-day commands the plugin also has
-(`set`, `comment`, `remove`, `show`, `export`, `check`), plus the authoring commands that do not belong in a production application
+(`set`, `comment`, `disable`, `enable`, `remove`, `show`, `export`, `check`), plus the authoring commands that do not belong in a production application
 (`keys`, `access`, `yubikey`, `edit`, `tui`). It reads and writes the same vault files and accepts the same key sources, plus the age envelope.
 It is a [Laravel Zero](https://laravel-zero.com) 13 application shipped as one PHAR (`config-vault`), and as self-contained native binaries that need no PHP ([Standalone binary](#standalone-binary-no-php)).
 
@@ -129,6 +129,7 @@ The editor sends an in-memory page key in the `X-Vault-Page` header alongside it
 | `access` | CLI only | Named age recipients of an environment (`list`, `add`, `remove`, `init`, `sync`); every re-wrap shows the full list and asks (`--force` skips; refuses with `--no-interaction` otherwise) |
 | `set` | `vault:set` | Set a value (encrypted unless `--plain`); `--comment=` sets, changes (empty: removes) or keeps the comment |
 | `comment` | `vault:comment` | Set, change or remove the comment of a variable in one layer (the value is not touched, no private key needed) |
+| `disable` / `enable` | `vault:disable` / `vault:enable` | Park or restore a layer assignment, including secrets. Accepts `env key`, with `--variant` for one variant or `--everywhere` for the named environment and its variants. Use `default` as the environment for the shared layer. |
 | `remove` | `vault:remove` | Remove a value from a layer, with the comment lines directly above it |
 | `show` | `vault:list` | List the effective entries, their layers and comments (`list` is the built-in command listing commands) |
 | `export` | `vault:export` | Export the merged, decrypted vault |
@@ -327,8 +328,11 @@ private key is sent to the browser.
 Comments are shown under the value of each cell (of the layer's own entry; inherited cells show the comment of the layer they come from). The comment button of a
 cell edits its comment; a new variable or a cell without its own value can take a comment with its value. A comment is public text: it is never encrypted.
 
-Row order: the names of `default.env` in file order, then the names not seen yet in order of first appearance, going through `{env}.env` and its variants,
-environment after environment. A row takes its section and comments from the first layer that defines it.
+The section tabs follow the shared layout. Use **Layout…** to manage sections and subsections, or open a variable’s row actions to move it or edit its description. A muted description with a filename is a suggestion from a layer comment. Copy it explicitly to share it across layers. Search matches variable names and saved descriptions. On narrow screens the description appears under the name.
+
+The first layout edit creates `vault/layout.json` when saved. Value edits alone preserve the derived layout. Preview lists layout and layer diffs together. After a conflict, reload and review the queued changes again. The editor reports edits whose targets or original fields changed. Physical layer headers remain available through the advanced file-header menu.
+
+A parked value appears alongside the effective inherited, missing or active value. Layer actions enable, disable or remove the parked assignment, convert a commented assignment, or set a literal `null`. The disabled filter includes rows whose only definitions are parked.
 
 ### Matrix model
 
@@ -416,11 +420,15 @@ All routes in the table require the session cookie and the `X-Vault-Page` header
 | --- | --- |
 | `GET /api/matrix` | `{csrf, vault, matrix, problems, idleSeconds, reveal, revealKey?}` (the UI pings every `min(60, max(5, idleSeconds/3))` s while changes are queued); the matrix columns carry the etag of their file; `revealKey` only in the first response, with reveal |
 | `GET /api/export.csv` | the matrix as CSV (see above) |
-| `POST /api/reveal` | reveal only; body `{column, name}` + header `X-Vault-Reveal` -> `{column, name, value, notUtf8?}` (`notUtf8`: the plaintext is not valid UTF-8 and `value` shows U+FFFD in place of those bytes) |
+| `POST /api/reveal` | reveal only; body `{column, name, disabled?}` + header `X-Vault-Reveal` -> `{column, name, value, notUtf8?}` (`notUtf8`: the plaintext is not valid UTF-8 and `value` shows U+FFFD in place of those bytes) |
 | `POST /api/preview` | body `{etags, changes}` -> `{files: [{file, diff}], problems}` |
 | `POST /api/save` | same body -> `{saved, matrix}`; 409 `{error: "conflict", files}`; 422 `{error: "invalid", messages}` |
 | `GET /api/ping` | keep-alive: empty `204`; counts as activity. The UI calls it every 60 s while changes are queued (and the tab is visible) and warns when the server stops answering |
 | `POST /api/quit` | `{}` and the server stops |
+
+The matrix includes a `layout` object with source, document, etag, writability, reason, problems, unassigned keys and stale keys. Each row includes its section, subsection and description. Each cell can include a separate `disabled` value or ciphertext metadata. CSV appends `subsection`, `description` and one `<id> disabled` column per layer.
+
+Send `{op: "layout", document}` at most once in a preview or save, alongside the expected `etags["layout.json"]` (explicitly `null` for first creation). The layer operations `disable`, `enable`, `remove-disabled` and `convert-commented` each take `column` and `name`.
 
 A change is `{op: "set", column, name, value, mode: "literal"|"expression"|"secret", section?, after?}`, `{op: "remove", column, name}`, `{op: "comment", column, name, comment: string|null}` (`null` or empty removes the comment; public text, normalised and validated as in the core `CommentText`), `{op: "add-section", column, name, before?}` or `{op: "remove-section", column, name}` (empty sections only, else 422); `column` is `default`, `{env}` or `{env}.{variant}`.
 A comment needs the key defined in that layer file, or set in the same save; within one file the comment edits run after its set and remove edits. Removing and commenting the same key in one save is rejected. Each column in the matrix carries `sections`: a list of `{name, entries, keys}` for the sections declared in that column's file, where `keys` are the variable names in the section and `entries` their count (a section is removable when it reaches 0).
@@ -452,7 +460,8 @@ than 40×10 shows only "Terminal too small" until it is enlarged; resizing the w
 | `m` | Show only the variables missing in a column |
 | `Enter` | Open the cell: change, remove, comment, reveal |
 | `a` | Add a variable |
-| `S` | Sections: add or remove a section in a layer file |
+| `S` | Manage the shared layout or open advanced layer-file headers |
+| `[` / `]` | Previous / next section |
 | `u` | Undo a pending change |
 | `D` | Discard all pending changes |
 | `s` | Review the pending changes and save them |
