@@ -87,7 +87,13 @@ final class VaultMatrix
             }
             foreach ($documents[$column->id]->commentedCandidates() as $entry) {
                 $candidates[$column->id][$entry->name] = ($candidates[$column->id][$entry->name] ?? 0) + 1;
-                $rows[$entry->name] ??= new MatrixRow($entry->name, null, [], disabledOnly: true);
+            }
+        }
+
+        $definitions = $rows;
+        foreach ($candidates as $layerCandidates) {
+            foreach (array_keys($layerCandidates) as $name) {
+                $rows[$name] ??= new MatrixRow((string) $name, null, []);
             }
         }
 
@@ -111,16 +117,17 @@ final class VaultMatrix
             }
         }
 
-        [$rows, $layout] = self::layout($vault, $rows);
+        [$rows, $layout] = self::layout($vault, $rows, $definitions);
 
         return new Matrix($columns, $rows, $cells, $layout);
     }
 
     /**
      * @param  array<string, MatrixRow>  $rows
+     * @param  array<string, MatrixRow>  $definitions  rows with active or parked assignments
      * @return array{list<MatrixRow>, array<string, mixed>}
      */
-    private static function layout(Vault $vault, array $rows): array
+    private static function layout(Vault $vault, array $rows, array $definitions): array
     {
         $layout = $vault->layout();
         $effective = $layout;
@@ -142,7 +149,7 @@ final class VaultMatrix
 
         $positions = $effective->positions();
         $unassigned = array_diff_key($rows, $positions);
-        $stale = array_diff_key($positions, $rows);
+        $stale = array_diff_key($positions, $definitions);
         $ordered = [];
 
         foreach ($unassigned as $row) {
@@ -160,7 +167,7 @@ final class VaultMatrix
             'reason' => $layout->reason,
             'document' => $effective->document,
             'problems' => $layout->problems,
-            'unassigned' => array_map(strval(...), array_keys($unassigned)),
+            'unassigned' => array_map(strval(...), array_keys(array_intersect_key($unassigned, $definitions))),
             'stale' => array_map(strval(...), array_keys($stale)),
         ]];
     }

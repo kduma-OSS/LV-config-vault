@@ -274,3 +274,15 @@ it('falls back to derived grouping for an invalid or unsupported layout', functi
     'invalid lists' => ['{"version":1,"sections":{"0":{"name":"Broken","items":[]}}}', 'invalid'],
     'new version' => ['{"version":2,"sections":{"0":{"future":"data"}}}', 'file'],
 ]);
+
+it('offers ordinary commented assignments for conversion without counting them as definitions', function (): void {
+    ($this->write)('default.env', "# OLD=value\n# CANDIDATE=example\n#~ PARKED=1\n");
+    ($this->write)('layout.json', '{"version":1,"sections":[{"name":"Storage","items":[{"key":"OLD"},{"key":"PARKED"}]}]}');
+
+    $matrix = VaultMatrix::build($this->vault);
+
+    expect($matrix->layout()['stale'])->toBe(['OLD'])
+        ->and($matrix->layout()['unassigned'])->toBe([])
+        ->and($matrix->cell('CANDIDATE', 'default')->commentedCandidate)->toBeTrue()
+        ->and($matrix->cell('OLD', 'default')->disabled)->toBeNull();
+});
