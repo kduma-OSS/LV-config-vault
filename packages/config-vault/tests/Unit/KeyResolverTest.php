@@ -794,6 +794,21 @@ describe('live stderr', function (): void {
             ->and($shown)->toContain('seed is [redacted] and [redacted] done')->toEndWith('tail [redacted]');
     });
 
+    it('never lets a key stalled past the hold time appear whole in the combined output', function () use ($key): void {
+        $shown = '';
+        $command = KeyCommand::start('local', '{ printf "seed "; printf "%s" '.escapeshellarg(substr($key, 0, 25)).'; sleep 1; printf "%s done\n" '.escapeshellarg(substr($key, 25)).'; } >&2', 'X', sys_get_temp_dir(), 10, stderrSink: function (string $text) use (&$shown): void {
+            $shown .= $text;
+        });
+
+        while ($command->running()) {
+            usleep(20_000);
+        }
+
+        expect($shown)->not->toContain(substr($key, 0, 12))->not->toContain(substr($key, 25))
+            ->and(str_replace('[redacted]', '', $shown))->not->toContain($key)
+            ->and($shown)->toContain('[redacted]')->toContain('done');
+    });
+
     it('shows a prompt without a newline promptly, also one that ends in a word', function (): void {
         $shown = '';
         $command = KeyCommand::start('local', '{ printf "Enter PIN: "; sleep 1; printf "Touch key"; sleep 2; } >&2', 'X', sys_get_temp_dir(), 10, stderrSink: function (string $text) use (&$shown): void {

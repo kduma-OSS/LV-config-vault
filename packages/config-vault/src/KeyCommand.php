@@ -40,6 +40,12 @@ final class KeyCommand
 
     private float $heldSince = 0.0;
 
+    /** After a held run was shown because nothing arrived for a while: the key alphabet run that starts the next chunk may be its continuation and is masked. */
+    private bool $continuing = false;
+
+    /** A held run of at least this many characters is masked, not shown, when the wait ends mid-line (it may be the start of a key). */
+    private const MASK_RUN = 12;
+
     /** @var ?\Closure(string): void where the redacted live stderr goes (null: nowhere) */
     private ?\Closure $sink = null;
 
@@ -104,13 +110,22 @@ final class KeyCommand
      * in the terminal or a CI log. Complete lines are shown at once (redacted). In a partial last line everything up to
      * the trailing run of key alphabet characters ([A-Za-z0-9+/=-], at most 80) is shown at once, so "Enter PIN: " appears
      * immediately; that run is held back because a key may be split across chunks, and shown (redacted) with the rest of
-     * its line, or after HOLD_SECONDS (see running()) or at the end of the command when nothing more arrives (a prompt
-     * like "Touch key"). Only a key stalled for longer than that in the middle of a line could escape in two pieces.
+     * its line, or, when nothing more arrives for HOLD_SECONDS (see running()), as "[redacted]" if it is MASK_RUN characters or longer
+     * (shorter ones, a prompt like "Touch key", are shown); the key alphabet run that starts the next chunk is then masked as well,
+     * so the two halves of a stalled key never appear in the log. At the end of the command what is held is shown (redacted).
      */
     private function passThrough(string $chunk): void
     {
         if ($this->sink === null) {
             return;
+        }
+
+        if ($this->continuing) {
+            $chunk = $this->maskContinuation($chunk);
+
+            if ($chunk === '') {
+                return;
+            }
         }
 
         $text = $this->held.$chunk;
@@ -141,7 +156,31 @@ final class KeyCommand
 
         $text = $this->held;
         $this->held = '';
+
+        if ($onlyStale) {
+            // The end of the wait is not the end of a token: the rest of a key may arrive later and would be filtered on its
+            // own. A run that could be the start of a key is replaced by a mask, and the continuation is masked too.
+            $text = strlen($text) >= self::MASK_RUN ? '[redacted]' : $text;
+            $this->continuing = true;
+        }
+
         ($this->sink)($this->redactLive($text));
+    }
+
+    /** Drops (masks) the leading key alphabet run of a chunk that continues a run shown before; returns the rest. */
+    private function maskContinuation(string $chunk): string
+    {
+        $run = strspn($chunk, 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-');
+
+        if ($run > 0 && $this->sink !== null) {
+            ($this->sink)('[redacted]');
+        }
+
+        if ($run < strlen($chunk)) {
+            $this->continuing = false;
+        }
+
+        return substr($chunk, $run);
     }
 
     private function redactLive(string $text): string
