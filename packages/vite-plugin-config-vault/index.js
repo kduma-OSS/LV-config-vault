@@ -18,7 +18,7 @@
 // `allowedReferences` option (passed as --allow-ref=NAME; exact names, never keys). A name whose value comes from the environment (PHP's, or
 // Vite's own env / .env, which win) overrides the vault and is public: one console.warn per such name, except names Vite exposes anyway
 // through its envPrefix. Other stderr lines of PHP are forwarded to console.warn (names only, never values).
-// With process.env.VAULT_SIGNATURE_MODE=enforce (trimmed, case-insensitive) or the `requireSignature: true` option it also passes
+// With VAULT_SIGNATURE_MODE=enforce (trimmed, case-insensitive) in the process env, else in the .env files this build reads (the same loadEnv result as APP_ENV) or the `requireSignature: true` option it also passes
 // --require-signature, so a PHP package too old to know signatures fails the build ("option does not exist") instead of exporting unchecked.
 // Without a vault, or with an explicit empty `prefixes` list, it does not run PHP.
 import { spawnSync } from 'node:child_process';
@@ -135,7 +135,7 @@ export default function configVault(options = {}) {
                 '--public',
                 '--strict', // an older kduma/laravel-config-vault does not know it and fails closed instead of exporting non-strictly
                 // an older package knows --strict but not signatures: without this flag it would export although VAULT_SIGNATURE_MODE=enforce asks for a check
-                ...(requireSignature || String(process.env.VAULT_SIGNATURE_MODE ?? '').trim().toLowerCase() === 'enforce' ? ['--require-signature'] : []),
+                ...(requireSignature || String(process.env.VAULT_SIGNATURE_MODE ?? all.VAULT_SIGNATURE_MODE ?? '').trim().toLowerCase() === 'enforce' ? ['--require-signature'] : []),
                 ...allowed.map((name) => `--allow-ref=${name}`),
                 ...(prefixes ?? []).map((prefix) => `--only=${prefix}`),
                 '--format=json',

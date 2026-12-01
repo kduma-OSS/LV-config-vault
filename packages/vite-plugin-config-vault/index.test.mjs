@@ -441,6 +441,24 @@ test('passes --require-signature when the build environment enforces signatures 
     assert.throws(() => run({ env: 'local', requireSignature: 'yes' }), /requireSignature/);
 });
 
+test('decides --require-signature from the project .env too, the process env first', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    writeFileSync(join(dir, '.env'), 'VAULT_SIGNATURE_MODE=enforce\n');
+
+    run({ env: 'local' });
+    assert.match(readArgs(), / --public --strict --require-signature --format=json$/);
+
+    process.env.VAULT_SIGNATURE_MODE = 'off'; // the process env wins over .env
+    run({ env: 'local' });
+    assert.doesNotMatch(readArgs(), /--require-signature/);
+
+    delete process.env.VAULT_SIGNATURE_MODE;
+    writeFileSync(join(dir, '.env'), 'VAULT_SIGNATURE_MODE=warn\n');
+    run({ env: 'local' });
+    assert.doesNotMatch(readArgs(), /--require-signature/);
+});
+
 test('an older Laravel package that does not know --require-signature gets the signature hint', () => {
     mkdirSync(join(dir, 'vault'));
     writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
