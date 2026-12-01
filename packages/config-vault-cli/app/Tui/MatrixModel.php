@@ -7,6 +7,7 @@ namespace App\Tui;
 use App\Matrix\Matrix;
 use App\Matrix\MatrixCell;
 use App\Matrix\MatrixRow;
+use KDuma\LaravelConfigVault\Commands\OutputSafe;
 
 /**
  * What MatrixView shows: the current matrix, the queue and the navigation. The controller owns it and changes it between runs
@@ -54,6 +55,14 @@ final class MatrixModel
     public function row(string $name): ?MatrixRow
     {
         return $this->rows[$name] ?? null;
+    }
+
+    public function description(string $name): string
+    {
+        $row = $this->row($name);
+        $description = $row->description ?? $row->descriptionHint ?? '';
+
+        return OutputSafe::clean(mb_scrub($description, 'UTF-8'), ' ', false);
     }
 
     /** The text of a cell as the matrix shows it, at most $width display columns (see MatrixLayout::cellText()). */

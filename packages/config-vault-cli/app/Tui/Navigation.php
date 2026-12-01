@@ -53,6 +53,11 @@ final class Navigation
     public function rows(Matrix $matrix, PendingChanges $queue): array
     {
         $groups = [];
+        $subsections = [];
+
+        foreach ($matrix->rows() as $row) {
+            $subsections[$row->name] = $row->subsection;
+        }
 
         foreach ($queue->names($matrix) as $name => $section) {
             $name = (string) $name;
@@ -67,7 +72,7 @@ final class Navigation
         $keys = array_map(strval(...), array_keys($groups));
         $ordered = [];
 
-        foreach ([...array_map(strval(...), $matrix->sections()), ...$keys] as $section) {
+        foreach (['', ...$keys] as $section) {
             if (in_array($section, $keys, true) && ! in_array($section, $ordered, true)) {
                 $ordered[] = $section;
             }
@@ -80,7 +85,13 @@ final class Navigation
                 $rows[] = ['header' => true, 'name' => $section];
             }
 
+            $previous = null;
             foreach ($groups[$section] as $name) {
+                $subsection = $subsections[$name] ?? null;
+                if ($subsection !== null && $subsection !== $previous) {
+                    $rows[] = ['header' => true, 'name' => $subsection, 'subsection' => true];
+                }
+                $previous = $subsection;
                 $rows[] = ['header' => false, 'name' => $name];
             }
         }
@@ -128,6 +139,24 @@ final class Navigation
         $names = $this->names($matrix, $queue);
         $this->name = $names === [] ? null : $names[max(0, min(count($names) - 1, $this->index($names, $this->name, $this->rowHint) + $by))];
         $this->place($names, $this->columnIds($matrix));
+    }
+
+    public function moveSection(Matrix $matrix, PendingChanges $queue, int $by): void
+    {
+        $sections = $queue->names($matrix);
+        $starts = [];
+
+        foreach ($this->names($matrix, $queue) as $name) {
+            $starts[$sections[$name] ?? ''] ??= $name;
+        }
+
+        $current = $sections[$this->name ?? ''] ?? '';
+        $at = array_search($current, array_map(strval(...), array_keys($starts)), true);
+        $name = $at === false ? null : (array_values($starts)[$at + $by] ?? null);
+
+        if ($name !== null) {
+            $this->select($matrix, $queue, $name);
+        }
     }
 
     /** Moves the cursor $by columns; stops at the first and last. */

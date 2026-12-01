@@ -14,6 +14,7 @@
   const pageKey = takePageKey();
   const NAME_RE = /^[A-Z_][A-Z0-9_]*$/;
   const NO_SECTION = '';
+  const ALL_SECTIONS = Symbol('all sections');
 
   const state = {
     csrf: '',
@@ -24,6 +25,7 @@
     newRows: [], // {name, section}
     editing: null, // {col, name, kind: 'plain'|'secret'|'comment'}
     filter: '',
+    tab: ALL_SECTIONS,
     missingIn: '',
     reveal: false,
     revealKey: null,
@@ -163,11 +165,7 @@
   }
 
   function allSections() {
-    const sections = [];
-    for (const s of state.matrix.sections || []) if (s !== null && !sections.includes(s)) sections.push(s);
-    for (const r of state.newRows) if (r.section && !sections.includes(r.section)) sections.push(r.section);
-    for (const x of state.extraSections) if (!sections.includes(x)) sections.push(x);
-    return sections;
+    return (state.matrix.layout?.document.sections || []).map((section) => section.name);
   }
 
   // ---------- queue ----------
@@ -766,7 +764,8 @@
     else hideReveal(false);
     const table = $('grid');
     const cols = state.matrix.columns;
-    const head = el('tr', {}, [el('th', { scope: 'col', text: 'Variable' })]);
+    const head = el('tr', {}, [el('th', { scope: 'col', class: 'name', text: 'Variable' })]);
+    head.prepend(el('th', { scope: 'col', class: 'description', text: 'Description' }));
     for (const col of cols) {
       const flags = [];
       if (!col.editable) flags.push(el('span', { class: 'col-flag', text: ' read-only', title: col.reason || 'This column cannot be edited' }));
@@ -780,18 +779,33 @@
 
     const body = el('tbody');
     const needle = state.filter.trim().toLowerCase();
-    const rows = allRows().filter((r) => (!needle || r.name.toLowerCase().includes(needle))
+    const rows = allRows().filter((r) => (!needle || (r.name + ' ' + (r.description || '')).toLowerCase().includes(needle))
       && (!$('disabled-filter').checked || Object.values(r.cells).some((cell) => cell.disabled))
       && (!state.missingIn || ((r.cells[state.missingIn] || { state: 'missing' }).state === 'missing')));
-    const groups = [{ title: '(no section)', section: null }, ...allSections().map((s) => ({ title: s, section: s }))];
+    const groups = [{ title: 'Unassigned', section: null }, ...allSections().map((s) => ({ title: s, section: s }))];
+    const tabs = $('section-tabs');
+    if (!groups.some((g) => g.section === state.tab)) state.tab = ALL_SECTIONS;
+    const matching = (section) => rows.filter((r) => (r.section ?? null) === section);
+    if (needle && state.tab !== ALL_SECTIONS && !matching(state.tab).length && rows.length) state.tab = rows[0].section ?? null;
+    tabs.replaceChildren(...[{ title: 'All', section: ALL_SECTIONS }, ...groups].map((g) => {
+      const count = g.section === ALL_SECTIONS ? rows.length : matching(g.section).length;
+      return el('button', { type: 'button', text: g.title + ' (' + count + ')', 'aria-pressed': String(state.tab === g.section),
+        on: { click: () => { state.tab = g.section; renderGrid(); } } });
+    }));
     let shown = 0;
     for (const group of groups) {
-      const inGroup = rows.filter((r) => (r.section ?? null) === group.section);
+      if (state.tab !== ALL_SECTIONS && state.tab !== group.section) continue;
+      const inGroup = matching(group.section);
       if (!inGroup.length) continue;
-      body.append(el('tr', { class: 'section' }, [el('th', { colspan: cols.length + 1, scope: 'colgroup', text: group.title })]));
-      for (const row of inGroup) { body.append(renderRow(row)); shown++; }
+      body.append(el('tr', { class: 'section' }, [el('th', { colspan: cols.length + 2, scope: 'colgroup', text: group.title })]));
+      let previous = null;
+      for (const row of inGroup) {
+        if (row.subsection && previous !== row.subsection) body.append(el('tr', { class: 'subsection' }, [el('th', { colspan: cols.length + 2, text: row.subsection })]));
+        previous = row.subsection;
+        body.append(renderRow(row)); shown++;
+      }
     }
-    if (!shown) body.append(el('tr', {}, [el('td', { colspan: cols.length + 1, class: 'hint', text: needle ? 'No variable matches the filter.' : 'No variables yet. Use "Add variable".' })]));
+    if (!shown) body.append(el('tr', {}, [el('td', { colspan: cols.length + 2, class: 'hint', text: needle ? 'No variable matches the filter.' : 'No variables yet. Use "Add variable".' })]));
     table.replaceChildren(el('thead', {}, [head]), body);
   }
 
@@ -831,7 +845,10 @@
     }
     if (options.children.length > 1) name.append(options);
     if (Object.values(row.cells).some((c) => c.disabled) && !Object.values(row.cells).some((c) => ['plain', 'encrypted'].includes(c.state))) tr.classList.add('all-disabled');
-    tr.append(name);
+    const hint = row.descriptionHint && !row.description ? row.descriptionHint + ' (from ' + (columnById(row.descriptionHintColumn)?.file || row.descriptionHintColumn) + ')' : '';
+    const description = row.description || hint || '';
+    name.append(el('span', { class: 'compact-description' + (hint ? ' hint' : ''), text: description, title: description }));
+    tr.append(el('td', { class: 'description' + (hint ? ' hint' : ''), text: description, title: description }), name);
     for (const col of state.matrix.columns) tr.append(renderCell(col, row));
     return tr;
   }
@@ -889,7 +906,7 @@
     }
     if (pend && pend.op === 'remove') return null;
     const text = commentOf(cell);
-    if (text === '') return null;
+    if (text === '' || (!row.description && row.descriptionHint && row.descriptionHintColumn === col.id)) return null;
     if (cell.state === 'inherited') {
       if (pend) return null;
       return el('div', { class: 'cell-comment inherited-comment', title: 'Comment from ' + (cell.inheritedFrom || '?'), text });
@@ -1371,7 +1388,7 @@
       if (!state.dead && state.queue.length > 0) event.preventDefault();
     });
     $('export-btn').addEventListener('click', () => guarded(exportCsv));
-    $('missing-filter').addEventListener('change', (e) => { state.missingIn = e.target.value; renderGrid(); });
+    $('missing-filter').addEventListener('change', (e) => { state.missingIn = e.target.value; state.tab = ALL_SECTIONS; renderGrid(); });
     $('disabled-filter').addEventListener('change', renderGrid);
     $('sections-btn').addEventListener('click', openSections);
     document.addEventListener('visibilitychange', () => { if (document.hidden) hideReveal(); });

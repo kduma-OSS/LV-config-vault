@@ -21,7 +21,7 @@ afterEach(function (): void {
     @rmdir($this->dir);
 });
 
-it('lists columns and orders rows by default.env first, then by first appearance', function (): void {
+it('lists columns and shows unassigned rows before derived sections', function (): void {
     ($this->write)('default.env', "# == Core ==\n# the name\nAPP=a\nZED=z\n");
     ($this->write)('production.env', "EXTRA=1\nAPP=b\n");
     ($this->write)('production.web.env', "WEB=1\nEXTRA=2\n");
@@ -33,10 +33,10 @@ it('lists columns and orders rows by default.env first, then by first appearance
     $matrix = VaultMatrix::build($this->vault);
 
     expect(array_map(static fn ($c): string => $c->id, $matrix->columns()))->toBe(['default', 'production', 'production.app', 'production.web', 'qa', 'staging'])
-        ->and(array_map(static fn ($r): string => $r->name, $matrix->rows()))->toBe(['APP', 'ZED', 'EXTRA', 'APPONLY', 'WEB', 'STAGE'])
-        ->and($matrix->rows()[0]->section)->toBe('Core')
-        ->and($matrix->rows()[0]->comments)->toBe(['# the name'])
-        ->and($matrix->sections())->toBe(['Core', null]);
+        ->and(array_map(static fn ($r): string => $r->name, $matrix->rows()))->toBe(['EXTRA', 'APPONLY', 'WEB', 'STAGE', 'APP', 'ZED'])
+        ->and($matrix->rows()[4]->section)->toBe('Core')
+        ->and($matrix->rows()[4]->comments)->toBe(['# the name'])
+        ->and($matrix->sections())->toBe([null, 'Core']);
 
     $qa = $matrix->columns()[4];
 
@@ -238,3 +238,39 @@ it('carries the comment of each layer per cell and the comment of the source lay
         ->and($comment('C', 'production'))->toBeNull()
         ->and($matrix->cell('A', 'production')->toArray()['comment'])->toBe('prod text');
 });
+
+it('orders the shared layout and keeps stale entries out of the active matrix', function (): void {
+    ($this->write)('default.env', "# == Local ==\n# default hint\nA=1\nB=2\n");
+    ($this->write)('production.env', "# override hint\nA=3\nC=4\n");
+    ($this->write)('layout.json', '{"version":1,"sections":[{"name":"Shared","items":[{"group":"FTP","items":[{"key":"A","description":"Host"},{"key":"OLD"}]},{"key":"B"}]}]}');
+
+    $matrix = VaultMatrix::build($this->vault);
+    [$unassigned, $host, $port] = $matrix->rows();
+
+    expect($unassigned->name)->toBe('C')
+        ->and($host->section)->toBe('Shared')
+        ->and($host->subsection)->toBe('FTP')
+        ->and($host->description)->toBe('Host')
+        ->and($host->descriptionHint)->toBe('default hint')
+        ->and($host->descriptionHintColumn)->toBe('default')
+        ->and($port->subsection)->toBeNull()
+        ->and($matrix->layout()['stale'])->toBe(['OLD'])
+        ->and($matrix->layout()['unassigned'])->toBe(['C'])
+        ->and($this->vault->layout()->problems)->toBe([]);
+});
+
+it('falls back to derived grouping for an invalid or unsupported layout', function (string $raw, string $source): void {
+    ($this->write)('default.env', "# == Local ==\nA=1\n");
+    ($this->write)('layout.json', $raw);
+
+    $matrix = VaultMatrix::build($this->vault);
+
+    expect($matrix->rows()[0]->section)->toBe('Local')
+        ->and($matrix->layout()['source'])->toBe($source)
+        ->and($matrix->layout()['writable'])->toBeFalse()
+        ->and($matrix->layout()['etag'])->toBe(hash('sha256', $raw))
+        ->and($matrix->layout()['problems'] !== [])->toBe($source === 'invalid');
+})->with([
+    'invalid lists' => ['{"version":1,"sections":{"0":{"name":"Broken","items":[]}}}', 'invalid'],
+    'new version' => ['{"version":2,"sections":{"0":{"future":"data"}}}', 'file'],
+]);

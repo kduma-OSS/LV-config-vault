@@ -148,3 +148,17 @@ textarea.comment-input { flex: 1 1 100%; min-width: 160px; font: 12px var(--mono
 .parked, .all-disabled .name { color: var(--muted); }
 .parked, .layer-actions { font-size: 12px; }
 details > summary { cursor: pointer; }
+
+#section-tabs { display: flex; overflow-x: auto; gap: 4px; padding: 6px 12px; }
+#section-tabs button { white-space: nowrap; }
+#section-tabs button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
+.grid .description, .grid thead th.description { position: sticky; left: 0; min-width: 200px; width: 200px; max-width: 200px; overflow-wrap: anywhere; z-index: 2; }
+.grid th.name, .grid tbody th.name { position: sticky; left: 200px; min-width: 220px; width: 220px; max-width: 220px; }
+.grid thead th.name, .grid thead th.description { z-index: 4; }
+.grid .subsection th { background: var(--bg); padding-left: 18px; }
+.compact-description { display: none; }
+@media (max-width: 1099px) {
+  .grid .description { display: none; }
+  .grid th.name, .grid tbody th.name { left: 0; }
+  .compact-description { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font: 12px/1.4 system-ui; word-break: normal; }
+}

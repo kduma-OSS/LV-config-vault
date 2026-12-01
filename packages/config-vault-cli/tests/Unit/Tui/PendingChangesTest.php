@@ -322,7 +322,7 @@ it('lists the names of the matrix, then those that only exist in the queue with 
 
     $names = $queue->names($matrix);
 
-    expect(array_map('strval', array_keys($names)))->toBe(['APP', 'DB', '123', 'SECRET', 'MAIL_HOST', 'WEB', 'NEW', 'PLAIN'])
+    expect(array_map('strval', array_keys($names)))->toBe(['SECRET', 'WEB', 'APP', 'DB', '123', 'MAIL_HOST', 'NEW', 'PLAIN'])
         ->and($names['APP'])->toBe('App')
         ->and($names['MAIL_HOST'])->toBe('Mail')
         ->and($names['NEW'])->toBe('Queue')

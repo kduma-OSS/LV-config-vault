@@ -24,6 +24,7 @@ final readonly class MatrixLayout
 
     private function __construct(
         public int $nameWidth,
+        public int $descriptionWidth,
         public int $cellWidth,
         /** First data column shown. */
         public int $left,
@@ -44,7 +45,8 @@ final readonly class MatrixLayout
     public static function fit(int $width, int $height, int $longestName, int $longestCell, int $columnCount, int $rowCount, int $cursorRow, int $cursorColumn, int $top, int $left, bool $headerAbove = false): self
     {
         $nameWidth = min(28, max(8, $longestName));
-        $space = $width - $nameWidth - 1;
+        $descriptionWidth = $width >= 80 ? 23 : 0;
+        $space = $width - $nameWidth - $descriptionWidth - 1;
         $cellWidth = max(12, min(24, $longestCell, intdiv($space, max(1, $columnCount)) - 3));
         $cellWidth = max(4, min($cellWidth, $space - 3));
         $columns = max(1, min($columnCount, intdiv($space, $cellWidth + 3)));
@@ -52,6 +54,7 @@ final readonly class MatrixLayout
 
         return new self(
             $nameWidth,
+            $descriptionWidth,
             $cellWidth,
             self::follow($left, $cursorColumn, $columns, $columnCount),
             $columns,
@@ -63,7 +66,7 @@ final readonly class MatrixLayout
     /** Screen column where data column $index starts (its "│"). */
     public function x(int $index): int
     {
-        return $this->nameWidth + 1 + ($index - $this->left) * ($this->cellWidth + 3);
+        return $this->nameWidth + $this->descriptionWidth + 1 + ($index - $this->left) * ($this->cellWidth + 3);
     }
 
     /**

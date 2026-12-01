@@ -14,6 +14,10 @@ final readonly class MatrixRow
         public string $name,
         public ?string $section,
         public array $comments,
+        public ?string $subsection = null,
+        public ?string $description = null,
+        public ?string $descriptionHint = null,
+        public ?string $descriptionHintColumn = null,
         public bool $disabledOnly = false,
     ) {}
 }

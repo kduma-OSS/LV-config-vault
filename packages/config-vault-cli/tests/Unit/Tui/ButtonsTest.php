@@ -167,7 +167,7 @@ it('keeps the footer of today with the mouse off: the hints in the reverse bar, 
     expect($frame->lines()[23])->toBe(' '.$hints.str_repeat(' ', 100 - 2 - mb_strwidth($hints) - mb_strwidth($right)).$right.' ')
         // one style for the whole row: the reverse bar, nothing bold in it
         ->and(preg_match_all('/\e\[0;[0-9;]*m/', $row, $styles))->toBe(1)->and($styles[0])->toBe(["\e[0;7m"])
-        ->and($b->cursor())->toBe('APP_NAME/default');
+        ->and($b->cursor())->toBe('API_TOKEN/default');
 });
 
 // ---------- the Actions menu ----------
@@ -539,7 +539,7 @@ it('drops a read that holds Enter, Esc, Tab or a Ctrl key with any other key, it
     $b = B::open(TuiVault::sample());
     $b->tty->type('j', $read, null, 'q');
 
-    expect($b->run())->toBe(MatrixView::QUIT)->and($b->cursor())->toBe('APP_DEBUG/default')->and($b->tty->transcript())->not->toContain(' Actions ');
+    expect($b->run())->toBe(MatrixView::QUIT)->and($b->cursor())->toBe('APP_NAME/default')->and($b->tty->transcript())->not->toContain(' Actions ');
 })->with([
     'Enter Enter' => ["\r\r"],
     'Down Enter' => ["\e[B\r"],
@@ -566,7 +566,7 @@ it('still takes one moving key repeated in one read: Down Down in a list, jjj on
     $b = B::open(TuiVault::sample());
     $b->tty->type('jjj', 'q');
 
-    expect($b->run())->toBe(MatrixView::QUIT)->and($b->cursor())->toBe('LONG/default');
+    expect($b->run())->toBe(MatrixView::QUIT)->and($b->cursor())->toBe('EMPTY/default');
 });
 
 it('lets a text field take a typed burst with Enter in one read, as before; keys after the Enter are dropped', function (bool $mouse): void {

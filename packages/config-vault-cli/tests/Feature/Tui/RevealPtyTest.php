@@ -31,7 +31,6 @@ function revealPty(array $env = []): array
 
     // markers are single words: a frame repositions the cursor at every blank, so words do not follow each other in the output
     $pty->waitFor('API_TOKEN');
-    $pty->send('jjjj'); // APP_NAME, APP_DEBUG, EMPTY, LONG, API_TOKEN
     $pty->waitFor('API_TOKEN');
     $pty->send('ll'); // default, production, staging
     $pty->waitFor('staging:'); // the info line under the grid names the cursor cell

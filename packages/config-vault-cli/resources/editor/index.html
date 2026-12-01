@@ -11,7 +11,7 @@
 <body>
 <header class="toolbar">
   <h1>Config vault <small id="vault-dir"></small></h1>
-  <input id="filter" type="search" placeholder="Filter variables" aria-label="Filter variables by name" autocomplete="off">
+  <input id="filter" type="search" placeholder="Filter variables" aria-label="Filter variables by name or description" autocomplete="off">
   <select id="missing-filter" aria-label="Show only variables missing in a column"></select>
   <label><input type="checkbox" id="disabled-filter"> Disabled</label>
   <form id="add-form" class="add-form" autocomplete="off">
@@ -30,6 +30,7 @@
 </header>
 <div id="ping-warning" class="problems" role="alert" hidden><p class="ping-text">The editor server does not answer. It may have stopped (idle timeout or closed terminal): your queued changes cannot be saved. Copy what you need before closing this tab.</p></div>
 <div id="problems" class="problems" hidden></div>
+<nav id="section-tabs" aria-label="Vault sections"></nav>
 <div class="layout">
   <main id="grid-wrap" class="grid-wrap"><table id="grid" class="grid"></table></main>
   <aside class="queue" aria-label="Pending changes">

@@ -75,7 +75,8 @@ final class MatrixView implements FooterButtons
         ['keys' => [Key::PAGE_UP, Key::PAGE_DOWN], 'label' => 'PgUp PgDn', 'help' => 'One screen up or down', 'action' => null, 'menu' => null],
         ['keys' => [Key::HOME, Key::END], 'label' => 'Home End', 'help' => 'First or last column', 'action' => null, 'menu' => null],
         ['keys' => ['char:g', 'char:G'], 'label' => 'g G', 'help' => 'First or last variable', 'action' => null, 'menu' => null],
-        ['keys' => ['char:/'], 'label' => '/', 'help' => 'Find a variable by name', 'action' => null, 'menu' => 'Find a variable'],
+        ['keys' => ['char:/'], 'label' => '/', 'help' => 'Find a variable by name or description', 'action' => null, 'menu' => 'Find a variable'],
+        ['keys' => ['char:[', 'char:]'], 'label' => '[ ]', 'help' => 'Previous or next section', 'action' => null, 'menu' => null],
         ['keys' => ['char:c'], 'label' => 'c', 'help' => 'Columns: all, or default + one environment', 'action' => null, 'menu' => 'Choose the columns'],
         ['keys' => ['char:m'], 'label' => 'm', 'help' => 'Show only the variables missing in a column', 'action' => null, 'menu' => 'Show only missing variables'],
         ['keys' => [Key::ENTER], 'label' => 'Enter', 'help' => 'Open the cell: change, remove, comment, reveal', 'action' => self::OPEN, 'menu' => 'Open the cell'],
@@ -166,6 +167,9 @@ final class MatrixView implements FooterButtons
 
         // header and rule
         $frame->put(0, 0, 'Name', Style::BOLD);
+        if ($layout->descriptionWidth > 0) {
+            $frame->put(0, $layout->nameWidth + 1, 'Description', Style::BOLD);
+        }
         $frame->put(1, 0, str_repeat('─', $frame->width), Style::DIM);
 
         for ($i = $layout->left; $i < $last; $i++) {
@@ -174,6 +178,27 @@ final class MatrixView implements FooterButtons
             $frame->put(0, $x, '│', Style::DIM);
             $frame->put(0, $x + 2, Text::clip(self::header($columns[$i]), $layout->cellWidth), $style);
             $frame->put(1, $x, '┼', Style::DIM);
+        }
+
+        if ($nav->name !== null) {
+            $sections = $model->queue->names($model->matrix);
+            $active = $sections[$nav->name];
+            $tabs = array_values(array_unique(array_values($sections), SORT_REGULAR));
+            if (count($tabs) > 1 || $active !== null) {
+                $at = 0;
+                // Keep the active tab visible when all section names cannot fit.
+                $ordered = $tabs;
+                $labels = array_map(static fn (?string $section): string => Text::clip($section ?? 'Unassigned', 22), $tabs);
+                if (Text::width(implode('   ', $labels)) + 2 > $frame->width) {
+                    $ordered = [$active];
+                }
+                $frame->put(1, 0, str_repeat(' ', $frame->width));
+                foreach ($ordered as $section) {
+                    $label = ' '.Text::clip($section ?? 'Unassigned', 22).' ';
+                    $frame->put(1, $at, $label, $section === $active ? Style::BOLD | Style::REVERSE : Style::DIM);
+                    $at += Text::width($label) + 1;
+                }
+            }
         }
 
         if ($layout->left > 0) {
@@ -192,7 +217,7 @@ final class MatrixView implements FooterButtons
             $y = 2 + $offset;
 
             if ($line['header']) {
-                $frame->put($y, 0, '§ '.($line['name'] === '' ? '(no section)' : $line['name']), Style::BOLD | Style::CYAN);
+                $frame->put($y, 0, (isset($line['subsection']) ? '  └ ' : '§ ').($line['name'] === '' ? 'Unassigned' : $line['name']), Style::BOLD | Style::CYAN);
 
                 continue;
             }
@@ -200,6 +225,11 @@ final class MatrixView implements FooterButtons
             $name = $line['name'];
             $selectedRow = $name === $nav->name;
             $frame->put($y, 0, Text::clip($name, $layout->nameWidth), $selectedRow ? Style::BOLD | Style::UNDERLINE : Style::PLAIN);
+
+            if ($layout->descriptionWidth > 0) {
+                $style = $model->row($name)?->description === null ? Style::DIM : Style::PLAIN;
+                $frame->put($y, $layout->nameWidth + 1, Text::clip($model->description($name), $layout->descriptionWidth - 1), $style);
+            }
 
             for ($i = $layout->left; $i < $last; $i++) {
                 $x = $layout->x($i);
@@ -241,6 +271,8 @@ final class MatrixView implements FooterButtons
             Key::END => $nav->moveColumn($model->matrix, $model->queue, PHP_INT_MAX >> 1),
             'char:g' => $nav->moveRow($model->matrix, $model->queue, PHP_INT_MIN >> 1),
             'char:G' => $nav->moveRow($model->matrix, $model->queue, PHP_INT_MAX >> 1),
+            'char:[' => $nav->moveSection($model->matrix, $model->queue, -1),
+            'char:]' => $nav->moveSection($model->matrix, $model->queue, 1),
             'char:/' => $this->modal(fn () => $this->search($screen)),
             'char:c' => $this->modal(fn () => $this->chooseColumns($screen)),
             'char:m' => $this->modal(fn () => $this->chooseFilter($screen)),
@@ -437,7 +469,8 @@ final class MatrixView implements FooterButtons
         $options = [];
 
         foreach ($names as $name) {
-            $options['n:'.$name] = $name;
+            $description = $model->description($name);
+            $options['n:'.$name] = $name.($description === '' ? '' : ' · '.$description);
         }
 
         $picked = $screen->pick('Find a variable', $options, $model->nav->name === null ? null : 'n:'.$model->nav->name);
@@ -494,6 +527,9 @@ final class MatrixView implements FooterButtons
         }
 
         $state = $this->model->cell($name, $column->id)?->state;
+        if ($this->model->row($name)?->disabledOnly) {
+            return Style::DIM;
+        }
 
         if ($this->model->row($name)?->disabledOnly) {
             return Style::DIM;
@@ -520,6 +556,10 @@ final class MatrixView implements FooterButtons
         $cell = $this->model->cell($nav->name, $nav->column);
         if ($cell?->disabled !== null) {
             $line .= ' · disabled: '.MatrixLayout::disabledText($cell->disabled);
+        }
+        $description = $this->model->description($nav->name);
+        if ($frame->width < 80 && $description !== '') {
+            $line .= ' · '.$description;
         }
         $frame->put($row, 1, $line);
 

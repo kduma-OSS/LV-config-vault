@@ -6,6 +6,7 @@ namespace App\Matrix;
 
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\Layer\LayerDocument;
+use KDuma\ConfigVault\Layout\Layout;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultEntry;
 use KDuma\ConfigVault\VaultException;
@@ -64,7 +65,7 @@ final class VaultMatrix
                 if (isset($rows[$name])) {
                     continue;
                 }
-                $rows[$name] = new MatrixRow($name, ($firstEntries[$name] ?? null)?->section, ($firstEntries[$name] ?? null)->comments ?? []);
+                $rows[$name] = new MatrixRow($name, ($firstEntries[$name] ?? null)?->section, ($firstEntries[$name] ?? null)->comments ?? [], descriptionHint: ($firstEntries[$name] ?? null)?->comment(), descriptionHintColumn: $column->id);
             }
         }
 
@@ -72,7 +73,7 @@ final class VaultMatrix
         $candidates = [];
         foreach ($columns as $column) {
             foreach ($documents[$column->id]->disabledEntries() as $entry) {
-                $rows[$entry->name] ??= new MatrixRow($entry->name, $entry->section, $entry->comments, disabledOnly: true);
+                $rows[$entry->name] ??= new MatrixRow($entry->name, $entry->section, $entry->comments, descriptionHint: $entry->comment(), descriptionHintColumn: $column->id, disabledOnly: true);
                 $encrypted = Vault::isEncrypted($entry->value);
                 $binary = ! mb_check_encoding($entry->value, 'UTF-8');
                 $disabled[$column->id][$entry->name] = [
@@ -110,7 +111,58 @@ final class VaultMatrix
             }
         }
 
-        return new Matrix($columns, array_values($rows), $cells);
+        [$rows, $layout] = self::layout($vault, $rows);
+
+        return new Matrix($columns, $rows, $cells, $layout);
+    }
+
+    /**
+     * @param  array<string, MatrixRow>  $rows
+     * @return array{list<MatrixRow>, array<string, mixed>}
+     */
+    private static function layout(Vault $vault, array $rows): array
+    {
+        $layout = $vault->layout();
+        $effective = $layout;
+
+        if (($layout->document['version'] ?? null) !== 1) {
+            $sections = [];
+            foreach ($rows as $row) {
+                if ($row->section === null || trim($row->section) === '' || strlen($row->section) > 200
+                    || ! mb_check_encoding($row->section, 'UTF-8') || preg_match('/[\x00-\x1F\x7F]/', $row->section) !== 0
+                    || str_contains($row->section, '==')) {
+                    continue;
+                }
+                $section = trim($row->section);
+                $sections[$section] ??= ['name' => $section, 'items' => []];
+                $sections[$section]['items'][] = ['key' => $row->name];
+            }
+            $effective = Layout::parse(['version' => 1, 'sections' => array_values($sections)]);
+        }
+
+        $positions = $effective->positions();
+        $unassigned = array_diff_key($rows, $positions);
+        $stale = array_diff_key($positions, $rows);
+        $ordered = [];
+
+        foreach ($unassigned as $row) {
+            $ordered[] = new MatrixRow($row->name, null, $row->comments, descriptionHint: $row->descriptionHint, descriptionHintColumn: $row->descriptionHintColumn, disabledOnly: $row->disabledOnly);
+        }
+        foreach (array_intersect_key($positions, $rows) as $key => $position) {
+            $row = $rows[$key];
+            $ordered[] = new MatrixRow($row->name, $position['section'], $row->comments, $position['subsection'], $position['description'], $row->descriptionHint, $row->descriptionHintColumn, $row->disabledOnly);
+        }
+
+        return [$ordered, [
+            'source' => $layout->source,
+            'etag' => $layout->etag,
+            'writable' => $layout->reason === null,
+            'reason' => $layout->reason,
+            'document' => $effective->document,
+            'problems' => $layout->problems,
+            'unassigned' => array_map(strval(...), array_keys($unassigned)),
+            'stale' => array_map(strval(...), array_keys($stale)),
+        ]];
     }
 
     /**

@@ -66,7 +66,7 @@ it('throws InputClosed out of a modal nested in the matrix and leaves the base v
         $unwound = true;
     }
 
-    expect($unwound)->toBeTrue()->and($b->cursor())->toBe('APP_DEBUG/default');
+    expect($unwound)->toBeTrue()->and($b->cursor())->toBe('APP_NAME/default');
 
     // nothing else of the picker is left on the stack: a new run draws only the matrix
     $fresh = new FakeTty(['q'], 100, 24);
@@ -120,7 +120,7 @@ it('draws only "Terminal too small" below 40x10 and still quits and resizes', fu
     expect($b->run())->toBe(MatrixView::QUIT)
         ->and(trim($small))->toBe('Terminal too small (need 40x10)')
         ->and($big)->toContain('APP_NAME')
-        ->and($b->cursor())->toBe('APP_NAME/default');
+        ->and($b->cursor())->toBe('API_TOKEN/default');
 
     $b->tty->resize(30, 5);
     $b->tty->type('q');
@@ -434,7 +434,7 @@ it('drops the rest of a read when a field closes, so pasted text after a line br
 
     expect($b->screen->text('Value'))->toBe('value')
         ->and($b->run())->toBe(MatrixView::QUIT)
-        ->and($b->cursor())->toBe('APP_DEBUG/default');
+        ->and($b->cursor())->toBe('APP_NAME/default');
 });
 
 // ---------- additions for the editor (stage 4) ----------
