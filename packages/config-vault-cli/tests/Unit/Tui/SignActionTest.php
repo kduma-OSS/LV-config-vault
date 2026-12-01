@@ -307,3 +307,14 @@ it('has no signing with --no-sign: no offer, no footer state, V says so', functi
         ->and($saved)->not->toContain('Sign now?')->and($saved)->not->toContain('unsigned:')
         ->and($off)->toContain('Signing is off');
 });
+
+it('stays quiet for a vault that does not use signing, and V explains how to set it up', function (): void {
+    $rig = signRig(variables: ['SOMETHING' => 'else'], signFirst: [], verified: false);
+    $s = $rig['s'];
+    $s->keys(signSave($s), $s->snap($saved), S::SIGN, $s->snap($reason), S::QUIT);
+
+    expect($rig['session']->inUse())->toBeFalse()
+        ->and($s->run())->toBe(0)
+        ->and($saved)->not->toContain('Sign now?')->and($saved)->not->toContain('unsigned:')
+        ->and($reason)->toContain('Signing is not set up for this vault')->toContain('config-vault keys signing.key');
+});

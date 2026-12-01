@@ -690,6 +690,7 @@ without one the editor says what to set, and never looks a key up before you sig
   changed; review and sign again"); the same checks as `config-vault sign` apply (problems reported by `check` refuse the signing).
 - The footer shows `unsigned: dev, prod` while any environment is not validly signed, with `(unverified)` added when `VAULT_SIGNING_PUBLIC_KEYS` is not set here (the editor then only
   compares the hash recorded in the `.sig`, which anyone can write, so it never says "signed"). Quitting while this session's save is still unsigned asks "dev is unsigned since your save; quit anyway?".
+- The footer, the offer and the quit prompt appear only when the vault uses signing (a `vault/*.sig`, a signing key file, `VAULT_SIGNING_PUBLIC_KEYS`, a signing key source, or `VAULT_SIGNATURE_MODE` set to `warn` or `enforce`); without any of these they stay quiet, and `V` explains "Signing is not set up for this vault: create a signing key with `config-vault keys signing.key`".
 
 ## Development
 

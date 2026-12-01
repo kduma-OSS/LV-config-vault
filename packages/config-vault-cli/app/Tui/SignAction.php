@@ -32,6 +32,9 @@ final class SignAction
     /** @var array{session: list<string>, preexisting: list<string>} */
     private array $attention = ['session' => [], 'preexisting' => []];
 
+    /** Whether the vault uses signing (SigningSession::inUse()); without it there is no footer, no offer and no quit prompt, only the V key. */
+    private bool $inUse = false;
+
     public function __construct(
         private readonly SigningSession $session,
         private readonly KeyAccess $access,
@@ -48,19 +51,20 @@ final class SignAction
     /** Recomputes the cached state from the files. */
     public function refresh(): void
     {
+        $this->inUse = $this->session->inUse();
         $this->attention = $this->session->attention();
     }
 
     /** @return list<string> the environments this session's save made unsigned (cached, see refresh()) */
     public function sessionUnsigned(): array
     {
-        return $this->attention['session'];
+        return $this->inUse ? $this->attention['session'] : [];
     }
 
     /** @return list<string> every environment that is not validly signed, this session's first (cached) */
     public function unsigned(): array
     {
-        return [...$this->attention['session'], ...$this->attention['preexisting']];
+        return $this->inUse ? [...$this->attention['session'], ...$this->attention['preexisting']] : [];
     }
 
     /** The footer text ("unsigned: dev, prod", plus "(unverified)" without a local trust anchor), null when nothing needs signing. */
@@ -78,7 +82,7 @@ final class SignAction
     /** Whether the offer after a save makes sense: this session made something unsigned, and a key source exists. */
     public function canOffer(): bool
     {
-        return $this->attention['session'] !== [] && $this->session->canSign();
+        return $this->inUse && $this->attention['session'] !== [] && $this->session->canSign();
     }
 
     /** The question of the offer after a save, e.g. "dev, prod are now unsigned. Sign now?". */
