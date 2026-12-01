@@ -41,7 +41,7 @@ final class EditorApi
     ) {
         $this->assets = $assets ?? new Assets;
         $this->revealer = $keys !== null ? new CellRevealer($vault, $keys, $onReveal) : null;
-        $this->unlock = $keys !== null ? ($unlock ?? new KeyUnlock($keys, $onReveal)) : null;
+        $this->unlock = $keys !== null ? ($unlock ?? new KeyUnlock($onReveal)) : null;
     }
 
     public function handle(Request $request, string $csrf): Response
@@ -136,7 +136,7 @@ final class EditorApi
         $env = $this->revealer->locate($column, $name, $disabled)['env']; // validation comes before any key work
 
         try {
-            $job = $this->unlock->begin($env);
+            $job = $this->unlock->begin(new EnvKeyTarget($this->keys, $env));
         } catch (KeyBusy $busy) {
             return Response::json(409, ['error' => 'key_busy', 'env' => $busy->env]);
         }

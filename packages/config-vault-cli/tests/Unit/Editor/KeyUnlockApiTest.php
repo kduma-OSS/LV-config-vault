@@ -28,7 +28,7 @@ function unlockApi(object $t, array $env, int $timeout = 120): array
     $reader = static fn (string $name): ?string => $env[$name] ?? null;
     $keys = new KeyResolver($t->dir, $reader, $timeout);
     $unlocked = 0;
-    $api = new EditorApi(new Vault($t->dir), keys: $keys, unlock: new KeyUnlock($keys, static function () use (&$unlocked): void {
+    $api = new EditorApi(new Vault($t->dir), keys: $keys, unlock: new KeyUnlock(static function () use (&$unlocked): void {
         $unlocked++;
     }));
     $matrix = json_decode($api->handle(new Request('GET', '/api/matrix', '/api/matrix', [], [], ''), 'csrf-token')->body, true);

@@ -5,13 +5,12 @@ declare(strict_types=1);
 namespace App\Editor;
 
 use KDuma\ConfigVault\KeyCommand;
-use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\VaultException;
 
 /**
- * Runs the key command (or the age envelope) of one environment in the background (at most one job), so the editor keeps serving while a person types a PIN or
+ * Runs the key command (or the age envelope) of one key (an UnlockTarget) in the background (at most one job, whatever the key), so the editor keeps serving while a person types a PIN or
  * touches a device. The finished job stays queryable until the next begin(). Nothing here ever holds or returns the key: on success it is
- * memoized in the KeyResolver and the next reveal comes from there.
+ * memoized by the target and the next reveal comes from there.
  */
 final class KeyUnlock
 {
@@ -25,7 +24,7 @@ final class KeyUnlock
 
     private ?string $id = null;
 
-    private ?string $env = null;
+    private ?UnlockTarget $target = null;
 
     private ?KeyCommand $command = null;
 
@@ -59,7 +58,6 @@ final class KeyUnlock
      *                            collected and cleaned, never copied raw to the terminal; the web editor keeps the pass-through
      */
     public function __construct(
-        private readonly KeyResolver $keys,
         private readonly ?\Closure $onUnlocked = null,
         ?\Closure $brokerFactory = null,
         private readonly int $promptSeconds = 120,
@@ -69,38 +67,38 @@ final class KeyUnlock
     }
 
     /**
-     * Starts (or attaches to) the job of $env. Null when no background work is needed (key already known or nothing would prompt).
+     * Starts (or attaches to) the job of $target. Null when no background work is needed (key already known or nothing would prompt).
      *
-     * @return array{job: string, env: string}|null
+     * @return array{job: string, env: string}|null env is the label of the target
      *
-     * @throws KeyBusy when another environment is being unlocked
+     * @throws KeyBusy when another key is being unlocked
      * @throws VaultException when the command cannot even be started (e.g. the age binary is missing)
      * @throws \RuntimeException when the process cannot be started
      */
-    public function begin(string $env): ?array
+    public function begin(UnlockTarget $target): ?array
     {
         $this->pump();
 
-        if ($this->state === self::RUNNING) {
-            if ($this->env !== $env) {
-                if (! $this->keys->needsUnlock($env)) {
+        if ($this->state === self::RUNNING && $this->target !== null) {
+            if ($this->target->label() !== $target->label()) {
+                if (! $target->needsUnlock()) {
                     return null; // nothing to wait for: the reveal can proceed while the other job runs
                 }
 
-                throw new KeyBusy((string) $this->env);
+                throw new KeyBusy($this->target->label(), $this->target->displayName());
             }
 
-            return ['job' => (string) $this->id, 'env' => $env];
+            return ['job' => (string) $this->id, 'env' => $target->label()];
         }
 
-        if ($this->keys->isResolved($env) || ! $this->keys->mayPrompt($env)) {
+        if ($target->isResolved() || ! $target->mayPrompt()) {
             return null;
         }
 
         $broker = ($this->brokerFactory)();
 
         try {
-            $command = $this->keys->startAsync($env, $broker?->environment() ?? [], $this->passStderr);
+            $command = $target->start($broker?->environment() ?? [], $this->passStderr);
         } catch (\Throwable $e) {
             $broker?->close();
 
@@ -119,13 +117,13 @@ final class KeyUnlock
         $this->eventsSeen = 0;
 
         $this->id = bin2hex(random_bytes(8));
-        $this->env = $env;
+        $this->target = $target;
         $this->command = $command;
         $this->state = self::RUNNING;
         $this->error = null;
         $this->final = null;
 
-        return ['job' => $this->id, 'env' => $env];
+        return ['job' => $this->id, 'env' => $target->label()];
     }
 
     public function running(): bool
@@ -136,7 +134,7 @@ final class KeyUnlock
     /** Non-blocking: finishes the job when its command is done. */
     public function pump(): void
     {
-        if ($this->state !== self::RUNNING || $this->command === null || $this->env === null) {
+        if ($this->state !== self::RUNNING || $this->command === null || $this->target === null) {
             return;
         }
 
@@ -153,7 +151,7 @@ final class KeyUnlock
         $this->collectEvents($command);
 
         try {
-            $this->keys->complete($this->env, $command);
+            $this->target->complete($command);
             $this->finish(self::DONE);
 
             if ($this->onUnlocked !== null) {
@@ -249,7 +247,7 @@ final class KeyUnlock
      */
     public function answer(string $job, int $prompt, #[\SensitiveParameter] array $reply): ?bool
     {
-        if ($job !== $this->id || $this->env === null) {
+        if ($job !== $this->id || $this->target === null) {
             return null;
         }
 
@@ -278,7 +276,7 @@ final class KeyUnlock
     /** @return array<string, mixed>|null null for an unknown job */
     public function status(string $job): ?array
     {
-        if ($job !== $this->id || $this->env === null) {
+        if ($job !== $this->id || $this->target === null) {
             return null;
         }
 
@@ -308,8 +306,8 @@ final class KeyUnlock
      */
     public function discard(string $job): void
     {
-        if ($job === $this->id && $this->state === self::DONE && $this->env !== null) {
-            $this->keys->forget($this->env);
+        if ($job === $this->id && $this->state === self::DONE && $this->target !== null) {
+            $this->target->forget();
         }
     }
 
@@ -342,7 +340,7 @@ final class KeyUnlock
 
         $status = [
             'job' => $this->id,
-            'env' => $this->env,
+            'env' => $this->target?->label(),
             'state' => $this->state,
             'elapsed' => $now['elapsed'],
             'timeout' => $now['timeout'],

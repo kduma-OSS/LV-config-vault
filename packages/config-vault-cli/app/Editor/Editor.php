@@ -29,7 +29,8 @@ final class Editor
 
         $reveal = $options->reveal ? $keys : null;
         $ttl = new KeyTtl;
-        $unlock = $reveal === null ? null : new KeyUnlock($reveal, $ttl->touch(...));
+        // the one KeyUnlock of the session (one job slot for every key): the construction point to extend when another action needs a key
+        $unlock = $reveal === null ? null : new KeyUnlock($ttl->touch(...));
 
         return self::serve(
             $options,

@@ -13,6 +13,7 @@ use App\Tui\Screen;
 use App\Tui\SecretReveal;
 use App\Tui\Tty;
 use App\Tui\TuiEditor;
+use KDuma\ConfigVault\Vault;
 use KDuma\LaravelConfigVault\Commands\OutputSafe;
 use KDuma\LaravelConfigVault\Commands\VaultCommand;
 
@@ -100,13 +101,7 @@ class TuiCommand extends VaultCommand
 
         $tty = $this->tty();
         $screen = new Screen($tty);
-        $reveal = null;
-
-        if ($this->option('reveal')) {
-            $keys = $this->resolver();
-            $ttl = new KeyTtl;
-            $reveal = new SecretReveal($screen, new CellRevealer($vault, $keys, $ttl->touch(...)), $keys, $ttl, $minutes * 60, static fn (string $env): string => sprintf(self::KEY_HINT, $env));
-        }
+        $reveal = $this->option('reveal') ? $this->secretReveal($screen, $vault, $minutes * 60) : null;
 
         $editor = new TuiEditor($screen, $vault, $this->persist(...), $reveal === null ? null : $reveal->reveal(...));
 
@@ -136,6 +131,18 @@ class TuiCommand extends VaultCommand
         }
 
         return $exit;
+    }
+
+    /**
+     * Builds the key-using actions of the session; only --reveal creates any today. An action that needs a key shares one KeyAccess
+     * (one unlock job at a time for every key) and gets its own shutdown() in the finally of perform().
+     */
+    private function secretReveal(Screen $screen, Vault $vault, int $ttlSeconds): SecretReveal
+    {
+        $keys = $this->resolver();
+        $ttl = new KeyTtl;
+
+        return new SecretReveal($screen, new CellRevealer($vault, $keys, $ttl->touch(...)), $keys, $ttl, $ttlSeconds, static fn (string $env): string => sprintf(self::KEY_HINT, $env));
     }
 
     /**
