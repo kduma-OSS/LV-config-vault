@@ -119,6 +119,10 @@ Rules:
 - `php artisan test` and `dusk*` commands never load the vault.
 - Without a `vault/` directory the package does nothing.
 - Encrypted entries without an available key stop the application with an error naming the entries and the accepted variables. This is intentional.
+- `VAULT_SIGNATURE_MODE` (`off` (default when unset), `warn`, `enforce`) checks the signed manifest `vault/{env}.sig` of the environment **before anything of the vault is loaded** (see [Signed vaults](#signed-vaults)).
+  It runs on every path that loads the vault, also with `VAULT_SKIP_ENCRYPTED=1`, and also for `config:cache` and `optimize` (they boot without cached config). It does not run with cached config (nothing is loaded) and not for `vault:*`, `test`, `dusk` and `APP_ENV=testing` (without `VAULT_FORCE`).
+  `enforce` stops the application with the error; `warn` writes `[config-vault] ...` to stderr (to the PHP error log outside a console) and continues. On **soft commands** (below) a failure never kills the command: the vault is **not loaded** and one warning is printed, so `composer install` (`package:discover`) and `artisan list` keep working.
+  An invalid value (`true`, `1`, `enforced`, ...) is an error on a normal command and a warning plus a skipped load on a soft one: it never silently means `off`.
 - `VAULT_SKIP_ENCRYPTED=1` loads plain values only and needs no key (e.g. for `npm run build`). Combined with `config:cache` or `optimize` it is refused
   (`refusing to cache config without secrets`), since the cache would lack the secrets.
 
@@ -129,6 +133,8 @@ Rules:
 | `VAULT_DECRYPTION_KEY_{ENV}` | private key (base64) of that environment, must match `{env}.public.key` |
 | `VAULT_DECRYPTION_KEY_COMMAND_{ENV}` | command printing the private key (base64), must match |
 | `VAULT_DECRYPTION_KEY` | generic key, used only if it matches `{env}.public.key` |
+| `VAULT_SIGNATURE_MODE` | `off` (default), `warn` or `enforce`: what to do with `vault/{env}.sig` before the vault is loaded; read as given (not coerced, `true` is invalid) |
+| `VAULT_SIGNING_PUBLIC_KEYS` | the trust anchor: comma-separated base64 Ed25519 public keys (`config-vault keys signing.key --public` prints one). Set it only in the real environment, never in `vault/` or a committed file |
 | `VAULT_SKIP_ENCRYPTED=1` | plain values only |
 | `VAULT_FORCE=1` | load the vault with `APP_ENV=testing` |
 | `VAULT_LOADED` | set by the boot itself (comma-separated names loaded from a vault); lets child processes tell vault values from real overrides, do not set it |
@@ -227,6 +233,7 @@ values defined there win over the vault, also for names the vault has too (the e
 - `--strict` asserts strict public mode. It is only valid with `--public` (otherwise exit 1 with `--strict is only valid with --public`); `--public` is always strict in this version, so it changes nothing. Callers pass it so that an older version, which does not know the option and fails with `The "--strict" option does not exist.`, fails closed instead of exporting non-strictly (the Vite plugin always passes it). Each violation is printed as its own `ERROR` line.
 - `public.references` of `vault/config.json` is the recommended place for the allowed names (see [Public prefixes and allowed references](#public-prefixes-and-allowed-references)); `--allow-ref=NAME` adds to it (repeatable, exact names, only valid with `--public`, otherwise exit 1 with `--allow-ref is only valid with --public`) allows a public entry to reference `NAME` without exporting it. It covers only that name: what `NAME` itself references (when it is a plain vault entry) must be exported or allowed too. Keys and wildcards are rejected (`--allow-ref=APP_KEY: a key can never be public`).
 - When a selected name's value comes from the environment instead of the vault, `--public` writes one line per name to **stderr** on success: `[config-vault] NAME is set by the environment and overrides the vault; that value will be public`. Stdout stays the pure export.
+- The signature of the environment is verified first, per `VAULT_SIGNATURE_MODE`, for every format and for `--public` as well as decrypting exports, before anything is decrypted or exported. `enforce` fails with exit 1 and prints nothing on stdout; `warn` writes its warning to **stderr** only, so a JSON stdout stays parseable.
 - Without `--output` it prints plain text to stdout.
 - `--output` writes a 0600 file in an existing directory; the container paths `path.public` and `path.storage`/app/public are refused (`Exporter::resolveOutputPath()` takes the forbidden directories as a parameter). Delete the file after use.
 - The result is parsed back and compared with the values; a value that does not round-trip is an error instead of a wrong file.
@@ -256,6 +263,13 @@ Breaking changes in this release (use a minor bump):
 - An explicit `--only` (or Vite `prefixes`) outside the vault's `public.prefixes` fails; custom prefixes have to be declared in `vault/config.json`.
 - `Vault::isPublicName()` and `Vault::publicNameMessage()` are instance methods.
 
+### `vault:verify [{env}] [--public-key=*]`
+
+Verifies `vault/{env}.sig` (all environments without `{env}`) against the trusted public keys and prints one line per environment (`OK dev: signed by ab12cd34`, or the reason).
+It **ignores `VAULT_SIGNATURE_MODE`** and needs no private key, so it is safe in CI. Exits with 1 when any environment is not validly signed, when there are no environments, or when there is no trusted key:
+the keys come from `VAULT_SIGNING_PUBLIC_KEYS`, or from `--public-key=<base64>` (repeatable), which replaces it. A signature is Valid when any signature in the file verifies under any trusted key;
+otherwise the result is Stale (the vault changed after signing), Untrusted (signed only by unknown keys), Invalid (malformed or corrupted) or Missing.
+
 ### `vault:check [{env}] [--decrypt] [--variant=] [--allow-ref=*]`
 
 Validates the vault files **without the private key**: every layer parses, `default.env` has no encrypted values, every `vault:` value matches
@@ -265,6 +279,27 @@ Names listed in `public.references` of `vault/config.json` (and `--allow-ref=NAM
 
 With `--decrypt` (and no `{env}` it uses the application's `APP_ENV`) it also finds the private key (`--variant` or `VAULT_VARIANT` selects the layers) and decrypts every effective entry and each parked ciphertext in the selected layers.
 It writes nothing and does not touch the config cache; a missing/wrong key or missing variant file exits with 1. This is the deploy preflight.
+`--decrypt` also applies `VAULT_SIGNATURE_MODE` to the environment (after the structural checks, before the key is resolved): `enforce` fails, `warn` prints the warning to stderr. Plain `vault:check` never verifies (it needs no key and no trust anchor, so it stays safe for CI), but it reports a malformed `vault/{env}.sig`, reserved names inside layers and a missing `signing.key` git-ignore pattern.
+
+## Signed vaults
+
+A sealed box gives confidentiality but not authenticity: anyone who can push can write a valid ciphertext, swap a value, `config.json` or the public key. A signed vault closes that gap.
+An admin signs a canonical manifest of each environment with an Ed25519 key (`config-vault sign {env}`, in the CLI; the key can live on a YubiKey through age) and commits `vault/{env}.sig`.
+The manifest covers every parsed entry of `default.env`, `{env}.env` and the variant layers in file order (comments excluded), `config.json`, `{env}.public.key` and `{env}.recipients.json`, and is bound to the environment name.
+Servers and CI only hold the **public** keys (`VAULT_SIGNING_PUBLIC_KEYS`) and check the signature before the vault is loaded. This package verifies only; signing is done by the CLI.
+
+- Off by default: with `VAULT_SIGNATURE_MODE` unset nothing is read or checked, and a vault without signing files keeps working.
+- `enforce` with an empty or invalid `VAULT_SIGNING_PUBLIC_KEYS` fails closed (`no trusted signing keys`).
+- The `kid` in the file is only a label for people: every signature is tried under every trusted key, so rotating signers means adding the new key to the anchor, re-signing, then removing the old key.
+
+Consequences worth knowing:
+
+- Any change to a signed environment makes its signature stale, including `config-vault access` and re-wraps (age output is random). The CLI and `vault:set` / `vault:remove` print a note when an environment that was in step becomes stale; run `config-vault sign {env}` (or Sign in `config-vault edit` / `tui`) after reviewing the diff. Comments are not signed: `vault:comment` never makes a signature stale.
+- A broken variant layer blocks the other variants of the same environment, because they share one `.sig`.
+- `default.env` and `config.json` are part of every environment. Two pull requests that each touch `default.env` can both be valid alone and leave the merged vault stale: run `vault:verify` on the main branch.
+- `signed_at` in the file is informational and unauthenticated.
+- Out of scope: rollback (an old, validly signed vault is accepted again) and replay across projects that share a signer and an environment name.
+- `vault/signing.key.recipients.json` itself is unsigned: the confirmation list the CLI prints on `access` is its only safeguard.
 
 ### Disable or enable a layer definition
 
@@ -340,12 +375,21 @@ vendor/bin/pest
 
 Every server needs `APP_ENV` (explicit), `VAULT_VARIANT` (if it has a variant) and the private key (`VAULT_DECRYPTION_KEY_{ENV}`, the command variant, or `VAULT_DECRYPTION_KEY`).
 
-- Run `php artisan vault:check --decrypt` as a preflight, then `php artisan config:cache`, then migrations.
+- Run `php artisan vault:check --decrypt` as a preflight (it also verifies the signature in `warn`/`enforce`), then `php artisan config:cache`, then migrations.
   A failing `config:cache` clears the existing cache first; without a cache every request tries to load the vault and fails with a 500 when the key is wrong.
   The preflight stops the deploy before that happens.
 - After `config:cache`, `bootstrap/cache/config.php` contains **decrypted** secrets (keep it git-ignored; run `config:clear` after caching locally for another environment).
 - Real environment variables win over the vault, so do not duplicate platform-injected values (database credentials, ...) in `vault/`. Remove empty placeholder entries from the server's default `.env`.
 - CI: run `php artisan vault:check` (no key needed). Builds without the key can use `VAULT_SKIP_ENCRYPTED=1`.
+- Signed vaults: set `VAULT_SIGNATURE_MODE=enforce` and `VAULT_SIGNING_PUBLIC_KEYS` in the environment of every server (Forge, Laravel Cloud, ...), in the real environment and not in `vault/` or `.env` that the pushed repository controls, and of the build that runs the Vite plugin.
+  Run `vault:verify` in CI on the main branch, for example in GitHub Actions:
+
+  ```yaml
+  - run: php artisan vault:verify
+    env: { VAULT_SIGNING_PUBLIC_KEYS: ${{ vars.VAULT_SIGNING_PUBLIC_KEYS }} }
+  ```
+
+  On the server run `php artisan vault:check --decrypt` before `config:cache`: it fails the deploy on a bad signature before the cache is touched.
 
 ### Key rotation
 
@@ -376,6 +420,7 @@ Order matters:
 - After `config-vault access remove` the old envelope stays in git history and the removed identity can still decrypt it: rotate (`config-vault keys --rotate`) after a lost or compromised key.
 - The application boot and this package's commands never read the age envelope or run `age` on their own; only a key command you configure (`VAULT_DECRYPTION_KEY_COMMAND_{ENV}`) runs a process, and one that uses a YubiKey can block until the PIN or touch is given.
 - The sealed box gives confidentiality for anyone with the public key, not authenticity: whoever can push to the repository can replace a value. Review changes of `vault/` like code.
+  With signed manifests and `VAULT_SIGNATURE_MODE=enforce` authenticity is covered too, **but only where the mode and `VAULT_SIGNING_PUBLIC_KEYS` are set in the real environment**: servers, `config:cache`, CI preflights and the Vite build. Anywhere else (a laptop, a build without them, cached config built elsewhere) nothing is checked. The trust anchor must never be readable from, or writable through, the repository. See [Signed vaults](#signed-vaults) for what is not covered.
 
 ## Upgrading to 0.4.0
 
