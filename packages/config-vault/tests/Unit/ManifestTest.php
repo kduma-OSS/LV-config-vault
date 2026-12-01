@@ -181,3 +181,51 @@ it('refuses to write through a frozen vault', function (): void {
     expect(fn () => $frozen->ensureGitignore())->toThrow(LogicException::class)
         ->and(file_exists($this->dir.'/.gitignore'))->toBeFalse();
 });
+
+describe('frozen snapshot rules', function (): void {
+    beforeEach(function (): void {
+        foreach (['default.env', 'dev.env', 'dev.eu.env', 'prod.env', 'prod.us.env'] as $f) {
+            file_put_contents($this->dir.'/'.$f, "A=1\n");
+        }
+        foreach (['dev.public.key', 'prod.public.key', 'dev.recipients.json', 'prod.recipients.json', 'dev.sig', 'prod.sig', 'config.json', 'signing.key.age', 'signing.key.recipients.json', 'dev.decrypt.key.age'] as $f) {
+            file_put_contents($this->dir.'/'.$f, 'x');
+        }
+        foreach (['dev.decrypt.key', 'signing.key', 'dev.decrypt.key.bak', 'dev.env.bak', '.hidden', 'notes.txt', 'Bad Name.env'] as $f) {
+            file_put_contents($this->dir.'/'.$f, 'secret');
+        }
+        $dir = $this->dir;
+        $this->captured = fn (Vault $vault, array $names): array => array_values(array_filter($names, static fn (string $n): bool => $vault->readFile($dir.'/'.$n) !== null));
+    });
+
+    it('returns the same instance when frozen again, so files deleted since vanish nowhere', function (): void {
+        $frozen = (new Vault($this->dir))->frozen();
+        unlink($this->dir.'/dev.env');
+
+        expect($frozen->frozen())->toBe($frozen)
+            ->and($frozen->frozen('prod'))->toBe($frozen)
+            ->and($frozen->readFile($this->dir.'/dev.env'))->toBe("A=1\n");
+    });
+
+    it('captures the whole vault but no private keys, backups, dot files or foreign files', function (): void {
+        $frozen = (new Vault($this->dir))->frozen();
+        $all = ['default.env', 'dev.env', 'dev.eu.env', 'prod.env', 'prod.us.env', 'dev.public.key', 'prod.recipients.json', 'dev.sig', 'config.json', 'signing.key.age', 'signing.key.recipients.json'];
+        $never = ['dev.decrypt.key', 'signing.key', 'dev.decrypt.key.bak', 'dev.env.bak', '.hidden', 'notes.txt', 'Bad Name.env', 'dev.decrypt.key.age'];
+
+        expect(($this->captured)($frozen, [...$all, ...$never]))->toBe($all);
+    });
+
+    it('captures only what one environment needs with frozen($env)', function (): void {
+        $frozen = (new Vault($this->dir))->frozen('dev');
+        $names = ['default.env', 'dev.env', 'dev.eu.env', 'dev.public.key', 'dev.recipients.json', 'dev.sig', 'config.json', 'prod.env', 'prod.us.env', 'prod.public.key', 'prod.sig', 'prod.recipients.json', 'signing.key.age', 'dev.decrypt.key'];
+
+        expect(($this->captured)($frozen, $names))->toBe(['default.env', 'dev.env', 'dev.eu.env', 'dev.public.key', 'dev.recipients.json', 'dev.sig', 'config.json']);
+    });
+
+    it('does not read files above the size cap and throws when they are read', function (): void {
+        file_put_contents($this->dir.'/dev.eu.env', str_repeat('A', Vault::MAX_SNAPSHOT_BYTES + 1));
+        $frozen = (new Vault($this->dir))->frozen();
+
+        expect(fn () => $frozen->readFile($this->dir.'/dev.eu.env'))->toThrow(VaultException::class, 'larger than')
+            ->and($frozen->readFile($this->dir.'/dev.env'))->toBe("A=1\n");
+    });
+});

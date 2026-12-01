@@ -17,7 +17,7 @@ final readonly class ManifestVerifier
         $result = fn (SignatureStatus $status, string $message, ?string $by = null): VerificationResult => new VerificationResult($env, $status, $by, 'Vault: '.$message);
 
         try {
-            $file = SignatureFile::read($this->vault->signaturePath($env));
+            $file = $this->signatureFile($env);
         } catch (VaultException $e) {
             return $result(SignatureStatus::Invalid, sprintf('the signature of environment "%s" is malformed: %s', $env, preg_replace('/^Vault: /', '', $e->getMessage())));
         }
@@ -68,7 +68,7 @@ final readonly class ManifestVerifier
     public function hint(string $env): ManifestHint
     {
         try {
-            $file = SignatureFile::read($this->vault->signaturePath($env));
+            $file = $this->signatureFile($env);
 
             if ($file === null) {
                 return ManifestHint::Missing;
@@ -78,5 +78,14 @@ final readonly class ManifestVerifier
         } catch (VaultException) {
             return ManifestHint::Unreadable;
         }
+    }
+
+    /** The .sig from the same source as the manifest (the snapshot of a frozen vault), so both describe one version. */
+    private function signatureFile(string $env): ?SignatureFile
+    {
+        $path = $this->vault->signaturePath($env);
+        $content = $this->vault->readFile($path);
+
+        return $content === null ? null : SignatureFile::parse($content, basename($path));
     }
 }

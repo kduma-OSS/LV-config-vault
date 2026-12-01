@@ -18,36 +18,80 @@ final readonly class Vault
     private const string NAME_PATTERN = '[A-Za-z0-9_-]+';
 
     /**
-     * @param  array<string, string|false>|null  $snapshot  file name => content (false: present but unreadable) of a
-     *                                                      frozen vault, see {@see self::frozen()}; null for a live one
+     * @param  array<string, string|false|null>|null  $snapshot  file name => content (false: present but unreadable, null: over the size cap) of a
+     *                                                           frozen vault, see {@see self::frozen()}; null for a live one
      */
     public function __construct(private string $directory, private ?array $snapshot = null) {}
 
+    /** Largest file a frozen vault captures; a bigger one is not read into memory and fails when it is read through the frozen vault. */
+    public const int MAX_SNAPSHOT_BYTES = 1048576;
+
     /**
-     * A copy of this vault that reads everything from memory: the regular files of the vault directory (dot files,
-     * directories and the private keys *.decrypt.key / signing.key excluded) are read once, here. Every existence
-     * check, listing and read of layers, config.json, public keys and recipients afterwards sees exactly these bytes,
-     * whatever happens on disk. Verify a signature and load from the same frozen vault, so what is loaded is what was verified.
+     * A copy of this vault that reads from memory: the files the vault needs are read once, here. Every existence
+     * check, listing and read of them afterwards sees exactly these bytes, whatever happens on disk. Verify a signature
+     * and load from the same frozen vault, so what is loaded is what was verified.
      *
+     * Without $env the whole vault is captured: every valid layer file, *.public.key, *.recipients.json, *.sig,
+     * config.json and signing.key.age. With $env only what loading and verifying that environment needs: default.env,
+     * {env}.env, {env}.{variant}.env, {env}.public.key, {env}.recipients.json, {env}.sig and config.json.
+     *
+     * Never captured: private keys (*.decrypt.key, signing.key), *.bak, dot files, anything that is not part of the
+     * vault format, and files above {@see self::MAX_SNAPSHOT_BYTES} (reading one through the frozen vault throws a VaultException).
+     *
+     * Freezing a frozen vault returns it unchanged ($env is ignored: it cannot see more than it captured).
      * A frozen vault is read-only: the methods that write ({@see self::ensureGitignore()}) throw a LogicException.
      * Paths outside the vault directory do not exist for it.
      */
-    public function frozen(): self
+    public function frozen(?string $env = null): self
     {
+        if ($this->snapshot !== null) {
+            return $this;
+        }
+
         $files = [];
 
         foreach (is_dir($this->directory) ? (scandir($this->directory) ?: []) : [] as $name) {
+            $name = (string) $name;
             $path = $this->directory.'/'.$name;
 
-            if ($name[0] === '.' || str_ends_with($name, '.decrypt.key') || $name === self::SIGNING_KEY_PATTERN || ! is_file($path)) {
+            if (! $this->isSnapshotName($name, $env) || ! is_file($path)) {
                 continue;
             }
 
-            $content = $this->snapshot === null ? @file_get_contents($path) : ($this->snapshot[$name] ?? false);
-            $files[$name] = $content;
+            $size = @filesize($path);
+            $files[$name] = $size !== false && $size > self::MAX_SNAPSHOT_BYTES ? null : @file_get_contents($path);
         }
 
         return new self($this->directory, $files);
+    }
+
+    private function isSnapshotName(string $name, ?string $env): bool
+    {
+        if ($name === '' || $name[0] === '.') {
+            return false;
+        }
+
+        if ($name === 'config.json') {
+            return true;
+        }
+
+        if ($env === null) {
+            return str_ends_with($name, '.env')
+                ? $this->classifyLayerFile($name) !== null
+                : $name === 'signing.key.age' || str_ends_with($name, '.public.key') || str_ends_with($name, '.recipients.json') || str_ends_with($name, '.sig');
+        }
+
+        if (! self::isValidName($env)) {
+            return false;
+        }
+
+        if ($name === 'default.env' || in_array($name, [$env.'.env', $env.'.public.key', $env.'.recipients.json', $env.'.sig'], true)) {
+            return true;
+        }
+
+        $layer = str_ends_with($name, '.env') ? $this->classifyLayerFile($name) : null;
+
+        return $layer !== null && $layer[0] === $env;
     }
 
     public function isFrozen(): bool
@@ -82,6 +126,10 @@ final readonly class Vault
         }
 
         $content = $this->snapshot === null ? @file_get_contents($path) : $this->snapshot[basename($path)];
+
+        if ($content === null) {
+            throw VaultException::invalidFile(basename($path), sprintf('file is larger than %d bytes', self::MAX_SNAPSHOT_BYTES));
+        }
 
         if ($content === false) {
             throw VaultException::invalidFile(basename($path), 'cannot read file');
@@ -698,11 +746,16 @@ final readonly class Vault
         $sync = 'config-vault access sync signing.key';
         $envelopePath = $this->directory.'/signing.key.age';
 
-        if (! is_file($envelopePath)) {
+        try {
+            $envelope = $this->readFile($envelopePath);
+        } catch (VaultException $e) {
+            return [$e->getMessage()];
+        }
+
+        if ($envelope === null) {
             return [sprintf('Vault: signing.key.recipients.json exists but signing.key.age does not (run `%s`, or generate the signing key again after deleting the manifest).', $sync)];
         }
 
-        $envelope = (string) file_get_contents($envelopePath);
         $problems = [];
         $stanzaMismatch = false;
 

@@ -115,3 +115,10 @@ it('refuses to sign when the manifest is not the one that was reviewed', functio
 
     expect(file_exists($this->dir.'/dev.sig'))->toBeTrue();
 });
+
+it('refuses to sign through a frozen vault and writes nothing', function (): void {
+    $signer = new ManifestSigner($this->vault->frozen());
+
+    expect(fn () => $signer->sign('dev', SigningKey::generate()))->toThrow(LogicException::class)
+        ->and(file_exists($this->dir.'/dev.sig'))->toBeFalse();
+});

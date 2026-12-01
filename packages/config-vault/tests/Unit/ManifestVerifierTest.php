@@ -296,3 +296,17 @@ it('reports an unreadable vault as invalid instead of throwing', function (): vo
 
     expect($result->status)->toBe(SignatureStatus::Invalid)->and($this->verifier->hint('dev'))->toBe(ManifestHint::Unreadable);
 });
+
+it('verifies a frozen vault against the signature of the same snapshot, not the one on disk', function (): void {
+    $frozen = $this->vault->frozen();
+
+    // a new, validly signed version lands after the freeze
+    file_put_contents($this->dir.'/dev.env', "C=NEW\n");
+    (new ManifestSigner($this->vault))->sign('dev', $this->key);
+
+    $verifier = new ManifestVerifier($frozen);
+
+    expect($verifier->verify('dev', $this->trusted)->status)->toBe(SignatureStatus::Valid)
+        ->and($verifier->hint('dev'))->toBe(ManifestHint::InStep)
+        ->and((new ManifestVerifier($this->vault))->verify('dev', $this->trusted)->status)->toBe(SignatureStatus::Valid);
+});

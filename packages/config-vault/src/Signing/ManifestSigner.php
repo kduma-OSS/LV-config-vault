@@ -18,9 +18,12 @@ final readonly class ManifestSigner
      * @return array{env: string, kid: string, changed: bool, dropped: int} dropped = signatures removed because the manifest changed (a malformed file counts as 1)
      *
      * @throws VaultException
+     * @throws \LogicException on a frozen vault: it holds old data and would write to the live directory
      */
     public function sign(string $env, SigningKey $key, ?string $expectedSha256 = null): array
     {
+        $this->vault->assertWritable();
+
         $message = Manifest::build($this->vault, $env);
         $sha = Manifest::sha256($message);
 
