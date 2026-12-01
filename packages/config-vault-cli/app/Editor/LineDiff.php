@@ -11,7 +11,7 @@ final class LineDiff
 
     private const int MAX_CELLS = 4_000_000;
 
-    public static function unified(string $file, string $old, string $new): string
+    public static function unified(string $file, string $old, string $new, bool $created = false): string
     {
         if ($old === $new) {
             return '';
@@ -20,7 +20,7 @@ final class LineDiff
         $a = self::lines(self::printable($old));
         $b = self::lines(self::printable($new));
         $ops = count($a) * count($b) > self::MAX_CELLS ? self::replaceAll($a, $b) : self::script($a, $b);
-        $out = '--- a/'.$file."\n+++ b/".$file."\n";
+        $out = '--- '.($created ? '/dev/null' : 'a/'.$file)."\n+++ b/".$file."\n";
 
         foreach (self::hunks($ops) as $hunk) {
             $out .= $hunk;

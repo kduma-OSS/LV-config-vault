@@ -321,6 +321,27 @@ it('removes the comment lines with a removed key and refuses remove plus comment
     ])))->toThrow(VaultException::class, 'removed and commented');
 });
 
+it('previews and materializes layout without changing layers and rejects a stale first creation', function (): void {
+    $changes = ($this->changes)([['op' => 'layout', 'document' => [
+        'version' => 1,
+        'sections' => [['name' => 'Storage', 'items' => [
+            ['group' => 'FTP', 'items' => [['key' => 'B', 'description' => 'Host']]],
+        ]]],
+    ]]]);
+
+    $tags = ['layout.json' => null];
+    $files = $this->plan->preview($tags, $changes)->files;
+    expect(array_column($files, 'file'))->toBe(['layout.json'])
+        ->and($files[0]['diff'])->toStartWith("--- /dev/null\n+++ b/layout.json\n")
+        ->and(is_file($this->dir.'/layout.json'))->toBeFalse()
+        ->and($this->plan->save($tags, $changes)->saved)->toBe(['layout.json'])
+        ->and(file_get_contents($this->dir.'/production.env'))->toBe("B=2\n")
+        ->and($this->vault->layout()->positions()['B'])->toBe([
+            'section' => 'Storage', 'subsection' => 'FTP', 'description' => 'Host',
+        ])
+        ->and(fn () => $this->plan->save($tags, $changes))->toThrow(SaveConflict::class);
+});
+
 it('keeps a row with only a disabled definition in the matrix', function (): void {
     $changes = ($this->changes)([['op' => 'disable', 'column' => 'production', 'name' => 'B']]);
     $this->plan->save(['production.env' => ($this->etag)('production.env')], $changes);
@@ -328,5 +349,22 @@ it('keeps a row with only a disabled definition in the matrix', function (): voi
 
     expect($matrix->cell('B', 'production')->disabled['value'])->toBe('2')
         ->and($matrix->cell('B', 'production')->state)->toBe(CellState::Missing)
-        ->and($matrix->rows()[1]->disabledOnly)->toBeTrue();
+        ->and($matrix->layout()['unassigned'])->toContain('B');
+});
+
+it('rolls back a layer change if the combined layout save fails', function (): void {
+    $plan = new SavePlan($this->vault, null, null, static function (string $file): void {
+        if ($file === 'layout.json') {
+            throw new RuntimeException('simulated failure');
+        }
+    });
+    $changes = ($this->changes)([
+        ['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3'],
+        ['op' => 'layout', 'document' => ['version' => 1, 'sections' => []]],
+    ]);
+
+    expect(fn () => $plan->save(['production.env' => ($this->etag)('production.env'), 'layout.json' => null], $changes))
+        ->toThrow(VaultException::class, 'nothing was saved')
+        ->and(file_get_contents($this->dir.'/production.env'))->toBe("B=2\n")
+        ->and(is_file($this->dir.'/layout.json'))->toBeFalse();
 });

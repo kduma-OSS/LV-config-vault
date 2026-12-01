@@ -50,7 +50,7 @@ final readonly class SavePlan
         $files = [];
 
         foreach ($rendered as $file) {
-            $files[] = ['file' => $file['file'], 'diff' => LineDiff::unified($file['file'], $file['old'], $file['new'])];
+            $files[] = ['file' => $file['file'], 'diff' => LineDiff::unified($file['file'], $file['old'], $file['new'], created: ! $file['existed'])];
         }
 
         return new PreviewResult($files, $problems, $new);
@@ -146,7 +146,12 @@ final readonly class SavePlan
             $groups[$change->path][] = $change;
         }
 
-        $this->assertEtags($etags, array_values(array_unique(array_map(static fn (Change $c): string => $c->file, $changes->all()))), true);
+        $files = array_map(static fn (Change $c): string => $c->file, $changes->all());
+        $layout = $changes->layout();
+        if ($layout !== null) {
+            $files[] = Vault::LAYOUT_FILE;
+        }
+        $this->assertEtags($etags, array_values(array_unique($files)), true);
 
         $editor = new VaultFileEditor;
         $rendered = [];
@@ -162,6 +167,28 @@ final readonly class SavePlan
 
             if ($new !== $old) {
                 $rendered[] = ['file' => basename($path), 'path' => $path, 'old' => $old, 'new' => $new, 'existed' => is_file($path)];
+            }
+        }
+
+        if ($layout !== null) {
+            $current = $this->vault->layout();
+            if ($current->etag !== $etags[Vault::LAYOUT_FILE]) {
+                throw new SaveConflict([Vault::LAYOUT_FILE]);
+            }
+            if ($current->reason !== null) {
+                throw new VaultException('Vault: '.$current->reason);
+            }
+
+            $path = $this->vault->directory().'/'.Vault::LAYOUT_FILE;
+            $existed = $current->etag !== null;
+            $old = $existed && ! is_link($path) ? @file_get_contents($path) : '';
+            if ($old === false || ($existed && hash('sha256', $old) !== $current->etag)) {
+                throw new SaveConflict([Vault::LAYOUT_FILE]);
+            }
+            $new = $layout->serialize();
+
+            if ($current->document !== $layout->document) {
+                $rendered[] = ['file' => Vault::LAYOUT_FILE, 'path' => $path, 'old' => $old, 'new' => $new, 'existed' => $existed];
             }
         }
 
@@ -188,6 +215,10 @@ final readonly class SavePlan
                 continue;
             }
             $path = $directory.'/'.$file;
+            clearstatcache(true, $path);
+            if ($file === Vault::LAYOUT_FILE && is_link($path)) {
+                throw new VaultException('Vault: layout.json is a symbolic link.');
+            }
             $current = is_file($path) ? hash('sha256', (string) file_get_contents($path)) : null;
 
             if ($current !== $etags[$file]) {
@@ -341,6 +372,11 @@ final readonly class SavePlan
             // the vault config (public prefixes and references), so both checks judge by the same settings
             if (is_file($source.'/'.Vault::CONFIG_FILE)) {
                 $this->copy($source.'/'.Vault::CONFIG_FILE, $tmp.'/'.Vault::CONFIG_FILE);
+            }
+
+            $layout = $source.'/'.Vault::LAYOUT_FILE;
+            if (is_file($layout) && ! is_link($layout)) {
+                $this->copy($layout, $tmp.'/'.Vault::LAYOUT_FILE);
             }
 
             foreach ($rendered as $file) {

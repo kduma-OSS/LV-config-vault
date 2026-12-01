@@ -284,6 +284,19 @@ final class EditorApi
         if (str_starts_with(ltrim($request->body), '{')) {
             try {
                 $data = json_decode($request->body, true, 64, JSON_THROW_ON_ERROR);
+                // Preserve the object/list distinction inside layout documents.
+                if (is_array($data['changes'] ?? null) && array_is_list($data['changes'])) {
+                    $decoded = json_decode($request->body, false, 64, JSON_THROW_ON_ERROR);
+                    if (! is_array($decoded->changes ?? null)) {
+                        throw new VaultException('Vault: "changes" must be a list of change objects.');
+                    }
+
+                    foreach ($data['changes'] as $index => $change) {
+                        if (is_array($change) && ($change['op'] ?? null) === 'layout') {
+                            $data['changes'][$index]['document'] = $decoded->changes[$index]->document ?? null;
+                        }
+                    }
+                }
             } catch (\JsonException) {
                 $data = null;
             }

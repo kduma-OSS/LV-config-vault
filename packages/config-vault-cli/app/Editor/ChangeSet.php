@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Editor;
 
 use KDuma\ConfigVault\Layer\CommentText;
+use KDuma\ConfigVault\Layout\Layout;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 
@@ -32,7 +33,7 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
     private const array MODES = [Change::LITERAL, Change::EXPRESSION, Change::SECRET];
 
     /** @param  list<Change>  $changes */
-    private function __construct(private array $changes) {}
+    private function __construct(private array $changes, private ?Layout $layout) {}
 
     /**
      * @throws VaultException with a message that never contains a value
@@ -50,11 +51,26 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
         $columns = self::columns($vault);
         $changes = [];
 
+        $layout = null;
+
         foreach ($raw as $index => $item) {
+            if (is_array($item) && ($item['op'] ?? null) === 'layout') {
+                if ($layout !== null || array_diff(array_keys($item), ['op', 'document']) !== []) {
+                    throw new VaultException('Vault: expected one layout operation with a document.');
+                }
+
+                $layout = Layout::parse($item['document'] ?? null);
+                if ($layout->reason !== null) {
+                    throw new VaultException('Vault: '.$layout->reason);
+                }
+
+                continue;
+            }
+
             $changes[] = self::parseOne($item, $index + 1, $columns, $vault);
         }
 
-        return new self($changes);
+        return new self($changes, $layout);
     }
 
     /** @return list<Change> */
@@ -63,9 +79,14 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
         return $this->changes;
     }
 
+    public function layout(): ?Layout
+    {
+        return $this->layout;
+    }
+
     public function count(): int
     {
-        return count($this->changes);
+        return count($this->changes) + (int) ($this->layout !== null);
     }
 
     public function getIterator(): \ArrayIterator

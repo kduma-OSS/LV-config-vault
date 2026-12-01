@@ -436,9 +436,9 @@ it('exports the matrix as csv without secret values', function (): void {
     expect($status)->toBe(200)
         ->and($response->header('Content-Type'))->toBe('text/csv; charset=utf-8')
         ->and($response->header('Content-Disposition'))->toBe('attachment; filename="vault.csv"')
-        ->and($response->body)->toStartWith("section,name,default,default comment,production,production comment,default disabled,production disabled\r\n")
-        ->and($response->body)->toContain("Core,APP,base,,prod,,,\r\n")
-        ->and($response->body)->toMatch('/TOKEN,,,encrypted kid=[0-9a-f]{8} fp=[0-9a-f]{8},,,\r\n/')
+        ->and($response->body)->toStartWith("section,name,default,default comment,production,production comment,subsection,description,default disabled,production disabled\r\n")
+        ->and($response->body)->toContain("Core,APP,base,,prod,,,,,\r\n")
+        ->and($response->body)->toMatch('/TOKEN,,,encrypted kid=[0-9a-f]{8} fp=[0-9a-f]{8},,,,,\r\n/')
         ->and($response->body)->not->toContain($this->secret);
 });
 
@@ -518,6 +518,38 @@ it('rejects bad comment changes without echoing the comment text', function (arr
     'control character' => [[['op' => 'comment', 'column' => 'production', 'name' => 'APP', 'comment' => "%MARK%\x07"]]],
     'too many lines' => [[['op' => 'comment', 'column' => 'production', 'name' => 'APP', 'comment' => str_repeat("%MARK%\n", 25)]]],
     'section header lookalike' => [[['op' => 'comment', 'column' => 'production', 'name' => 'APP', 'comment' => '== %MARK% ==']]],
+]);
+
+it('returns a conflict if both clients attempt to create the layout', function (): void {
+    $request = [
+        'etags' => ['layout.json' => null],
+        'changes' => [['op' => 'layout', 'document' => [
+            'version' => 1,
+            'sections' => [['name' => 'Shared', 'items' => [['key' => 'APP', 'description' => 'Application']]]],
+        ]]],
+    ];
+
+    [$status] = ($this->post)('/api/save', $request);
+    [$conflict, $data] = ($this->post)('/api/save', $request);
+
+    expect($status)->toBe(200)
+        ->and($conflict)->toBe(409)
+        ->and($data['files'])->toBe(['layout.json']);
+});
+
+it('rejects object-shaped layout lists and inconsistent item discriminators', function (string $document): void {
+    [$status, $data] = apiCall(
+        $this->api,
+        'POST',
+        '/api/save',
+        '{"etags":{"layout.json":null},"changes":[{"op":"layout","document":'.$document.'}]}',
+    );
+    expect($status)->toBe(422)
+        ->and($data['error'])->toBe('invalid')
+        ->and(is_file($this->dir.'/layout.json'))->toBeFalse();
+})->with([
+    ['{"version":1,"sections":{"0":{"name":"Storage","items":[]}}}'],
+    ['{"version":1,"sections":[{"name":"Storage","items":[{"key":"A","group":"FTP","items":[]}]}]}'],
 ]);
 
 it('reveals only a valid parked ciphertext with an explicit boolean selector', function (): void {

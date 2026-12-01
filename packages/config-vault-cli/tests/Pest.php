@@ -82,6 +82,22 @@ function editorScenario(?string $binary): void
         ->and($file)->not->toContain($secret)
         ->and($editor->transcript)->not->toContain($secret);
 
+    expect(is_file($vault.'/layout.json'))->toBeFalse();
+    $layout = ['version' => 1, 'sections' => [['name' => 'Storage', 'items' => [
+        ['key' => 'PLAIN_ONE', 'description' => 'Primary filesystem'],
+        ['group' => 'FTP', 'items' => [['key' => 'SECRET_ONE']]],
+    ]]]];
+    $changes = [
+        ['op' => 'layout', 'document' => $layout],
+        ['op' => 'disable', 'column' => 'dev', 'name' => 'EXISTING'],
+    ];
+    $body = ['etags' => ['layout.json' => null, 'dev.env' => hash('sha256', $file)], 'changes' => $changes];
+    expect($editor->post('/api/preview', $csrf, $body)['status'])->toBe(200);
+    $result = $editor->post('/api/save', $csrf, $body);
+    expect($result['status'])->toBe(200)
+        ->and(json_decode($result['body'], true)['matrix']['layout']['document'])->toBe($layout)
+        ->and($project->read('vault/dev.env'))->toContain('#~ EXISTING=old');
+
     expect($editor->post('/api/quit', $csrf, [])['status'])->toBe(200);
 
     $editor->process->wait();
