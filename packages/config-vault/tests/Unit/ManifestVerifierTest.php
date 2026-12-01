@@ -114,7 +114,7 @@ it('stays valid when only whitespace around the public key changes', function ()
 
 it('never throws for a non-UTF-8 public key or an unloadable file name', function (): void {
     file_put_contents($this->dir.'/dev.public.key', "\xff\xfe\x00");
-    file_put_contents($this->dir.'/dev.'."\xFF".'.env', "A=evil\n");
+    @file_put_contents($this->dir.'/dev.'."\xFF".'.env', "A=evil\n"); // APFS (macOS) refuses non-UTF-8 names; the public key still proves it
 
     expect(($this->status)())->toBe(SignatureStatus::Stale)
         ->and($this->verifier->hint('dev'))->toBe(ManifestHint::OutOfStep);

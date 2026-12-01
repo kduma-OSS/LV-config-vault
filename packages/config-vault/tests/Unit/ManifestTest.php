@@ -100,7 +100,8 @@ it('leaves out layer files that are not valid layer names, whatever their bytes'
     $before = Manifest::build($vault, 'dev');
 
     foreach (["dev.\xFF.env", "dev.\e[2K.env", 'dev.a.b.env', 'dev. .env'] as $name) {
-        file_put_contents($this->dir.'/'.$name, "A=2\n");
+        // APFS (macOS) refuses names that are not valid UTF-8; the other names still prove the rule there
+        @file_put_contents($this->dir.'/'.$name, "A=2\n");
     }
 
     expect(Manifest::build($vault, 'dev'))->toBe($before)
