@@ -485,52 +485,84 @@ it('keeps numeric environment names working in the matrix and in a sign, and the
     expect($status)->toBe(422);
 });
 
-it('binds the grid and the hashes to one read: a change between the steps is retried', function (): void {
+it('binds the grid and the hashes to one frozen snapshot: a change after freezing shows in neither', function (): void {
     $calls = 0;
     $session = new SigningSession($this->vault, TrustedKeys::fromString($this->key->publicKey()), new SigningKeyResolver($this->dir, null, fn (string $n): ?string => $n === 'VAULT_SIGNING_KEY' ? $this->key->seed() : null));
-    $api = new EditorApi($this->vault, unlock: new KeyUnlock, signing: $session, betweenReads: function () use (&$calls): void {
-        if ($calls++ === 0) {
-            file_put_contents($this->dir.'/dev.env', "A=changed-between\n");
-        }
-    });
-    [, $data] = sgnCall($api, '/api/matrix', null, null, 'GET');
-
-    expect(json_encode($data['matrix']))->toContain('changed-between')
-        ->and($data['signatures']['envs']['dev']['sha256'])->toBe($session->manifestHashes()['dev'])
-        ->and($calls)->toBe(2);
-});
-
-it('never sends hashes newer than the grid, so a sign with them is a conflict', function (): void {
-    $calls = 0;
-    $session = new SigningSession($this->vault, TrustedKeys::fromString($this->key->publicKey()), new SigningKeyResolver($this->dir, null, fn (string $n): ?string => $n === 'VAULT_SIGNING_KEY' ? $this->key->seed() : null));
-    $api = new EditorApi($this->vault, unlock: new KeyUnlock, signing: $session, betweenReads: function () use (&$calls): void {
-        file_put_contents($this->dir.'/dev.env', 'A=churn-'.(++$calls)."\n"); // never settles
+    $before = $session->manifestHashes();
+    $api = new EditorApi($this->vault, unlock: new KeyUnlock, signing: $session, afterFreeze: function () use (&$calls): void {
+        file_put_contents($this->dir.'/dev.env', 'A=churn-'.(++$calls)."\n"); // changes on every freeze
     });
     [, $data] = sgnCall($api, '/api/matrix', null, null, 'GET');
     $token = $data['revealKey'];
 
-    // the hashes are those read before the grid, not the current ones
-    expect($data['signatures']['envs']['dev']['sha256'])->not->toBe($session->manifestHashes()['dev'])
-        ->and($calls)->toBe(3);
+    expect(json_encode($data['matrix']))->not->toContain('churn')
+        ->and($data['signatures']['envs']['dev']['sha256'])->toBe($before['dev'])
+        ->and($data['signatures']['envs']['dev']['sha256'])->not->toBe($session->manifestHashes()['dev'])
+        ->and($calls)->toBe(1);
 
     [$status] = sgnCall($api, '/api/sign', sgnBody($data, ['dev'], ['confirmReview' => true]), $token);
     expect($status)->toBe(409);
 });
 
-it('reads the save response from one consistent version too', function (): void {
-    $calls = 0;
+it('a vault that returns to the shown content after the freeze is still signed for exactly what was shown', function (): void {
     $session = new SigningSession($this->vault, TrustedKeys::fromString($this->key->publicKey()), new SigningKeyResolver($this->dir, null, fn (string $n): ?string => $n === 'VAULT_SIGNING_KEY' ? $this->key->seed() : null));
-    $api = new EditorApi($this->vault, unlock: new KeyUnlock, signing: $session, betweenReads: function () use (&$calls): void {
-        if (++$calls === 1) {
-            file_put_contents($this->dir.'/prod.env', "A=behind-the-back\n");
-        }
+    $original = (string) file_get_contents($this->dir.'/dev.env');
+    $api = new EditorApi($this->vault, unlock: new KeyUnlock, signing: $session);
+    [, $data] = sgnCall($api, '/api/matrix', null, null, 'GET');
+
+    // grid and hashes are of $original; the files move on and come back: the hashes still match what is on disk and what was shown
+    file_put_contents($this->dir.'/dev.env', "A=elsewhere\n");
+    file_put_contents($this->dir.'/dev.env', $original);
+
+    expect($data['signatures']['envs']['dev']['sha256'])->toBe($session->manifestHashes()['dev']);
+});
+
+it('reads the save response from one frozen snapshot too', function (): void {
+    $session = new SigningSession($this->vault, TrustedKeys::fromString($this->key->publicKey()), new SigningKeyResolver($this->dir, null, fn (string $n): ?string => $n === 'VAULT_SIGNING_KEY' ? $this->key->seed() : null));
+    $before = $session->manifestHashes();
+    $api = new EditorApi($this->vault, unlock: new KeyUnlock, signing: $session, afterFreeze: function (): void {
+        file_put_contents($this->dir.'/prod.env', "A=behind-the-back\n");
     });
     $etags = ['dev.env' => hash('sha256', (string) file_get_contents($this->dir.'/dev.env'))];
-    [$status, $saved] = sgnCall($api, '/api/save', ['etags' => $etags, 'changes' => [['op' => 'set', 'column' => 'dev', 'name' => 'A', 'value' => 'saved']]], null);
+    [$status, $saved, $raw] = sgnCall($api, '/api/save', ['etags' => $etags, 'changes' => [['op' => 'set', 'column' => 'dev', 'name' => 'A', 'value' => 'saved']]], null);
 
     expect($status)->toBe(200)
-        ->and(json_encode($saved['matrix']))->toContain('behind-the-back')
-        ->and($saved['signatures']['envs']['prod']['sha256'])->toBe($session->manifestHashes()['prod']);
+        ->and($raw)->toContain('"saved"')
+        ->and(json_encode($saved['matrix']))->not->toContain('behind-the-back')
+        ->and($saved['signatures']['envs']['prod']['sha256'])->toBe($before['prod'])
+        ->and($saved['signatures']['envs']['prod']['sha256'])->not->toBe($session->manifestHashes()['prod']);
+});
+
+it('warns about a signing key that shares its key id with a trusted one (full public keys are compared)', function (): void {
+    // two different keys with the same key id (found by a birthday search)
+    $a = SigningKey::fromSeed('POBWd2DcTDPsgVbfILO0dq8/FyUT22DkYGKwj40PZSI=');
+    $b = SigningKey::fromSeed('3RzOimqEtJFlGS9dC5Cwj3AgilY1//cfzF5SYEB+BCM=');
+    expect($a->keyId())->toBe($b->keyId())->and($a->publicKey())->not->toBe($b->publicKey());
+
+    $session = new SigningSession($this->vault, TrustedKeys::fromString($b->publicKey()), new SigningKeyResolver($this->dir, null, fn (string $n): ?string => $n === 'VAULT_SIGNING_KEY' ? $a->seed() : null));
+    $api = new EditorApi($this->vault, unlock: new KeyUnlock, signing: $session);
+    [, $data] = sgnCall($api, '/api/matrix', null, null, 'GET');
+    [$status, $signed] = sgnCall($api, '/api/sign', sgnBody($data, ['dev'], ['confirmReview' => true]), $data['revealKey']);
+
+    expect($status)->toBe(200)
+        ->and($signed['warning'])->toContain('is not in VAULT_SIGNING_PUBLIC_KEYS')
+        ->and($signed['signatures']['attention']['untrusted'])->toBe(['dev']);
+});
+
+it('signs an environment named __proto__ (the hash map is an object whose own key survives)', function (): void {
+    file_put_contents($this->dir.'/__proto__.env', "A=1\n");
+    $session = new SigningSession($this->vault, TrustedKeys::fromString($this->key->publicKey()), new SigningKeyResolver($this->dir, null, fn (string $n): ?string => $n === 'VAULT_SIGNING_KEY' ? $this->key->seed() : null));
+    $api = new EditorApi($this->vault, unlock: new KeyUnlock, signing: $session);
+    [, $data, $raw] = sgnCall($api, '/api/matrix', null, null, 'GET');
+
+    expect($raw)->toContain('"__proto__":{');
+
+    $body = json_encode(['envs' => ['__proto__'], 'expected' => [], 'confirmReview' => true]);
+    $body = str_replace('"expected":[]', '"expected":{"__proto__":"'.$data['signatures']['envs']['__proto__']['sha256'].'"}', (string) $body);
+    $response = $api->handle(new Request('POST', '/api/sign', '/api/sign', [], ['x-vault-reveal' => $data['revealKey']], $body), 'csrf-token');
+    $signed = json_decode($response->body, true);
+
+    expect($response->status)->toBe(200)->and($signed['signed'])->toBe(['__proto__']);
 });
 
 it('enforces each key deadline on its own while another key is being unlocked', function (): void {

@@ -1104,7 +1104,7 @@
 
   function allRows(changes = state.queue) {
     const rows = state.matrix.rows.map((r) => ({ ...r, isNew: false }));
-    for (const r of state.newRows) rows.push({ name: r.name, section: r.section, cells: {}, isNew: true });
+    for (const r of state.newRows) rows.push({ name: r.name, section: r.section, cells: Object.create(null), isNew: true }); // keyed by column id: `__proto__` is a valid environment name
     const lookup = new Map(rows.map((r) => [r.name, r]));
     const ordered = [];
     const treeIndex = indexTree(projectedLayout(changes));
@@ -3577,7 +3577,7 @@
     if (box.hidden) return;
     const pending = state.queue.length > 0;
     const items = envs.map((env) => {
-      const st = (sig.envs && sig.envs[env]) || {};
+      const st = sigState(sig, env) || {};
       const note = attention.preexisting.includes(env) ? ' (not validly signed, and not saved by this editor: review git diff vault/)' : ' (changed by your save)';
       return el('li', {}, [el('strong', { text: env }), ' \u2014 ' + (st.message || 'not signed') + note]);
     });
@@ -3599,9 +3599,14 @@
 
   /** The manifest hashes of the rendered state, taken when the user picks: what is signed is what was on screen then, not what a background refresh fetched since. */
   function signHashes(sig, envs) {
-    const expected = {};
-    for (const env of envs) expected[env] = sig && sig.envs && sig.envs[env] ? sig.envs[env].sha256 : null;
+    const expected = Object.create(null); // `__proto__` is a valid environment name: on a plain object the assignment would set the prototype and the key would never be sent
+    for (const env of envs) expected[env] = sigState(sig, env) ? sigState(sig, env).sha256 : null;
     return expected;
+  }
+
+  /** The signing state of an environment: an own property only (never what Object.prototype has under that name). */
+  function sigState(sig, env) {
+    return sig && sig.envs && Object.hasOwn(sig.envs, env) ? sig.envs[env] : null;
   }
 
   /** The selection dialog: this session's environments are ticked, the pre-existing ones need an explicit tick. */

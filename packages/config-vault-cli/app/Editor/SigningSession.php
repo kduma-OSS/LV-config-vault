@@ -221,15 +221,17 @@ final class SigningSession
      *
      * Keys are environment names; PHP turns a numeric one (42) into an int key, so callers that iterate cast it back to a string.
      *
-     * @param  ?array<string, string>  $hashes  the manifest hashes the caller showed with its grid ({@see self::manifestHashes()}, read before the grid was built): reported as `sha256` instead of the current ones (an environment missing there gets null), so a later sign compares against what was shown
+     * @param  ?array<string, string>  $hashes  the manifest hashes the caller showed with its grid ({@see self::manifestHashes()}): reported as `sha256` instead of the current ones (an environment missing there gets null), so a later sign compares against what was shown
+     * @param  ?Vault  $vault  evaluate this vault instead of the live one: pass the {@see Vault::frozen()} copy the grid was built from, so the states belong to the same bytes
      * @return array<int|string, array{status: string, good: bool, sessionStale: bool, sha256: ?string, signedBy: ?string, message: string}>
      */
-    public function states(?array $hashes = null): array
+    public function states(?array $hashes = null, ?Vault $vault = null): array
     {
+        $vault ??= $this->vault;
         $states = [];
 
-        foreach ($this->vault->environments() as $env) {
-            $state = $this->evaluate($env);
+        foreach ($vault->environments() as $env) {
+            $state = $this->evaluate($env, $vault);
             $state['sessionStale'] = ! $state['good'] && array_key_exists($env, $this->savedStale) && $this->savedStale[$env] === $state['sha256'] && ! $this->untrustedNow($env, $state['sha256']);
 
             if ($hashes !== null) {
@@ -242,13 +244,17 @@ final class SigningSession
         return $states;
     }
 
-    /** @return array<string, string> environment => manifest hash right now (environments whose manifest cannot be built are left out); cheaper than states() */
-    public function manifestHashes(): array
+    /**
+     * @param  ?Vault  $vault  hash this vault instead of the live one (a {@see Vault::frozen()} copy: the grid and the hashes then come from the same bytes)
+     * @return array<string, string> environment => manifest hash right now (environments whose manifest cannot be built are left out); cheaper than states()
+     */
+    public function manifestHashes(?Vault $vault = null): array
     {
+        $vault ??= $this->vault;
         $hashes = [];
 
-        foreach ($this->vault->environments() as $env) {
-            if (($sha256 = $this->currentSha256($env)) !== null) {
+        foreach ($vault->environments() as $env) {
+            if (($sha256 = $this->currentSha256($env, $vault)) !== null) {
                 $hashes[$env] = $sha256;
             }
         }
@@ -380,7 +386,7 @@ final class SigningSession
 
                 $signer = new ManifestSigner($this->vault);
                 $signed = [];
-                $untrusted = $this->trusted !== null && ! in_array($key->keyId(), $this->trusted->keyIds(), true);
+                $untrusted = $this->trusted !== null && ! in_array($key->publicKey(), $this->trusted->keys(), true); // the full public key: the 8-character key id can collide
 
                 foreach ($envs as $env) {
                     try {
@@ -434,10 +440,10 @@ final class SigningSession
         return $snapshot;
     }
 
-    private function currentSha256(string $env): ?string
+    private function currentSha256(string $env, ?Vault $vault = null): ?string
     {
         try {
-            return Manifest::sha256(Manifest::build($this->vault, $env));
+            return Manifest::sha256(Manifest::build($vault ?? $this->vault, $env));
         } catch (VaultException) {
             return null;
         }
@@ -450,12 +456,13 @@ final class SigningSession
     }
 
     /** @return array{status: string, good: bool, sessionStale: bool, sha256: ?string, signedBy: ?string, message: string} */
-    private function evaluate(string $env): array
+    private function evaluate(string $env, ?Vault $vault = null): array
     {
-        $verifier = new ManifestVerifier($this->vault);
+        $vault ??= $this->vault;
+        $verifier = new ManifestVerifier($vault);
 
         try {
-            $sha256 = Manifest::sha256(Manifest::build($this->vault, $env));
+            $sha256 = Manifest::sha256(Manifest::build($vault, $env));
         } catch (VaultException) {
             $sha256 = null;
         }

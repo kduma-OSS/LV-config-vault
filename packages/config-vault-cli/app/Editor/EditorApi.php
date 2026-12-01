@@ -41,8 +41,8 @@ final class EditorApi
         private readonly int $idleSeconds = 900,
         ?KeyUnlock $unlock = null,
         private readonly ?SigningSession $signing = null,
-        /** @var ?\Closure(): void called between building the matrix and re-reading the manifest hashes (a seam for tests: a change that lands right then) */
-        private readonly ?\Closure $betweenReads = null,
+        /** @var ?\Closure(): void called right after the vault is frozen for a response (a seam for tests: a change that lands then must show in neither the grid nor the hashes) */
+        private readonly ?\Closure $afterFreeze = null,
     ) {
         $this->assets = $assets ?? new Assets;
         $this->revealer = $keys !== null ? new CellRevealer($vault, $keys, $onReveal) : null;
@@ -113,7 +113,7 @@ final class EditorApi
     {
         $directory = $this->vault->directory();
 
-        [$matrix, $hashes] = $this->consistentRead();
+        [$matrix, $hashes, $frozen] = $this->consistentRead();
 
         $data = [
             'csrf' => $csrf,
@@ -125,7 +125,7 @@ final class EditorApi
         ];
 
         if ($this->signing !== null) {
-            $data['signatures'] = $this->signatures($hashes);
+            $data['signatures'] = $this->signatures($hashes, $frozen);
         }
 
         if ($this->unlock !== null && ! $this->revealKeyIssued) {
@@ -306,48 +306,42 @@ final class EditorApi
         // "changed in this session" means changed by a save here: the signing session watches this write
         $result = $this->signing !== null ? $this->signing->trackSave(static fn (SaveWatch $watch): SaveResult => $plan->save($etags, $changes, $watch)) : $plan->save($etags, $changes);
 
-        [$matrix, $hashes] = $this->consistentRead();
+        [$matrix, $hashes, $frozen] = $this->consistentRead();
         $data = ['saved' => $result->saved, 'matrix' => $matrix];
 
         if ($this->signing !== null) {
-            $data['signatures'] = $this->signatures($hashes);
+            $data['signatures'] = $this->signatures($hashes, $frozen);
         }
 
         return Response::json(200, $data);
     }
 
     /**
-     * The grid and the manifest hashes of the same files: the hashes are read before and after the grid is built, and the build is
-     * repeated while they differ (a few times). The hashes kept are those read before, so even when the files keep changing the grid is
-     * at least as new as the hashes, and a sign with them finds a conflict instead of vouching for content that was never shown.
+     * The grid and the manifest hashes of the same bytes: the vault is frozen once ({@see Vault::frozen()}) and both are computed
+     * from that snapshot, so whatever happens on disk afterwards, a sign with these hashes finds a conflict instead of vouching for
+     * content that was never shown.
      *
-     * @return array{0: array<string, mixed>, 1: ?array<string, string>} the matrix and, with signing on, the hashes
+     * @return array{0: array<string, mixed>, 1: ?array<string, string>, 2: Vault} the matrix, with signing on the hashes, and the snapshot they came from
      */
     private function consistentRead(): array
     {
-        if ($this->signing === null) {
-            return [VaultMatrix::build($this->vault)->toArray(), null];
+        $frozen = $this->vault->frozen();
+
+        if ($this->afterFreeze !== null) {
+            ($this->afterFreeze)();
         }
 
-        for ($attempt = 1; ; $attempt++) {
-            $before = $this->signing->manifestHashes();
-            $matrix = VaultMatrix::build($this->vault)->toArray();
+        $matrix = VaultMatrix::build($frozen)->toArray();
 
-            if ($this->betweenReads !== null) {
-                ($this->betweenReads)();
-            }
-
-            if ($attempt >= 3 || $before === $this->signing->manifestHashes()) {
-                return [$matrix, $before];
-            }
-        }
+        return [$matrix, $this->signing?->manifestHashes($frozen), $frozen];
     }
 
     /**
      * @param  ?array<string, string>  $hashes  the hashes that belong to the grid sent with it (null: current ones, for a response without a grid)
+     * @param  ?Vault  $frozen  the snapshot the grid and the hashes came from (null: the live vault)
      * @return array<string, mixed> the signing block of the matrix and of the save and sign responses
      */
-    private function signatures(?array $hashes = null): array
+    private function signatures(?array $hashes = null, ?Vault $frozen = null): array
     {
         $session = $this->signing ?? throw new \LogicException('Signing is off.');
 
@@ -357,7 +351,7 @@ final class EditorApi
             'canSign' => $session->canSign(),
             'cannotSignReason' => $session->cannotSignReason(),
             'verified' => $session->verified(),
-            'envs' => (object) $session->states($hashes), // an object also for an environment named 0 (a list otherwise)
+            'envs' => (object) $session->states($hashes, $frozen), // an object also for an environment named 0 (a list otherwise)
             'attention' => $session->attention(),
             'warnings' => $session->warnings(),
         ];
