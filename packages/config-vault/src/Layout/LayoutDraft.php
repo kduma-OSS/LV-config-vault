@@ -41,6 +41,15 @@ final class LayoutDraft
         return $groups;
     }
 
+    /** @return list<string> Direct variable keys in the destination group. */
+    public function keysIn(string $id): array
+    {
+        $parent = $this->parent($id);
+        $items = $parent === '' ? ($this->sections[$id]['items'] ?? []) : ($this->sections[$parent]['items'][$id]['items'] ?? []);
+
+        return array_values(array_column($items, 'key'));
+    }
+
     public function parent(string $id): string
     {
         foreach ($this->sections as $sectionId => $section) {
@@ -85,7 +94,7 @@ final class LayoutDraft
             }
             $items[$id] = [$section === '' ? 'name' : 'group' => trim($label), 'items' => []];
         } elseif (in_array($op, ['layout-move', 'layout-description', 'layout-forget'], true)) {
-            $this->editKey((string) $edit['name'], $op, $id, $section, $label);
+            $this->editKey((string) $edit['name'], $op, $id, $section, $label, $edit['before'] ?? null);
         } elseif (in_array($op, ['layout-rename', 'layout-remove', 'layout-reorder'], true)) {
             $this->editGroup($op, $id, $section, trim($label));
         } else {
@@ -134,7 +143,7 @@ final class LayoutDraft
         }
     }
 
-    private function editKey(string $name, ?string $op, string $id, string $parent, string $label): void
+    private function editKey(string $name, ?string $op, string $id, string $parent, string $label, ?string $before): void
     {
         $entry = ['key' => $name];
         $found = false;
@@ -187,9 +196,22 @@ final class LayoutDraft
 
         $items = &$this->siblings($parent === '' ? $id : $parent);
         if ($parent === '') {
-            $items['key:'.$name] = $entry;
+            if ($before !== null) {
+                $index = array_search('key:'.$before, array_keys($items), true);
+                if ($index === false) {
+                    throw new VaultException('The target position no longer exists.');
+                }
+                $items = array_slice($items, 0, $index, true) + ['key:'.$name => $entry] + array_slice($items, $index, null, true);
+            } else {
+                $items['key:'.$name] = $entry;
+            }
         } elseif (isset($items[$id]['group'])) {
-            $items[$id]['items'][] = $entry;
+            $children = &$items[$id]['items'];
+            $index = $before === null ? count($children) : array_search($before, array_column($children, 'key'), true);
+            if ($index === false) {
+                throw new VaultException('The target position no longer exists.');
+            }
+            array_splice($children, $index, 0, [$entry]);
         } else {
             throw new VaultException('The target subsection no longer exists.');
         }

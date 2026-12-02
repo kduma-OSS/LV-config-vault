@@ -47,7 +47,14 @@ final class VaultMatrix
             foreach ($document->entries() as $entry) {
                 $comments[$id][$entry->name] = $entry->comment();
             }
-            $columns[] = new MatrixColumn($id, $env, $variant, basename($path), $exists, $exists && ! $link ? $document->etag() : null, $reason === null, $reason, $exists && ! $link ? self::sectionInfo($document) : []);
+            $candidates = [];
+            if ($reason === null) {
+                $counts = array_count_values(array_column($document->commentedCandidates(), 'name'));
+                $parked = array_fill_keys(array_column($document->disabledEntries(), 'name'), true);
+                $candidates = array_keys(array_diff_key(array_filter($counts, static fn (int $count): bool => $count === 1), $parked));
+            }
+
+            $columns[] = new MatrixColumn($id, $env, $variant, basename($path), $exists, $exists && ! $link ? $document->etag() : null, $reason === null, $reason, $exists && ! $link ? self::sectionInfo($document) : [], $candidates);
         }
 
         $rows = [];
@@ -70,7 +77,6 @@ final class VaultMatrix
         }
 
         $disabled = [];
-        $candidates = [];
         foreach ($columns as $column) {
             foreach ($documents[$column->id]->disabledEntries() as $entry) {
                 $rows[$entry->name] ??= new MatrixRow($entry->name, $entry->section, $entry->comments, descriptionHint: $entry->comment(), descriptionHintColumn: $column->id, disabledOnly: true);
@@ -84,16 +90,6 @@ final class VaultMatrix
                     'binary' => $binary,
                     'encrypted' => $encrypted,
                 ];
-            }
-            foreach ($documents[$column->id]->commentedCandidates() as $entry) {
-                $candidates[$column->id][$entry->name] = ($candidates[$column->id][$entry->name] ?? 0) + 1;
-            }
-        }
-
-        $definitions = $rows;
-        foreach ($candidates as $layerCandidates) {
-            foreach (array_keys($layerCandidates) as $name) {
-                $rows[$name] ??= new MatrixRow((string) $name, null, []);
             }
         }
 
@@ -112,22 +108,21 @@ final class VaultMatrix
                     $effective->binary,
                     $effective->comment,
                     $disabled[$column->id][$row->name] ?? null,
-                    ($candidates[$column->id][$row->name] ?? 0) === 1,
+                    in_array($row->name, $column->commentedCandidates, true),
                 );
             }
         }
 
-        [$rows, $layout] = self::layout($vault, $rows, $definitions);
+        [$rows, $layout] = self::layout($vault, $rows);
 
         return new Matrix($columns, $rows, $cells, $layout);
     }
 
     /**
      * @param  array<string, MatrixRow>  $rows
-     * @param  array<string, MatrixRow>  $definitions  rows with active or parked assignments
      * @return array{list<MatrixRow>, array<string, mixed>}
      */
-    private static function layout(Vault $vault, array $rows, array $definitions): array
+    private static function layout(Vault $vault, array $rows): array
     {
         $layout = $vault->layout();
         $effective = $layout;
@@ -149,7 +144,7 @@ final class VaultMatrix
 
         $positions = $effective->positions();
         $unassigned = array_diff_key($rows, $positions);
-        $stale = array_diff_key($positions, $definitions);
+        $stale = array_diff_key($positions, $rows);
         $ordered = [];
 
         foreach ($unassigned as $row) {
@@ -167,7 +162,7 @@ final class VaultMatrix
             'reason' => $layout->reason,
             'document' => $effective->document,
             'problems' => $layout->problems,
-            'unassigned' => array_map(strval(...), array_keys(array_intersect_key($unassigned, $definitions))),
+            'unassigned' => array_map(strval(...), array_keys($unassigned)),
             'stale' => array_map(strval(...), array_keys($stale)),
         ]];
     }

@@ -440,3 +440,15 @@ it('checks disabled syntax, duplicates, shared ciphertexts and stale key IDs', f
         ->toContain('default.env')
         ->toContain('must contain plain values only');
 });
+
+it('identifies malformed parked assignments by file and line without including their values', function (): void {
+    $path = $this->dir.'/production.env';
+    file_put_contents($path, "ACTIVE=ordinary\n#~ KEY=\"hidden-marker-value\n#~ TOKEN=vault:hidden-ciphertext\n");
+    $vault = new Vault($this->dir);
+
+    $problems = implode("\n", $vault->check());
+    expect($problems)->toContain('production.env', 'invalid disabled assignment on line 2', 'disabled assignment on line 3')
+        ->not->toContain('hidden-marker-value', 'hidden-ciphertext')
+        ->and(array_keys($vault->readLayer($path)))->toBe(['ACTIVE'])
+        ->and(fn () => $vault->readDisabledLayer($path))->toThrow(VaultException::class, 'invalid disabled assignment on line 2');
+});

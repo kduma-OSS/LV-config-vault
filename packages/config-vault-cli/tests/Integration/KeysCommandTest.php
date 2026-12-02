@@ -447,3 +447,22 @@ it('rotates a disabled ciphertext and decrypts it before and after enabling', fu
     $this->artisan('enable', ['env' => 'staging', 'key' => 'A'])->assertSuccessful();
     $this->artisan('check', ['env' => 'staging', '--decrypt' => true])->assertSuccessful();
 });
+
+it('leaves keys and layers alone when a parked ciphertext belongs to an older key', function (): void {
+    $current = vaultTestKeys('staging');
+    $old = KeyPair::generate();
+    $dir = vaultTestDir();
+    $vault = new Vault($dir);
+    $ciphertext = KeyPair::seal('staging', 'TOKEN', 'old-value', $old->publicKey());
+    $contents = "#~ TOKEN=$ciphertext\n";
+    file_put_contents($dir.'/staging.env', $contents);
+
+    expect(implode("\n", $vault->check('staging')))->toContain('TOKEN in staging.env was encrypted with a different key');
+    $this->artisan('keys', ['env' => 'staging', '--rotate' => true])
+        ->expectsOutputToContain('encrypted with a different key')
+        ->assertFailed();
+
+    expect(file_get_contents($dir.'/staging.env'))->toBe($contents)
+        ->and($vault->publicKey('staging'))->toBe($current->publicKey())
+        ->and(trim(file_get_contents($dir.'/staging.decrypt.key')))->toBe($current->secretKey());
+});

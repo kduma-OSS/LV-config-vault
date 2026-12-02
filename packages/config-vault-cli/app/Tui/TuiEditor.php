@@ -110,6 +110,7 @@ final class TuiEditor
                         MatrixView::DESCRIPTION => $this->rowLayoutAction('description'),
                         MatrixView::MOVE => $this->rowLayoutAction('move'),
                         MatrixView::LAYER_STATE => $this->openCell(true),
+                        MatrixView::CONVERT => $this->convertCommented(),
                         MatrixView::UNDO => $this->undoPending(),
                         MatrixView::DISCARD => $this->confirmDiscard(),
                         MatrixView::SAVE => $this->review(),
@@ -174,7 +175,9 @@ final class TuiEditor
         $queue = $this->model->queue;
         $binary = $state === CellState::Plain && $cell?->binary === true;
         $disabledOperation = $queue->disabledOperation($columnId, $name);
-        $editable = $column->editable && ! $binary && ! in_array($disabledOperation, ['disable', 'enable'], true);
+        $editable = $column->editable && ! $binary;
+        $defined = $queue->defines($this->model->matrix, $columnId, $name);
+        $active = $state === CellState::Plain || $state === CellState::Encrypted;
         $options = [];
 
         // a queued change can always be undone, even when a reload made the column read-only meanwhile
@@ -193,7 +196,7 @@ final class TuiEditor
                 $options['secret'] = $state === CellState::Encrypted ? 'Replace the secret' : 'Set a secret';
             }
 
-            if ($state === CellState::Plain || $state === CellState::Encrypted) {
+            if ($active && ($queue->pending($columnId, $name)['op'] ?? null) !== Change::REMOVE) {
                 $options['remove'] = 'Remove from this layer';
             }
         }
@@ -204,7 +207,7 @@ final class TuiEditor
             $options['reveal'] = $revealIn === $columnId ? 'Reveal the secret (shown once)' : 'Reveal the secret in '.$revealIn.' (shown once)';
         }
 
-        if ($editable && $this->canComment($name, $column, $cell)) {
+        if ($editable && $defined) {
             $hasComment = $this->currentComment($name, $column, $cell) !== null;
             $options['comment'] = $hasComment ? 'Change the comment' : 'Add a comment';
 
@@ -218,16 +221,19 @@ final class TuiEditor
         }
 
         $layerState = [];
-        if ($column->editable && $disabledOperation === null && $queue->pending($columnId, $name) === null && $queue->pendingComment($columnId, $name) === null) {
+        if ($disabledOperation !== null) {
+            $layerState['undo-state'] = 'Undo pending '.$disabledOperation;
+        }
+        if ($column->editable) {
             if ($cell?->disabled !== null) {
-                if ($state === CellState::Missing || $state === CellState::Inherited) {
+                if (! $active && $disabledOperation !== Change::ENABLE) {
                     $layerState['enable'] = 'Enable in this layer';
                 }
-                $layerState['remove-disabled'] = 'Remove disabled definition';
-            } elseif ($state === CellState::Plain || $state === CellState::Encrypted) {
+                if ($disabledOperation !== Change::REMOVE_DISABLED) {
+                    $layerState['remove-disabled'] = 'Remove disabled definition';
+                }
+            } elseif ($active && $disabledOperation !== Change::DISABLE) {
                 $layerState['disable'] = 'Disable in this layer';
-            } elseif ($cell?->commentedCandidate) {
-                $layerState['convert-commented'] = 'Convert commented definition to disabled';
             }
         }
 
@@ -263,16 +269,52 @@ final class TuiEditor
             'description', 'move', 'copy-description', 'forget' => $this->rowLayoutAction($action),
             'disable', 'enable', 'remove-disabled', 'convert-commented' => $queue->enqueue(['op' => $action, 'column' => $columnId, 'name' => $name]),
             'reveal-disabled' => $this->revealSecret($columnId, $name, true),
+            'undo-state' => $queue->undoState($this->model->matrix, $columnId, $name),
             'undo' => $queue->undo($this->model->matrix, $columnId, $name),
             'undo-comment' => $queue->undoComment($columnId, $name),
             'comment' => $this->askComment($name, $column, $cell),
             'uncomment' => $queue->enqueue(['op' => Change::COMMENT, 'column' => $columnId, 'name' => $name, 'comment' => null]),
             'value' => $this->askPlain($name, $column, $cell),
-            'secret' => $this->askSecret($name, $column, $cell),
+            'secret' => $this->askSecret($name, $column),
             'remove' => $queue->enqueue(['op' => Change::REMOVE, 'column' => $columnId, 'name' => $name]),
             'reveal' => $this->revealSecret((string) $revealIn, $name),
             default => null,
         };
+
+        return false;
+    }
+
+    private function convertCommented(): bool
+    {
+        $columns = [];
+        $labels = [];
+        foreach ($this->model->matrix->columns() as $column) {
+            if ($column->editable && $column->commentedCandidates !== []) {
+                $columns['column:'.$column->id] = $column;
+                $labels['column:'.$column->id] = $column->file;
+            }
+        }
+        if ($columns === []) {
+            $this->screen->status('No commented definitions can be converted.');
+
+            return false;
+        }
+
+        $column = $columns[$this->screen->pick('Layer with commented definitions', $labels)];
+        $options = [];
+        foreach ($column->commentedCandidates as $name) {
+            if ($this->model->queue->disabledOperation($column->id, $name) !== Change::CONVERT_COMMENTED) {
+                $options['key:'.$name] = $name;
+            }
+        }
+        if ($options === []) {
+            $this->screen->status('Conversions are already queued for this layer.');
+
+            return false;
+        }
+
+        $name = substr($this->screen->pick('Convert a commented definition to disabled', $options), 4);
+        $this->model->queue->enqueue(['op' => Change::CONVERT_COMMENTED, 'column' => $column->id, 'name' => $name]);
 
         return false;
     }
@@ -289,9 +331,6 @@ final class TuiEditor
                 $found = true;
             }
 
-            if ($this->model->queue->disabledOperation($column->id, $name) !== null || $this->model->queue->pending($column->id, $name) !== null) {
-                return false;
-            }
         }
 
         return $found;
@@ -422,18 +461,6 @@ final class TuiEditor
         };
     }
 
-    /** A comment can go on a variable the layer file defines (or is about to define), unless the entry is being removed. */
-    private function canComment(string $name, MatrixColumn $column, ?MatrixCell $cell): bool
-    {
-        $pending = $this->model->queue->pending($column->id, $name);
-
-        if ($pending !== null) {
-            return $pending['op'] === Change::SET;
-        }
-
-        return in_array($cell?->state, [CellState::Plain, CellState::Encrypted], true);
-    }
-
     /** The comment the entry has in this layer file once the queue is applied (null: none). */
     private function currentComment(string $name, MatrixColumn $column, ?MatrixCell $cell): ?string
     {
@@ -477,7 +504,7 @@ final class TuiEditor
             $mode = $this->askMode($pending !== null ? (($pending['mode'] ?? '') === Change::EXPRESSION ? Change::EXPRESSION : Change::LITERAL) : ($cell?->expression === true ? Change::EXPRESSION : Change::LITERAL));
         }
 
-        $this->queueSet($name, $column, $cell, $value, $mode);
+        $this->queueSet($name, $column, $value, $mode);
     }
 
     private function askMode(?string $default = null): string
@@ -488,9 +515,9 @@ final class TuiEditor
         ], $default);
     }
 
-    private function askSecret(string $name, MatrixColumn $column, ?MatrixCell $cell): void
+    private function askSecret(string $name, MatrixColumn $column): void
     {
-        $this->queueSet($name, $column, $cell, $this->secretField($name, $column), Change::SECRET);
+        $this->queueSet($name, $column, $this->secretField($name, $column), Change::SECRET);
     }
 
     private function secretField(string $name, MatrixColumn $column): string
@@ -502,36 +529,9 @@ final class TuiEditor
         );
     }
 
-    /** @param ?array<string, ?string> $names variables in their layout order */
-    private function queueSet(string $name, MatrixColumn $column, ?MatrixCell $cell, #[\SensitiveParameter] string $value, string $mode, ?string $section = null, ?array $names = null): void
+    private function queueSet(string $name, MatrixColumn $column, #[\SensitiveParameter] string $value, string $mode): void
     {
-        $change = ['op' => Change::SET, 'column' => $column->id, 'name' => $name, 'value' => $value, 'mode' => $mode];
-        if ($cell === null || $cell->state === CellState::Missing || $cell->state === CellState::Inherited) {
-            $names ??= $this->model->queue->names($this->model->matrix);
-            $section ??= $names[$name] ?? null;
-            $previous = null;
-            foreach (array_keys($names) as $key) {
-                $key = (string) $key;
-                if ($key === $name) {
-                    break;
-                }
-                if (Vault::isValidVariableName($key)
-                    && ! $this->model->queue->isMissing($this->model->matrix, $key, $column->id)
-                    && ($this->model->queue->pending($column->id, $key)['op'] ?? null) === null
-                    && $this->model->queue->disabledOperation($column->id, $key) !== 'disable'
-                    && in_array($this->model->cell($key, $column->id)?->state, [CellState::Plain, CellState::Encrypted], true)) {
-                    $previous = $key;
-                }
-            }
-
-            if ($previous !== null) {
-                $change['after'] = $previous;
-            } elseif ($section !== null && in_array($section, $this->model->queue->sectionsFor($column), true)) {
-                $change['section'] = $section;
-            }
-        }
-
-        $this->model->queue->enqueue($change);
+        $this->model->queue->enqueue(['op' => Change::SET, 'column' => $column->id, 'name' => $name, 'value' => $value, 'mode' => $mode]);
     }
 
     private function askComment(string $name, MatrixColumn $column, ?MatrixCell $cell): void
@@ -610,21 +610,6 @@ final class TuiEditor
             $section = $draft->groups(true)[$placement] ?? null;
         }
 
-        $names = $model->queue->names($model->matrix);
-        if ($section !== null) {
-            $withNew = $draft->withEdit(['op' => 'layout-move', 'id' => $placement, 'name' => $name]);
-            $positions = Layout::parse($withNew->document())->positions();
-            $ordered = array_filter($names, static fn (?string $value): bool => $value === null);
-            foreach ($positions as $key => $position) {
-                if ($key === $name || array_key_exists($key, $names)) {
-                    $ordered[$key] = $position['section'];
-                }
-            }
-            $names = $ordered;
-        } else {
-            $names = array_filter($names, static fn (?string $value): bool => $value === null);
-        }
-
         $kinds = ['plain' => 'Plain value'];
 
         if ($column->env !== null && ! $this->vault->isPublicName($name)) {
@@ -634,15 +619,15 @@ final class TuiEditor
         $kind = count($kinds) > 1 ? $this->screen->pick('Kind of value', $kinds) : 'plain';
 
         if ($kind === 'secret') {
-            $this->queueSet($name, $column, null, $this->secretField($name, $column), Change::SECRET, $section, $names);
+            $this->queueSet($name, $column, $this->secretField($name, $column), Change::SECRET);
         } else {
             $value = $this->screen->text('Value of '.$name.' in '.$column->id, '', static fn (string $v): ?string => Vault::isEncrypted($v) ? self::VAULT_PREFIX : null);
             $mode = str_contains($value, '${') ? $this->askMode() : Change::LITERAL;
-            $this->queueSet($name, $column, null, $value, $mode, $section, $names);
+            $this->queueSet($name, $column, $value, $mode);
         }
 
         if ($newSection !== null) {
-            $this->queueLayout(['op' => 'layout-add', 'id' => $placement, 'text' => $newSection, 'label' => 'Add layout group '.$newSection]);
+            $this->queueLayout(['op' => 'layout-add', 'id' => $placement, 'text' => $newSection, 'draft' => $name, 'label' => 'Add layout group '.$newSection]);
         }
         if ($section !== null) {
             $this->queueLayout(['op' => 'layout-move', 'id' => $placement, 'name' => $name, 'label' => 'Place '.$name.' in '.$section]);
@@ -788,14 +773,17 @@ final class TuiEditor
         $positions = $model->queue->positions($model->matrix);
         $assigned = [];
         $unassigned = [];
+        $invalid = 0;
 
         foreach ($model->matrix->rows() as $row) {
             $position = $positions[$row->name] ?? null;
             if ($row->descriptionHint === null || ($position['description'] ?? null) !== null) {
                 continue;
             }
-            $text = $model->description($row->name);
-            if ($text === '' || mb_strlen($text) > 500) {
+            $text = $row->descriptionHint;
+            if ($text === '' || self::descriptionProblem($text) !== null) {
+                $invalid++;
+
                 continue;
             }
 
@@ -827,7 +815,7 @@ final class TuiEditor
             $count += count($unassigned);
         }
 
-        $this->screen->status('Queued descriptions: '.$count.'.');
+        $this->screen->status('Queued descriptions: '.$count.'. Skipped invalid comments: '.$invalid.'.');
     }
 
     private function rowLayoutAction(string $action): bool
@@ -850,15 +838,40 @@ final class TuiEditor
             $id = $this->screen->pick('Place '.$name.' in section', $groups);
         }
 
+        $before = null;
+        if ($action === 'move') {
+            $options = ['end' => 'End of group'];
+            foreach ($draft->keysIn($id) as $key) {
+                if ($key !== $name) {
+                    $options['before:'.$key] = 'Before '.$key;
+                }
+            }
+            if (count($options) > 1) {
+                $target = $this->screen->pick('Position in '.$draft->groups()[$id], $options);
+                $before = $target === 'end' ? null : substr($target, 7);
+            }
+        }
+
         $text = match ($action) {
-            'description' => $this->screen->text('Description for '.$name, $model->queue->positions($model->matrix)[$name]['description'] ?? '', static fn (string $text): ?string => mb_strlen($text) > 500 || preg_match('/[\p{Cc}\p{Zl}\p{Zp}]/u', $text) !== 0 ? 'Use one line of at most 500 characters.' : null),
-            'copy-description' => OutputSafe::clean(mb_scrub($model->row($name)->descriptionHint ?? '', 'UTF-8'), ' ', false),
+            'description' => $this->screen->text('Description for '.$name, $model->queue->positions($model->matrix)[$name]['description'] ?? '', self::descriptionProblem(...)),
+            'copy-description' => $model->row($name)->descriptionHint ?? '',
             default => '',
         };
         $op = $action === 'copy-description' ? 'description' : $action;
-        $this->queueLayout(['op' => 'layout-'.$op, 'name' => $name, 'id' => $id, 'parent' => $draft->parent($id), 'text' => $text, 'label' => ucfirst($op).' '.$name.' in layout']);
+        $this->queueLayout(['op' => 'layout-'.$op, 'name' => $name, 'id' => $id, 'parent' => $draft->parent($id), 'text' => $text, 'before' => $before, 'label' => ucfirst($op).' '.$name.' in layout']);
 
         return false;
+    }
+
+    private static function descriptionProblem(string $description): ?string
+    {
+        try {
+            Layout::validateDescription($description);
+
+            return null;
+        } catch (VaultException $e) {
+            return $e->getMessage();
+        }
     }
 
     /** @param array<string, string|null> $edit */
@@ -972,7 +985,7 @@ final class TuiEditor
             return false;
         }
 
-        $rejected = $queue->pruneLayout($this->model->matrix);
+        $rejected = $queue->pruneLayout($this->model->matrix, compareExpected: false);
         if ($rejected !== []) {
             $this->problems($rejected);
 
@@ -1076,8 +1089,10 @@ final class TuiEditor
 
     private function conflict(SaveConflict $e): void
     {
+        $previousEtag = $this->model->matrix->layout()['etag'] ?? null;
         $this->model->replace(VaultMatrix::build($this->vault));
-        $rejected = $this->model->queue->pruneLayout($this->model->matrix);
+        $rejected = $this->model->queue->pruneLayout($this->model->matrix, compareExpected: $previousEtag !== ($this->model->matrix->layout()['etag'] ?? null));
+        $this->model->queue->rebaselineLayout($this->model->matrix);
         if ($rejected !== []) {
             $this->problems($rejected);
         }

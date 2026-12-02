@@ -368,3 +368,14 @@ it('rolls back a layer change if the combined layout save fails', function (): v
         ->and(file_get_contents($this->dir.'/production.env'))->toBe("B=2\n")
         ->and(is_file($this->dir.'/layout.json'))->toBeFalse();
 });
+
+it('places consecutive new keys after explicit and implicit anchors in queue order', function (): void {
+    $changes = ($this->changes)([
+        ['op' => 'set', 'column' => 'production', 'name' => 'FIRST', 'value' => '1', 'after' => 'B'],
+        ['op' => 'set', 'column' => 'production', 'name' => 'SECOND', 'value' => '2'],
+    ]);
+
+    $this->plan->save(['production.env' => ($this->etag)('production.env')], $changes);
+
+    expect(file_get_contents($this->dir.'/production.env'))->toBe("B=2\nFIRST=1\nSECOND=2\n");
+});

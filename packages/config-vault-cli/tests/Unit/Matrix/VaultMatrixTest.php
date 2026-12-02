@@ -283,6 +283,6 @@ it('offers ordinary commented assignments for conversion without counting them a
 
     expect($matrix->layout()['stale'])->toBe(['OLD'])
         ->and($matrix->layout()['unassigned'])->toBe([])
-        ->and($matrix->cell('CANDIDATE', 'default')->commentedCandidate)->toBeTrue()
-        ->and($matrix->cell('OLD', 'default')->disabled)->toBeNull();
+        ->and($matrix->columns()[0]->commentedCandidates)->toBe(['OLD', 'CANDIDATE'])
+        ->and(array_column($matrix->rows(), 'name'))->toBe(['PARKED']);
 });

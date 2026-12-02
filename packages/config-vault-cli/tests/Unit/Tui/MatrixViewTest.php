@@ -474,3 +474,22 @@ it('follows the active section and displays descriptions at the appropriate widt
     $browser->tty->type(']', 'q');
     expect($browser->run())->toBe(MatrixView::QUIT)->and($browser->cursor())->toBe('LAST/default');
 })->with([[40], [79], [80], [120]]);
+
+it('indents subsection members and returns to the section level without showing an empty description column', function (): void {
+    $dir = TuiVault::make(['default.env' => "DIRECT=one\nGROUPED=two\nTRAILING=three\n"]);
+    file_put_contents($dir.'/layout.json', json_encode(['version' => 1, 'sections' => [
+        ['name' => 'Section', 'items' => [
+            ['key' => 'DIRECT'],
+            ['group' => 'Subsection', 'items' => [['key' => 'GROUPED']]],
+            ['key' => 'TRAILING'],
+        ]],
+    ]], JSON_THROW_ON_ERROR));
+    $browser = B::open($dir, 120);
+    $browser->tty->type('j', 'q');
+
+    expect($browser->run())->toBe(MatrixView::QUIT)
+        ->and($browser->cursor())->toBe('GROUPED/default')
+        ->and($browser->screen())->toMatch('/^  GROUPED\s/m')
+        ->and($browser->screen())->toMatch('/^TRAILING\s/m')
+        ->and($browser->tty->screen()[0])->not->toContain('Description');
+});

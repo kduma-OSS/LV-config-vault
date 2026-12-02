@@ -939,19 +939,19 @@ it('edits the layout created through the editor API and undoes just one layout e
     $s = new S($dir);
     $staging = $s->file('staging.env');
     $s->keys('/', S::choose('FTP endpoint'), $s->snap($matrix));
-    $s->keys('d', S::CTRL_U, 'Import server', B::ENTER, 'd', S::CTRL_U, 'Canceled edit', B::ENTER);
-    $s->keys(S::UNDO, B::END, B::UP, B::ENTER, S::SAVE, $s->snap($review), B::ENTER, S::YES, S::QUIT);
+    $s->keys('d', S::CTRL_U, 'Import server', B::ENTER, 'd', S::CTRL_U, 'Edited again', B::ENTER);
+    $s->keys(S::UNDO, B::HOME, B::ENTER, S::SAVE, $s->snap($review), B::ENTER, S::YES, S::QUIT);
 
     expect($s->run())->toBe(0)
         ->and($matrix)->toContain('Storage', 'Import', 'FTP endpoint')
-        ->and($review)->toContain('layout.json', 'Import server')->and($review)->not->toContain('Canceled edit')
-        ->and($s->file('layout.json'))->toContain('Import server')->and($s->file('layout.json'))->not->toContain('Canceled edit')
+        ->and($review)->toContain('layout.json', 'Edited again')->and($review)->not->toContain('Import server')
+        ->and($s->file('layout.json'))->toContain('Edited again')->and($s->file('layout.json'))->not->toContain('Import server')
         ->and($s->file('staging.env'))->toBe($staging);
 });
 
 it('converts a commented override and removes active and disabled definitions together', function (): void {
     $s = editor(['default.env' => "APP_NAME=base\n", 'staging.env' => "# APP_NAME=stage\n"]);
-    $s->keys($s->at('APP_NAME', 'staging'), 'x', S::choose('Convert commented'), S::SAVE, B::ENTER, S::YES);
+    $s->keys('C', S::choose('staging.env'), S::choose('APP_NAME'), S::SAVE, B::ENTER, S::YES);
     $s->keys($s->step(static function (S $session): void {
         expect($session->file('staging.env'))->toContain('#~ APP_NAME=stage');
     }));
@@ -982,4 +982,51 @@ it('copies multiple description hints into the layout without changing the layer
     expect($s->run())->toBe(0)
         ->and($s->file('default.env'))->toBe($layer)
         ->and($s->file('layout.json'))->toContain('Application name', 'Import server');
+});
+
+it('undoes a queued disable from its cell and replaces disable with remove', function (): void {
+    $s = editor(['default.env' => "APP_NAME=one\n"]);
+    $s->keys($s->open('APP_NAME', 'default'), S::choose('Disable in this layer'), $s->snap($marker));
+    $s->keys($s->open('APP_NAME', 'default'), $s->snap($pending), S::choose('Undo pending disable'));
+    $s->keys($s->open('APP_NAME', 'default'), S::choose('Disable in this layer'));
+    $s->keys($s->open('APP_NAME', 'default'), S::choose('Remove from this layer'), S::SAVE, B::ENTER, S::YES, S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($marker)->toContain('disable *')
+        ->and($pending)->toContain('Undo pending disable')
+        ->and($s->file('default.env'))->not->toContain('APP_NAME');
+});
+
+it('converts a commented-only key through the per-layer picker', function (): void {
+    $s = editor(['default.env' => "# COMMENTED_ONLY=value\n\nAPP_NAME=one\n"]);
+    $s->keys($s->snap($before), 'C', S::choose('default.env'), S::choose('COMMENTED_ONLY'));
+    $s->keys(S::SAVE, B::ENTER, S::YES, $s->snap($after), S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($before)->not->toContain('COMMENTED_ONLY')
+        ->and($after)->toContain('COMMENTED_ONLY')
+        ->and($s->file('default.env'))->toContain('#~ COMMENTED_ONLY=value');
+});
+
+it('copies valid description hints while reporting invalid multiline hints', function (): void {
+    $layer = "# == Storage ==\n# Two\n# lines\nAPP_NAME=base\nMAIL_HOST=localhost # Import server\n";
+    $s = editor(['default.env' => $layer]);
+    $s->keys(S::SECTIONS, S::choose('Copy comments to descriptions'), $s->snap($status), S::SAVE, B::ENTER, S::YES, S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($status)->toContain('Skipped invalid comments: 1')
+        ->and($s->file('default.env'))->toBe($layer)
+        ->and($s->file('layout.json'))->toContain('Import server')
+        ->and($s->file('layout.json'))->not->toContain('Two');
+});
+
+it('discards the unsaved layout placement when the only queued definition is undone', function (): void {
+    $s = editor();
+    $s->keys(S::ADD, 'NEW_DRAFT', B::ENTER, S::choose('default'), S::choose('New section'), 'Draft group', B::ENTER, 'value', B::ENTER, B::ENTER);
+    $s->keys(B::ENTER, S::choose('Undo the pending change'), $s->snap($after), S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($after)->toContain('No pending changes')
+        ->and($after)->not->toContain('Draft group', 'NEW_DRAFT')
+        ->and(is_file($s->dir.'/layout.json'))->toBeFalse();
 });

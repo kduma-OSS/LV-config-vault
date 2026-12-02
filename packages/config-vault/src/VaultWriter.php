@@ -18,9 +18,11 @@ use KDuma\ConfigVault\Layer\ValueMode;
  */
 final readonly class VaultWriter
 {
+    /** @param  ?\Closure(string): void  $beforeRename  runs before replacing a layer (for testing rollback) */
     public function __construct(
         private Vault $vault,
         private VaultFileEditor $editor = new VaultFileEditor,
+        private ?\Closure $beforeRename = null,
     ) {}
 
     /**
@@ -147,12 +149,10 @@ final readonly class VaultWriter
                 throw VaultException::invalidFile(basename($path), 'it is a symbolic link; edit it by hand');
             }
 
-            if ($everywhere) {
-                $source = $edit instanceof DisableKey ? $this->vault->readLayer($path) : $this->vault->readDisabledLayer($path);
+            $source = $edit instanceof EnableKey ? $this->vault->readDisabledLayer($path) : ($everywhere ? $this->vault->readLayer($path) : []);
 
-                if (! isset($source[$name])) {
-                    continue;
-                }
+            if ($everywhere && ! isset($source[$name])) {
+                continue;
             }
 
             $originals[$path] = LayerDocument::read($path)->content();
@@ -172,6 +172,7 @@ final readonly class VaultWriter
             }
 
             foreach ($staged as $path => $temporary) {
+                ($this->beforeRename)?->__invoke($path);
                 if (is_link($path) || LayerDocument::read($path)->content() !== $originals[$path]) {
                     throw VaultException::invalidFile(basename($path), 'it changed during the edit');
                 }
@@ -180,7 +181,7 @@ final readonly class VaultWriter
                 unset($staged[$path]);
                 $replaced[] = $path;
             }
-        } catch (VaultException $e) {
+        } catch (\Throwable $e) {
             $restoreFailed = false;
 
             foreach (array_reverse($replaced) as $path) {

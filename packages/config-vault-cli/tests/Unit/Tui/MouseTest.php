@@ -202,7 +202,7 @@ it('does not hit rows a long status message covers', function (): void {
 });
 
 it('toggles mouse reporting with M, says so and switches the hints and the help', function (): void {
-    $b = B::open(TuiVault::sample(), mouse: true);
+    $b = B::open(TuiVault::sample(), rows: 28, mouse: true);
     $snaps = [];
     $snap = static function () use ($b, &$snaps): void {
         $snaps[] = $b->screen();
@@ -221,7 +221,7 @@ it('toggles mouse reporting with M, says so and switches the hints and the help'
 // ---------- lists, scroll views, fields ----------
 
 it('selects a picker entry on the first click and chooses it on a second click, however late', function (): void {
-    $b = B::open(TuiVault::sample(), mouse: true);
+    $b = B::open(TuiVault::sample(), rows: 28, mouse: true);
     $snaps = [];
     $b->tty->type(
         'c',

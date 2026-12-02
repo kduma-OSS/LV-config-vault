@@ -452,3 +452,14 @@ it('replays independent edits and drops a description changed by another editor'
         ->and($queue->positions($reloaded)['FIRST']['description'])->toBe('Theirs')
         ->and($queue->positions($reloaded)['SECOND']['description'])->toBe('Another edit');
 });
+
+it('anchors a later addition to a pending definition and skips a pending removal', function (): void {
+    [$dir, , $queue] = pendingFixture();
+    file_put_contents($dir.'/default.env', "BASE=one\nGONE=two\n");
+    $matrix = TuiVault::matrix($dir);
+    $queue->enqueue(setChange('default', 'FIRST', 'one'));
+    $queue->enqueue(setChange('default', 'SECOND', 'two'));
+    $queue->enqueue(removeChange('default', 'GONE'));
+
+    expect(array_column($queue->payload($matrix), 'after', 'name'))->toBe(['FIRST' => 'BASE', 'SECOND' => 'FIRST']);
+});

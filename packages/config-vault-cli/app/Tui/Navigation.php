@@ -48,7 +48,7 @@ final class Navigation
      * The rows to display: variables grouped by section (the matrix's section order, then sections only the queue knows), with a
      * header row per group when there is more than one group or the only one is a named section.
      *
-     * @return list<array{header: bool, name: string}> a header's name is the section, "" for variables without one
+     * @return list<array{header: bool, name: string, subsection?: bool}> a header's name is the section, "" for variables without one
      */
     public function rows(Matrix $matrix, PendingChanges $queue): array
     {
@@ -93,7 +93,7 @@ final class Navigation
                     $rows[] = ['header' => true, 'name' => $subsection, 'subsection' => true];
                 }
                 $previous = $subsection;
-                $rows[] = ['header' => false, 'name' => $name];
+                $rows[] = ['header' => false, 'name' => $name] + ($subsection === null ? [] : ['subsection' => true]);
             }
         }
 

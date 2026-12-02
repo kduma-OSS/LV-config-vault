@@ -12,6 +12,7 @@ final readonly class MatrixColumn
      * @param  ?string  $etag  null when the file does not exist
      * @param  ?string  $reason  why the column cannot be edited (never contains values)
      * @param  list<array{name: string, entries: int, keys: list<string>}>  $sections  sections declared in this column's file with the number of entries and their names (empty when it is missing, unreadable or a symlink)
+     * @param  list<string>  $commentedCandidates  unambiguous commented definitions available for conversion
      */
     public function __construct(
         public string $id,
@@ -23,6 +24,7 @@ final readonly class MatrixColumn
         public bool $editable,
         public ?string $reason,
         public array $sections = [],
+        public array $commentedCandidates = [],
     ) {}
 
     /** @return array<string, mixed> */

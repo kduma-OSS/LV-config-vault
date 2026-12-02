@@ -572,3 +572,59 @@ it('reveals only a valid parked ciphertext with an explicit boolean selector', f
     expect($response->status)->toBe(200)
         ->and(json_decode($response->body, true)['value'])->toBe($this->secret);
 });
+
+it('lists conversion candidates per layer without adding matrix or CSV rows until conversion', function (): void {
+    ($this->write)('production.env', "APP=prod\n# CANDIDATE=original\n# DUPE=first\n# DUPE=second\n");
+    [, $matrix] = apiCall($this->api, 'GET', '/api/matrix');
+    [, , $csv] = apiCall($this->api, 'GET', '/api/export.csv');
+
+    expect($matrix['matrix']['columns'][1]['commentedCandidates'])->toBe(['CANDIDATE'])
+        ->and(array_column($matrix['matrix']['rows'], 'name'))->not->toContain('CANDIDATE', 'DUPE')
+        ->and($csv->body)->not->toContain('CANDIDATE', 'DUPE', 'original');
+
+    $save = function (array $ops): void {
+        [$status] = ($this->post)('/api/save', [
+            'etags' => ['production.env' => ($this->etag)('production.env')],
+            'changes' => array_map(static fn (string $op): array => ['op' => $op, 'column' => 'production', 'name' => 'CANDIDATE'], $ops),
+        ]);
+        expect($status)->toBe(200);
+    };
+    $path = $this->dir.'/production.env';
+
+    $save(['convert-commented']);
+    expect(file_get_contents($path))->toContain('#~ CANDIDATE=original');
+    $save(['enable']);
+    expect(file_get_contents($path))->toContain("\nCANDIDATE=original\n")->not->toContain('#~ CANDIDATE');
+    $save(['disable', 'remove-disabled']);
+    expect(file_get_contents($path))->not->toContain('CANDIDATE');
+});
+
+it('keeps the matrix readable while refusing writes to an invalid or symlinked layout', function (bool $symlink): void {
+    $path = $this->dir.'/layout.json';
+    $external = dirname($this->dir).'/external-layout.json';
+    $layout = $symlink ? '{"version":1,"sections":[]}' : '{"version":1}';
+    file_put_contents($symlink ? $external : $path, $layout);
+
+    if ($symlink) {
+        symlink('../external-layout.json', $path);
+    }
+
+    try {
+        [$status, $matrix] = apiCall($this->api, 'GET', '/api/matrix');
+        expect($status)->toBe(200)
+            ->and($matrix['matrix']['layout']['writable'])->toBeFalse()
+            ->and(array_column($matrix['matrix']['rows'], 'name'))->toContain('APP');
+
+        [$status] = ($this->post)('/api/save', [
+            'etags' => ['layout.json' => $matrix['matrix']['layout']['etag']],
+            'changes' => [['op' => 'layout', 'document' => ['version' => 1, 'sections' => []]]],
+        ]);
+        expect($status)->toBe(422)
+            ->and(file_get_contents($path))->toBe($layout);
+    } finally {
+        if ($symlink) {
+            unlink($path);
+            unlink($external);
+        }
+    }
+})->with([false, true]);

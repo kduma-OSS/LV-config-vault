@@ -119,10 +119,7 @@ final readonly class Layout
                 $entry = ['key' => $key];
                 if (array_key_exists('description', $item)) {
                     $description = $item['description'];
-                    if (! is_string($description) || ! mb_check_encoding($description, 'UTF-8') || mb_strlen($description) > 500 || preg_match('/[\p{Cc}\p{Zl}\p{Zp}]/u', $description) !== 0) {
-                        throw new VaultException('Layout contains an invalid description.');
-                    }
-                    CommentText::validate($description);
+                    self::validateDescription($description);
                     $entry['description'] = $description;
                 }
                 $result[] = $entry;
@@ -141,6 +138,15 @@ final readonly class Layout
         }
 
         return $result;
+    }
+
+    public static function validateDescription(mixed $description): void
+    {
+        if (! is_string($description) || ! mb_check_encoding($description, 'UTF-8') || mb_strlen($description) > 500 || preg_match('/[\p{Cc}\p{Zl}\p{Zp}]/u', $description) !== 0) {
+            throw new VaultException('Layout contains an invalid description. Use one line of at most 500 characters.');
+        }
+
+        CommentText::validate($description);
     }
 
     /** @return array<string,array{section:string,subsection:?string,description:?string}> */

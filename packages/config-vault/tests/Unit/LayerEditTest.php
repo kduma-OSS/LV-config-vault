@@ -480,3 +480,41 @@ it('ignores disabled-looking lines inside multiline values', function (): void {
     expect($doc->editable())->toBeFalse()
         ->and(array_column($doc->disabledEntries(), 'name'))->toBe(['C']);
 });
+
+it('restores earlier layers after an everywhere rename fails', function (): void {
+    $vault = new Vault($this->dir);
+    $base = $vault->layerPath('production', null);
+    $variant = $vault->layerPath('production', 'web');
+    file_put_contents($base, "KEY=base\r\n");
+    file_put_contents($variant, 'KEY=web');
+    $attempts = [];
+    $writer = new VaultWriter($vault, beforeRename: function (string $path) use (&$attempts, $base, $variant): void {
+        $attempts[] = basename($path);
+        if ($path === $variant) {
+            expect(file_get_contents($base))->toBe("#~ KEY=base\r\n");
+            throw VaultException::invalidFile(basename($path), 'cannot write file');
+        }
+    });
+
+    expect(fn () => $writer->disable('production', 'KEY', everywhere: true))->toThrow(VaultException::class, 'cannot write file')
+        ->and($attempts)->toBe(['production.env', 'production.web.env'])
+        ->and(file_get_contents($base))->toBe("KEY=base\r\n")
+        ->and(file_get_contents($variant))->toBe('KEY=web')
+        ->and(glob($this->dir.'/.vault-*'))->toBe([]);
+});
+
+it('refuses enabling everywhere when any layer has a malformed parked assignment', function (): void {
+    $vault = new Vault($this->dir);
+    $base = $vault->layerPath('production', null);
+    $variant = $vault->layerPath('production', 'web');
+    $baseBytes = "#~ KEY=base\r\n";
+    $variantBytes = "#~ KEY=web\n#~ BROKEN=\"unclosed\n";
+    file_put_contents($base, $baseBytes);
+    file_put_contents($variant, $variantBytes);
+
+    $writer = new VaultWriter($vault);
+    expect(fn () => $writer->enable('production', 'KEY', everywhere: true))->toThrow(VaultException::class, 'invalid disabled assignment on line 2')
+        ->and(fn () => $writer->enable('production', 'BROKEN', 'web'))->toThrow(VaultException::class, 'invalid disabled assignment on line 2')
+        ->and(file_get_contents($base))->toBe($baseBytes)
+        ->and(file_get_contents($variant))->toBe($variantBytes);
+});

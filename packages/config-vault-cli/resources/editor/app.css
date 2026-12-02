@@ -164,3 +164,5 @@ details > summary { cursor: pointer; }
 }
 
 .layout-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.grid th.name.subsection-member { padding-inline-start: 24px; }

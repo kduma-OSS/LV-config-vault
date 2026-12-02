@@ -308,6 +308,11 @@ final readonly class SavePlan
             if (! in_array($change->name, $defined, true)) {
                 if ($change->after !== null) {
                     $position = Position::after($change->after);
+                    $anchor = array_search($change->after, $top, true);
+
+                    if ($anchor !== false) {
+                        array_splice($top, $anchor + 1, 0, [$change->name]);
+                    }
                 } elseif ($change->section !== null) {
                     if (! in_array($change->section, $sections, true)) {
                         $edits[] = new AddSection($change->section);

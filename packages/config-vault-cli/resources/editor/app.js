@@ -30,7 +30,6 @@
     reveal: false,
     revealKey: null,
     revealed: null, // {at, col, name, value, timer}
-    extraSections: [],
     dead: false,
     busy: false,
     saveBlocked: false,
@@ -140,8 +139,11 @@
   }
 
   function adoptMatrix(matrix) {
+    const previous = state.matrix.layout;
+    const changed = previous && (previous.etag !== matrix.layout?.etag ||
+      JSON.stringify(previous.document) !== JSON.stringify(matrix.layout?.document));
     state.matrix = matrix;
-    projectedLayout(true);
+    if (changed) replayLayoutAfterChange(true);
     const known = new Set(matrix.rows.map((r) => r.name));
     state.newRows = state.newRows.filter((r) => !known.has(r.name));
   }
@@ -181,7 +183,7 @@
     return index;
   }
 
-  function applyLayout(tree, edit) {
+  function applyLayout(tree, edit, check = true) {
     const index = indexTree(tree);
     const { node, parent } = index.get(edit.target) || {};
     const destination = index.get(edit.to)?.node;
@@ -193,20 +195,26 @@
         destination.items.push({ id: edit.target, [destination === tree ? 'name' : 'group']: edit.value, items: [] });
         return true;
       case 'rename':
-        if (!node || node[field] !== edit.was || !unique(parent.items, edit.value)) return false;
+        if (!node || (check && node[field] !== edit.was) || !unique(parent.items, edit.value)) return false;
         node[field] = edit.value;
         return true;
       case 'describe':
-        if (!node || (node.description || '') !== edit.was) return false;
+        if (!node || (check && (node.description || '') !== edit.was)) return false;
         if (edit.value) node.description = edit.value; else delete node.description;
         return true;
       case 'remove':
-        if (!node || parent.id !== edit.from || node.items?.length || (node.description || '') !== edit.was) return false;
+        if (!node || (check && parent.id !== edit.from) || node.items?.length || (check && (node.description || '') !== edit.was)) return false;
         parent.items.splice(parent.items.indexOf(node), 1);
         return true;
       case 'move': {
-        if ((parent?.id ?? null) !== edit.from || !destination || (edit.before && !destination.items.some((n) => n.id === edit.before))) return false;
-        if (parent && edit.previous !== undefined && (parent.items[parent.items.indexOf(node) - 1]?.id ?? null) !== edit.previous) return false;
+        if ((!node && !edit.key) || (!edit.key && parent !== destination) || destination === tree && edit.key ||
+            (check && (parent?.id ?? null) !== edit.from) || !destination ||
+            (edit.before && !destination.items.some((n) => n !== node && n.id === edit.before))) return false;
+        if (check && edit.position && parent) {
+          const position = siblingPosition(parent, node);
+          if (edit.position.before.some((id) => position.after.includes(id)) ||
+              edit.position.after.some((id) => position.before.includes(id))) return false;
+        }
         if (parent) parent.items.splice(parent.items.indexOf(node), 1);
         const offset = edit.before ? destination.items.findIndex((n) => n.id === edit.before) : destination.items.length;
         destination.items.splice(offset, 0, node || { id: edit.target, key: edit.key });
@@ -216,35 +224,68 @@
     return false;
   }
 
-  function projectedLayout(prune = false) {
+  function siblingPosition(parent, node) {
+    const at = parent.items.indexOf(node);
+    return {
+      before: parent.items.slice(0, at).map((sibling) => sibling.id),
+      after: parent.items.slice(at + 1).map((sibling) => sibling.id),
+    };
+  }
+
+  function layoutExpectation(tree, edit) {
+    const { node, parent } = indexTree(tree).get(edit.target) || {};
+    return {
+      ...edit,
+      from: parent?.id ?? null,
+      was: edit.kind === 'rename' ? node?.name ?? node?.group : node?.description || '',
+      position: edit.kind === 'move' && parent?.id === edit.to ? siblingPosition(parent, node) : null,
+    };
+  }
+
+  function projectedLayout(changes = state.queue) {
     const tree = layoutTree();
-    const failed = new Set();
-    for (const c of state.queue) {
-      if (c.op === 'layout' && (!state.matrix.layout.writable || !applyLayout(tree, c.edit))) failed.add(c.id);
-    }
-    if (prune && failed.size) {
-      for (const c of state.queue.filter((c) => failed.has(c.id))) toast('Skipped layout change: ' + c.name, true);
-      state.queue = state.queue.filter((c) => !failed.has(c.id));
-      touched();
-    }
+    for (const change of changes) if (change.op === 'layout') applyLayout(tree, change.edit, false);
     return tree;
   }
 
-  function layoutDocument() {
+  function replayLayoutAfterChange(check = false) {
+    const tree = layoutTree();
+    const skipped = [];
+    state.queue = state.queue.filter((change) => {
+      if (change.op !== 'layout') return true;
+      const edit = layoutExpectation(tree, change.edit);
+      if (!state.matrix.layout.writable || !applyLayout(tree, check ? change.edit : edit, check)) {
+        skipped.push(change.name);
+        return false;
+      }
+      change.edit = edit;
+      return true;
+    });
+    if (skipped.length) {
+      for (const name of skipped) toast('Skipped layout change: ' + name, true);
+      touched();
+    }
+    return skipped;
+  }
+
+  function layoutDocument(changes) {
     function item(node) {
       const { id, items, ...fields } = node;
       return items ? { ...fields, items: items.map(item) } : fields;
     }
-    return { version: 1, sections: projectedLayout().items.map(item) };
+    return { version: 1, sections: projectedLayout(changes).items.map(item) };
   }
 
-  function layoutEdit(name, edit, redraw = true, tree = projectedLayout()) {
-    if (!state.matrix.layout.writable || !applyLayout(tree, edit)) {
+  function layoutEdit(name, edit, redraw = true, tree = projectedLayout(), draft = null) {
+    const expected = layoutExpectation(tree, edit);
+    if (!state.matrix.layout.writable || !applyLayout(tree, expected)) {
       toast('Cannot apply ' + name, true);
       return false;
     }
     touched();
-    state.queue.push({ op: 'layout', column: 'layout.json', id: ++seq, name, edit });
+    const key = edit.target.startsWith('key:') ? edit.target.slice(4) : null;
+    if (key && state.newRows.some((row) => row.name === key)) draft = key;
+    state.queue.push({ op: 'layout', column: 'layout.json', id: ++seq, name, edit: expected, draft });
     if (redraw) render();
     return true;
   }
@@ -258,15 +299,14 @@
     return text;
   }
 
-  function createGroup(parent, value) {
+  function createGroup(parent, value, draft = null) {
     if (!value) return null;
     const id = 'new:' + (++seq);
-    return layoutEdit('Create ' + value, { kind: 'create', to: parent.id, target: id, value }) ? id : null;
+    return layoutEdit('Create ' + value, { kind: 'create', to: parent.id, target: id, value }, !draft, projectedLayout(), draft) ? id : null;
   }
 
   function moveItem(node, parent, destination, before = null) {
     const edit = { kind: 'move', target: node.id, key: node.key, from: parent?.id ?? null, to: destination.id, before };
-    if (parent) edit.previous = parent.items[parent.items.indexOf(node) - 1]?.id ?? null;
     return layoutEdit('Move ' + (node.key ?? node.name ?? node.group), edit);
   }
 
@@ -276,9 +316,13 @@
     });
   }
 
+  function validDescription(value) {
+    return Array.from(value).length <= 500 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value) && !/^ *== *.+? *== *$/.test(value);
+  }
+
   function describeRow(row, raw, batch = null) {
     if (raw === null) return;
-    if (Array.from(raw).length > 500 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(raw)) {
+    if (!validDescription(raw)) {
       toast('Descriptions must fit on one line of up to 500 characters.', true);
       return;
     }
@@ -332,20 +376,27 @@
     if (!row) {
       controls.push(action('Copy comments to empty descriptions', () => {
         const draft = projectedLayout();
-        for (const r of allRows()) if (r.section && !r.description && r.descriptionHint) describeRow(r, r.descriptionHint, draft);
+        let skipped = 0;
+        for (const r of allRows()) {
+          if (!r.section || r.description || !r.descriptionHint) continue;
+          if (validDescription(r.descriptionHint)) describeRow(r, r.descriptionHint, draft);
+          else skipped++;
+        }
+        if (skipped) toast('Skipped ' + skipped + ' comment(s) that are invalid as descriptions.', true);
         render();
       }));
       controls.push(el('button', { text: 'Advanced: layer file headers', on: { click: openSections } }));
+      if (hasCommentedCandidates()) controls.push(commentedCandidatesButton());
     }
     setModal(row ? 'Layout · ' + row.name : 'Vault layout', [el('div', { class: 'layout-controls' }, controls)]);
   }
 
-  function allRows() {
+  function allRows(changes = state.queue) {
     const rows = state.matrix.rows.map((r) => ({ ...r, isNew: false }));
     for (const r of state.newRows) rows.push({ name: r.name, section: r.section, cells: {}, isNew: true });
     const lookup = new Map(rows.map((r) => [r.name, r]));
     const ordered = [];
-    const treeIndex = indexTree(projectedLayout());
+    const treeIndex = indexTree(projectedLayout(changes));
     for (const { node, parent } of treeIndex.values()) {
       const r = lookup.get(node.key);
       if (!r) continue;
@@ -376,10 +427,13 @@
     clearSnapshot();
     if (!$('modal-save').hidden && $('modal').open) $('modal').close();
   }
-  const isVarOp = (c) => c.op === 'set' || c.op === 'remove';
+  const activeChange = (op) => ['set', 'remove', 'disable', 'enable'].includes(op);
+  const parkedChange = (op) => ['remove-disabled', 'convert-commented'].includes(op);
+  const sameCell = (c, col, name) => c.column === col && c.name === name && c.op !== 'layout';
+  const valueAction = (op) => activeChange(op) || parkedChange(op);
 
   function pendingFor(col, name) {
-    return state.queue.find((c) => isVarOp(c) && c.column === col && c.name === name) || null;
+    return state.queue.find((c) => activeChange(c.op) && sameCell(c, col, name)) || null;
   }
 
   const pendingCommentFor = (col, name) => state.queue.find((c) => c.op === 'comment' && c.column === col && c.name === name) || null;
@@ -389,6 +443,7 @@
   // the stored own comment of a cell (what a pending comment is compared with)
   function baseComment(col, row) {
     const cell = row.cells[col.id];
+    if (pendingFor(col.id, row.name)?.op === 'enable') return commentOf(cell?.disabled);
     return cell && (cell.state === 'plain' || cell.state === 'encrypted') ? commentOf(cell) : '';
   }
 
@@ -404,18 +459,39 @@
     if (i >= 0) state.queue.splice(i, 1);
   }
 
+  function incompatible(first, second) {
+    if (first === second || (activeChange(first) && activeChange(second)) || (parkedChange(first) && parkedChange(second))) return true;
+    return (first === 'enable' || first === 'disable') && parkedChange(second) ||
+      (second === 'enable' || second === 'disable') && parkedChange(first);
+  }
+
+  function replaceCellChange(change) {
+    const { column, name, op } = change;
+    if (op === 'remove' || op === 'disable') dropComment(column, name);
+    state.queue = state.queue.filter((old) => {
+      if (!sameCell(old, column, name) || !incompatible(old.op, op)) return true;
+      wipe(old);
+      return false;
+    });
+    state.queue.push(change);
+  }
+
   function enqueue(change) {
     touched();
-    if (change.op === 'remove') dropComment(change.column, change.name);
-    const existing = state.queue.findIndex((c) => c.op === change.op && c.column === change.column && c.name === change.name || (isVarOp(c) && isVarOp(change) && c.column === change.column && c.name === change.name));
-    if (existing >= 0) {
-      wipe(state.queue[existing]);
-      state.queue.splice(existing, 1, change);
-    } else {
-      state.queue.push(change);
-    }
+    replaceCellChange(change);
     state.editing = null;
     render();
+  }
+
+  function projectedOwn(col, row) {
+    const cell = row.cells[col.id];
+    const pending = pendingFor(col.id, row.name);
+    const parked = state.queue.find((c) => sameCell(c, col.id, row.name) && parkedChange(c.op));
+    const baseActive = cell?.state === 'plain' || cell?.state === 'encrypted';
+    const active = pending ? ['set', 'enable'].includes(pending.op) : baseActive;
+    const disabled = parked ? parked.op === 'convert-commented' :
+      pending?.op === 'disable' || (pending?.op !== 'enable' && !!cell?.disabled);
+    return { active, baseActive, disabled, pending, parked };
   }
 
   // same as CommentText::normalise on the server
@@ -436,16 +512,7 @@
   }
 
   function queueSet(col, row, value, mode, comment) {
-    const cell = row.cells[col.id];
-    const change = { id: ++seq, op: 'set', column: col.id, name: row.name, value, mode };
-    if (!cell || cell.state === 'missing' || cell.state === 'inherited') {
-      const rows = allRows();
-      const earlier = rows.slice(0, rows.findIndex((r) => r.name === row.name)).reverse();
-      const previous = earlier.find((r) => NAME_RE.test(r.name) && definedHere(col.id, r.name));
-      if (previous) change.after = previous.name;
-      else if (col.sections?.some((s) => s.name === row.section)) change.section = row.section;
-    }
-    enqueue(change);
+    enqueue({ id: ++seq, op: 'set', column: col.id, name: row.name, value, mode });
     if (comment) enqueue({ id: ++seq, op: 'comment', column: col.id, name: row.name, comment });
   }
 
@@ -456,8 +523,8 @@
       const gone = state.queue[i];
       wipe(gone);
       state.queue.splice(i, 1);
-      if (gone.op === 'layout') projectedLayout(true);
-      if (gone.op === 'set' && !definedHere(gone.column, gone.name)) dropComment(gone.column, gone.name);
+      if (gone.op === 'layout') replayLayoutAfterChange();
+      if ((gone.op === 'set' || gone.op === 'enable') && !definedHere(gone.column, gone.name)) dropComment(gone.column, gone.name);
     }
     render();
   }
@@ -467,35 +534,77 @@
     for (const c of state.queue) wipe(c);
     state.queue.length = 0;
     state.newRows.length = 0;
-    state.extraSections.length = 0;
     state.editing = null;
     render();
   }
 
-  function payload() {
-    const touched = new Set(state.queue.map((c) => c.column));
+  function includedChanges(queue = state.queue) {
+    const drafted = new Set(queue.filter((c) => c.op === 'set').map((c) => c.name));
+    const selected = new Set(queue.filter((c) => !c.draft || drafted.has(c.draft)));
+    const creators = new Map(queue.filter((c) => c.op === 'layout' && c.edit.kind === 'create').map((c) => [c.edit.target, c]));
+    for (const c of selected) {
+      if (c.op !== 'layout') continue;
+      for (const id of [c.edit.target, c.edit.from, c.edit.to, c.edit.before]) {
+        if (creators.has(id)) selected.add(creators.get(id));
+      }
+    }
+    return queue.filter((c) => selected.has(c));
+  }
+
+  function orderedLayerChanges(changes, rows) {
+    const layer = changes.filter((c) => c.op !== 'layout');
+    const existing = [], added = [], comments = [];
+    for (const change of layer) {
+      if (change.op === 'comment') comments.push(change);
+      else if (change.op === 'set' && !definedHere(change.column, change.name)) added.push(change);
+      else existing.push(change);
+    }
+    const order = new Map(rows.map((row, index) => [row.name, index]));
+    added.sort((a, b) => order.get(a.name) - order.get(b.name));
+    return [...existing, ...added, ...comments];
+  }
+
+  function payload(included = includedChanges()) {
+    const columns = new Set(included.map((c) => c.column));
     const etags = {};
-    for (const id of touched) {
+    for (const id of columns) {
       const col = columnById(id);
       if (col) etags[col.file] = col.exists ? col.etag : null;
     }
-    const changes = state.queue.filter((c) => c.op !== 'layout').map((c) => {
+    const rows = allRows(included);
+    const activeByColumn = new Map();
+    const sectionsByColumn = new Map();
+    const changes = orderedLayerChanges(included, rows).map((c) => {
+      if (!activeByColumn.has(c.column)) {
+        activeByColumn.set(c.column, new Set(rows.filter((r) => definedHere(c.column, r.name)).map((r) => r.name)));
+        sectionsByColumn.set(c.column, new Set(columnById(c.column)?.sections?.map((section) => section.name)));
+      }
+      const active = activeByColumn.get(c.column);
+      const sections = sectionsByColumn.get(c.column);
       const out = { op: c.op, column: c.column, name: c.name };
-      if (c.op === 'add-section' || c.op === 'remove-section') {
+      if (c.op === 'add-section') {
+        sections.add(c.name);
         if (c.before) out.before = c.before;
       }
+      if (c.op === 'remove-section') sections.delete(c.name);
       if (c.op === 'comment') out.comment = c.comment;
       if (c.op === 'set') {
         out.value = c.value;
         out.mode = c.mode;
-        if (c.after) out.after = c.after;
-        if (c.section) out.section = c.section;
+        if (!active.has(c.name)) {
+          const at = rows.findIndex((row) => row.name === c.name);
+          const previous = rows.slice(0, at).reverse().find((row) => NAME_RE.test(row.name) && active.has(row.name));
+          if (previous) out.after = previous.name;
+          else if (sections.has(rows[at]?.section)) out.section = rows[at].section;
+        }
       }
+      if (c.op === 'set' || c.op === 'enable') active.add(c.name);
+      if (c.op === 'remove' || c.op === 'disable') active.delete(c.name);
       return out;
     });
-    if (state.queue.some((c) => c.op === 'layout')) {
+    if (included.some((c) => c.op === 'layout')) {
       etags['layout.json'] = state.matrix.layout.etag;
-      changes.push({ op: 'layout', document: layoutDocument() });
+      changes.push({ op: 'layout', document: layoutDocument(included) });
     }
     return { etags, changes };
   }
@@ -886,16 +995,19 @@
     let n = 0;
     for (const col of state.matrix.columns) {
       const cell = row.cells[col.id];
-      const i = state.queue.findIndex((c) => isVarOp(c) && c.column === col.id && c.name === row.name);
-      if (i >= 0) { wipe(state.queue[i]); state.queue.splice(i, 1); n++; }
-      dropComment(col.id, row.name);
-      const active = cell?.state === 'plain' || cell?.state === 'encrypted';
-      if (!active && !cell?.disabled) continue;
-      if (!col.editable || !NAME_RE.test(row.name)) { skipped.push(colLabel(col)); continue; }
-      if (cell.disabled && !state.queue.some((c) => c.op === 'remove-disabled' && c.column === col.id && c.name === row.name)) {
-        state.queue.push({ id: ++seq, op: 'remove-disabled', column: col.id, name: row.name });
+      const { active, baseActive, disabled } = projectedOwn(col, row);
+      if (!active && !baseActive && !disabled && !cell?.disabled) continue;
+      if (!col.editable || !NAME_RE.test(row.name) || (baseActive && cell.binary)) {
+        skipped.push(colLabel(col));
+        continue;
       }
-      if (active) state.queue.push({ id: ++seq, op: 'remove', column: col.id, name: row.name });
+      state.queue = state.queue.filter((change) => {
+        if (!sameCell(change, col.id, row.name) || !(valueAction(change.op) || change.op === 'comment')) return true;
+        wipe(change);
+        return false;
+      });
+      if (baseActive) replaceCellChange({ id: ++seq, op: 'remove', column: col.id, name: row.name });
+      if (cell?.disabled) replaceCellChange({ id: ++seq, op: 'remove-disabled', column: col.id, name: row.name });
       n++;
     }
     const entry = indexTree(projectedLayout()).get('key:' + row.name);
@@ -904,6 +1016,9 @@
     if (!n && !skipped.length) toast(row.name + ' is not defined in any column.', true);
     render();
   }
+
+  const hasCommentedCandidates = () => state.matrix.columns.some((col) => col.editable && col.commentedCandidates?.length);
+  const commentedCandidatesButton = () => el('button', { type: 'button', text: 'Convert a commented definition…', on: { click: openCommentedCandidates } });
 
   function openSections() {
     const editable = state.matrix.columns.filter((c) => c.editable);
@@ -926,7 +1041,7 @@
       const n = info ? info.entries : 0;
       const removed = new Set();
       const added = new Set();
-      for (const c of state.queue) {
+      for (const c of payload().changes) {
         if (c.column !== id) continue;
         if (c.op === 'remove' && keys.includes(c.name)) removed.add(c.name);
         else if (c.op === 'set' && c.section === section && !keys.includes(c.name)) added.add(c.name);
@@ -973,6 +1088,7 @@
       el('h3', { text: 'Remove an empty section' }),
       el('p', { class: 'hint', text: 'Sections are per column file; only a section without variables in that file can be removed (the server rejects others).' }),
       rmForm,
+      ...(hasCommentedCandidates() ? [commentedCandidatesButton()] : []),
     ]);
     addName.focus();
   }
@@ -1027,29 +1143,68 @@
     table.replaceChildren(el('thead', {}, [head]), body);
   }
 
-  function parkingOp(cell) {
-    if (!cell) return null;
-    const active = cell.state === 'plain' || cell.state === 'encrypted';
-    if (active && !cell.disabled) return 'disable';
-    if (!active && cell.disabled) return 'enable';
+  function parkingOp(col, row) {
+    const cell = row.cells[col.id];
+    const { active, baseActive, disabled, pending, parked } = projectedOwn(col, row);
+    if (pending?.op === 'disable') return 'enable';
+    if (pending?.op === 'enable') return 'disable';
+    if (active && baseActive && !disabled && !cell?.disabled && !cell?.binary) return 'disable';
+    if (!active && !baseActive && disabled && cell?.disabled && !parked) return 'enable';
     return null;
   }
 
   function layerAction(op, col, row) {
-    enqueue({ id: ++seq, op, column: col.id, name: row.name });
+    const { pending, parked } = projectedOwn(col, row);
+    if (op === 'enable' && pending?.op === 'disable' || op === 'disable' && pending?.op === 'enable') {
+      undo(pending.id);
+    } else if (op === 'remove-disabled' && parked?.op === 'convert-commented') {
+      undo(parked.id);
+    } else {
+      enqueue({ id: ++seq, op, column: col.id, name: row.name });
+    }
+  }
+
+  function openCommentedCandidates() {
+    const columns = state.matrix.columns.filter((col) => col.editable && col.commentedCandidates?.length);
+    const col = el('select', { 'aria-label': 'Layer of commented definition' }, columns.map((column) =>
+      el('option', { value: column.id, text: colLabel(column) + ' (' + column.file + ')' })));
+    const key = el('select', { 'aria-label': 'Commented variable' });
+    const submit = el('button', { type: 'submit', text: 'Queue conversion' });
+    const refresh = () => {
+      const column = columnById(col.value);
+      const candidates = (column?.commentedCandidates || []).filter((name) => {
+        const row = allRows().find((candidate) => candidate.name === name) || { name, cells: {} };
+        return !projectedOwn(column, row).disabled && !row.cells[column.id]?.disabled;
+      });
+      key.replaceChildren(...candidates.map((name) => el('option', { value: name, text: name })));
+      submit.disabled = !candidates.length;
+    };
+    col.addEventListener('change', refresh);
+    refresh();
+    const form = el('form', { class: 'sec-form', on: { submit: (event) => {
+      event.preventDefault();
+      if (!key.value) return;
+      const row = allRows().find((candidate) => candidate.name === key.value) || { name: key.value, cells: {} };
+      layerAction('convert-commented', columnById(col.value), row);
+      $('modal').close();
+    } } }, [col, key, submit]);
+    setModal('Convert a commented definition', [form]);
+    col.focus();
   }
 
   function renderRow(row) {
     const tr = el('tr');
-    const name = el('th', { scope: 'row', class: 'name' + (row.isNew ? ' is-new' : ''), title: row.name, text: row.name });
-    if (row.isNew && !state.queue.some((c) => c.name === row.name)) {
+    const name = el('th', { scope: 'row', class: 'name' + (row.subsection ? ' subsection-member' : '') + (row.isNew ? ' is-new' : ''), title: row.name, text: row.name });
+    if (row.isNew && !state.queue.some((c) => c.op === 'set' && c.name === row.name)) {
       name.append(el('button', {
         class: 'link rm-new', type: 'button', text: '✕', title: 'Remove this new row', 'aria-label': 'Remove new row ' + row.name,
         on: { click: () => {
           touched();
-          state.queue = state.queue.filter((c) => c.op !== 'layout' || c.edit.target !== 'key:' + row.name);
+          const related = new Set(state.queue.filter((c) => c.draft === row.name).map((c) => c.id));
+          const needed = includedChanges(state.queue.filter((c) => !related.has(c.id) || c.edit.kind === 'create'));
+          state.queue = state.queue.filter((c) => !related.has(c.id) || needed.includes(c));
           state.newRows = state.newRows.filter((r) => r.name !== row.name);
-          projectedLayout(true);
+          replayLayoutAfterChange();
           render();
         } },
       }));
@@ -1062,14 +1217,14 @@
     }
     const options = el('details', {}, [el('summary', { text: 'Row actions' })]);
     for (const op of ['enable', 'disable']) {
-      const targets = state.matrix.columns.filter((c) => c.editable && NAME_RE.test(row.name) && parkingOp(row.cells[c.id]) === op);
+      const targets = state.matrix.columns.filter((c) => c.editable && NAME_RE.test(row.name) && parkingOp(c, row) === op);
       if (targets.length) options.append(btn(op + ' everywhere', op + ' in every applicable layer', () => {
         for (const col of targets) layerAction(op, col, row);
       }));
     }
     if (state.matrix.layout?.writable) options.append(btn('Layout…', 'Move variable or edit description', () => openLayout(row)));
     if (options.children.length > 1) name.append(options);
-    if (Object.values(row.cells).some((c) => c.disabled) && !Object.values(row.cells).some((c) => ['plain', 'encrypted'].includes(c.state))) tr.classList.add('all-disabled');
+    if (state.matrix.columns.some((col) => projectedOwn(col, row).disabled) && !state.matrix.columns.some((col) => projectedOwn(col, row).active)) tr.classList.add('all-disabled');
     const hint = row.descriptionHint && !row.description ? row.descriptionHint + ' (from ' + (columnById(row.descriptionHintColumn)?.file || row.descriptionHintColumn) + ')' : '';
     const description = row.description || hint || '';
     name.append(el('span', { class: 'compact-description' + (hint ? ' hint' : ''), text: description, title: description }));
@@ -1093,7 +1248,8 @@
     const td = renderCellBody(col, row);
     if (isEditing(col, row)) return td;
     const cell = row.cells[col.id] || {};
-    if (cell.disabled) {
+    const projected = projectedOwn(col, row);
+    if (cell.disabled && projected.disabled) {
       const parked = cell.disabled;
       const at = 'disabled:' + col.id;
       td.prepend(el('div', { class: 'parked', title: parked.comment || '' }, [
@@ -1104,11 +1260,19 @@
     }
     if (col.editable && NAME_RE.test(row.name)) {
       const menu = el('details', { class: 'layer-actions' }, [el('summary', { text: 'Layer actions' })]);
-      for (const op of [parkingOp(cell), cell.disabled && 'remove-disabled', !cell.disabled && cell.commentedCandidate && 'convert-commented'].filter(Boolean)) {
+      for (const op of [parkingOp(col, row),
+        projected.disabled && projected.pending?.op !== 'disable' && 'remove-disabled'].filter(Boolean)) {
         menu.append(btn(op, op + ' ' + row.name, () => layerAction(op, col, row)));
       }
-      menu.append(btn('set null', 'Set the literal null', () => queueSet(col, row, 'null', 'literal')));
+      if (!cell.binary) menu.append(btn('set null', 'Set the literal null', () => queueSet(col, row, 'null', 'literal')));
       td.append(menu);
+    }
+    if (projected.parked) {
+      td.classList.add('pending');
+      td.append(el('div', { class: 'parked' }, [
+        el('span', { class: 'badge pend', text: projected.parked.op === 'remove-disabled' ? 'pending removal of disabled value' : 'pending conversion' }),
+        btn('undo', 'Undo ' + projected.parked.op, () => undo(projected.parked.id), 'Undo disabled change to ' + row.name + ' in ' + colLabel(col)),
+      ]));
     }
     const pc = pendingCommentFor(col.id, row.name);
     if (pc) td.classList.add('pending');
@@ -1129,7 +1293,7 @@
         btn('undo', 'Undo this comment change', () => undo(pc.id), 'Undo comment change of ' + label),
       ]);
     }
-    if (pend && pend.op === 'remove') return null;
+    if (pend && (pend.op === 'remove' || pend.op === 'disable')) return null;
     const text = commentOf(cell);
     if (text === '' || (!row.description && row.descriptionHint && row.descriptionHintColumn === col.id)) return null;
     if (cell.state === 'inherited') {
@@ -1150,7 +1314,7 @@
     if (pend) td.classList.add('pending');
     const editing = state.editing && state.editing.col === col.id && state.editing.name === row.name ? state.editing : null;
     const label = row.name + ' in ' + colLabel(col);
-    const canEdit = col.editable && !state.dead;
+    const canEdit = col.editable && NAME_RE.test(row.name) && !state.dead;
     const canSecret = canEdit && col.id !== 'default';
 
     if (editing) {
@@ -1162,6 +1326,11 @@
     if (pend) {
       if (pend.op === 'remove') {
         box.append(el('span', { class: 'val removed static', text: 'removed' }));
+      } else if (pend.op === 'disable') {
+        box.append(el('span', { class: 'val removed static', text: 'disabled' }));
+      } else if (pend.op === 'enable') {
+        if (cell.disabled?.encrypted) box.append(svgLock(), el('span', { class: 'secret', text: cell.disabled.kid || 'Encrypted' }));
+        else box.append(el('span', { class: 'val static', text: cell.disabled?.value ?? '(not UTF-8)' }));
       } else if (pend.mode === 'secret') {
         box.append(svgLock(), el('span', { class: 'secret', text: '•••• (new secret)' }));
       } else {
@@ -1169,7 +1338,15 @@
         if (pend.mode === 'expression') box.append(el('span', { class: 'badge expr', text: 'expr' }));
       }
       box.append(el('span', { class: 'badge pend', text: 'pending' }), btn('undo', 'Undo this change', () => undo(pend.id), 'Undo change to ' + label));
-      if (canEdit && pend.op === 'set') box.append(el('span', { class: 'actions' }, [commentButton(col, row, label)]));
+      if (canEdit) {
+        const actions = el('span', { class: 'actions' });
+        const { active, baseActive } = projectedOwn(col, row);
+        if (active && !cell.disabled?.binary) actions.append(commentButton(col, row, label));
+        if (!cell.binary) actions.append(btn('Edit', 'Edit value', () => startEdit(col, row, 'plain'), 'Edit ' + label));
+        if (canSecret && !cell.binary) actions.append(btn('🔒', 'Replace with a secret', () => startEdit(col, row, 'secret'), 'Replace ' + label + ' with a secret'));
+        if (baseActive && !cell.binary && pend.op !== 'remove') actions.append(btn('✕', 'Remove from this layer', () => layerAction('remove', col, row), 'Remove ' + label));
+        box.append(actions);
+      }
       return td;
     }
 
@@ -1290,11 +1467,14 @@
 
   function plainEditor(col, row, cell, label) {
     const origin = cell.state === 'inherited' && cell.inheritedFrom && row.cells[cell.inheritedFrom] && row.cells[cell.inheritedFrom].state === 'plain' ? row.cells[cell.inheritedFrom] : null;
-    const initial = cell.state === 'plain' ? (cell.value ?? '') : cell.state === 'inherited' && cell.inheritedFrom && row.cells[cell.inheritedFrom] && row.cells[cell.inheritedFrom].state === 'plain' ? (row.cells[cell.inheritedFrom].value ?? '') : '';
+    const pending = pendingFor(col.id, row.name);
+    const initial = pending?.op === 'set' ? pending.mode === 'secret' ? '' : pending.value :
+      pending?.op === 'enable' ? cell.disabled?.value ?? '' :
+      cell.state === 'plain' ? cell.value ?? '' : origin?.value ?? '';
     const input = el('input', { type: 'text', 'aria-label': 'Value of ' + label, autocomplete: 'off', spellcheck: 'false' });
     input.value = initial;
     const exprBox = el('input', { type: 'checkbox', 'aria-label': 'Treat the value of ' + label + ' as an expression' });
-    exprBox.checked = cell.state === 'plain' ? !!cell.expression : !!(origin && origin.expression);
+    exprBox.checked = pending ? pending.mode === 'expression' : cell.state === 'plain' ? !!cell.expression : !!origin?.expression;
     const exprLabel = el('label', { title: 'Expression: ${VAR} references are resolved at load time' }, [exprBox, 'expression']);
     const syncExpr = () => { exprLabel.hidden = !input.value.includes('${'); };
     syncExpr();
@@ -1305,7 +1485,7 @@
     const save = () => {
       const value = input.value;
       const mode = exprBox.checked && value.includes('${') ? 'expression' : 'literal';
-      if (cell.state === 'plain' && value === (cell.value ?? '') && mode === (cell.expression ? 'expression' : 'literal')) { state.editing = null; render(); return; }
+      if (!pending && cell.state === 'plain' && value === (cell.value ?? '') && mode === (cell.expression ? 'expression' : 'literal')) { state.editing = null; render(); return; }
       queueSet(col, row, value, mode, area ? area.value : '');
     };
     if (withComment) area = commentField(label, save, cancel);
@@ -1404,12 +1584,12 @@
 
   function renderQueue() {
     const list = $('queue-list');
-    const n = state.queue.length;
+    const n = includedChanges().length;
     $('count').textContent = String(n);
     $('queue-count').textContent = String(n);
     $('preview-btn').disabled = n === 0 || state.dead || state.busy;
-    $('discard-btn').disabled = n === 0 || state.dead;
-    if (!n) {
+    $('discard-btn').disabled = state.queue.length === 0 && state.newRows.length === 0 || state.dead;
+    if (!state.queue.length) {
       list.replaceChildren(el('li', { class: 'queue-empty', text: 'No pending changes.' }));
       return;
     }
@@ -1469,15 +1649,16 @@
     } finally {
       state.busy = false;
       if (!state.dead) {
-        $('preview-btn').disabled = state.queue.length === 0;
+        $('preview-btn').disabled = includedChanges().length === 0;
         $('modal-save').disabled = state.saveBlocked;
       }
     }
   }
 
   async function preview() {
-    if (!state.queue.length) return;
-    const snap = { payload: payload(), rev: state.rev, ids: state.queue.map((c) => c.id) };
+    const changes = includedChanges();
+    if (!changes.length) return;
+    const snap = { payload: payload(changes), rev: state.rev, ids: changes.map((c) => c.id) };
     const { status, ok, json } = await api('/api/preview', snap.payload);
     if (state.rev !== snap.rev) {
       for (const c of snap.payload.changes) wipe(c);
@@ -1499,7 +1680,7 @@
     if (existing.length) {
       nodes.push(el('h3', { class: 'hint', text: 'Existing problems (not caused by these changes)' }), msgList(existing, 'hint'));
     }
-    setModal('Preview of ' + state.queue.length + ' change' + (state.queue.length === 1 ? '' : 's'), nodes, { save: true });
+    setModal('Preview of ' + changes.length + ' change' + (changes.length === 1 ? '' : 's'), nodes, { save: true });
     state.saveBlocked = fresh.length > 0;
     $('modal-save').disabled = true; // enabled again by exclusive()
   }
@@ -1533,8 +1714,6 @@
     for (const c of state.queue) if (sent.has(c.id)) wipe(c);
     state.queue = state.queue.filter((c) => !sent.has(c.id));
     state.rev++;
-    state.newRows = state.newRows.filter((r) => state.queue.some((c) => c.name === r.name));
-    state.extraSections = state.extraSections.filter((x) => state.queue.some((c) => c.section === x || (c.op === 'add-section' && c.name === x)));
     state.editing = null;
     adoptMatrix(json.matrix);
     if ($('modal').open) $('modal').close();
@@ -1599,7 +1778,7 @@
     }
     if (section && !state.matrix.layout.writable) { toast(state.matrix.layout.reason, true); return; }
     let target = projectedLayout().items.find((n) => n.name === section)?.id;
-    if (section && !target) target = createGroup(projectedLayout(), groupName(section));
+    if (section && !target) target = createGroup(projectedLayout(), groupName(section), name);
     if (section && !target) return;
     state.newRows.push({ name, section });
     if (target) layoutEdit('Assign ' + name, { kind: 'move', target: 'key:' + name, key: name, from: null, to: target }, false);

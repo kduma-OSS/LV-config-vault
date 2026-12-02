@@ -107,7 +107,7 @@ Each key can appear once. A section can mix variables and groups. Groups contain
 
 ## Disabled layer definitions
 
-Prefix a single assignment with `#~ ` to park its value in the layer. For example, `#~ FILESYSTEM_FTP_HOST=archive` lets the environment inherit a host from its parent layer. With no active parent definition the key is absent. An active variant still overrides its parent. The marker works with older dotenv loaders because the whole line is a comment. The editors can explicitly convert ordinary commented assignments into parked entries. Key rotation in a vault with parked secrets requires a version that supports this marker.
+Prefix a single assignment with `#~ ` to park its value in the layer. For example, `#~ FILESYSTEM_FTP_HOST=archive` lets the environment inherit a host from its parent layer. With no active parent definition the key is absent. An active variant still overrides its parent. The marker works with older dotenv loaders because the whole line is a comment. The editors can explicitly convert ordinary commented assignments into parked entries. The exact `#~ ` prefix is reserved for parked assignments. If a decorative comment uses the prefix, change it to a regular `# ` comment. `check` reports malformed parked assignments by file and line.
 
 ## Private key sources
 

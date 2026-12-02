@@ -175,7 +175,7 @@ A malformed `.env` stops the command with `The environment file is invalid!` and
 - An empty `--wrap-age=` value (typically an unset shell variable) is an error and writes nothing; it never falls back to a plain `{env}.decrypt.key`.
 - It refuses when `{env}.public.key` already exists (use `--rotate` or `--force`). `--rotate` re-encrypts every layer of the
   environment with a new key pair; `--force` overwrites the pair without rotating, so existing secrets become unreadable (the command asks first).
-- `--rotate` needs the old key (resolved as usual, so the age envelope may ask for a PIN or touch). Everything is computed in memory first, so an error before
+- `--rotate` needs the old key (resolved as usual, so the age envelope may ask for a PIN or touch). A parked ciphertext sealed to a different key ID also blocks rotation. Use `check` to locate its layer and restore or re-encrypt the value with the current key before retrying. Everything is computed in memory first, so an error before
   writing changes nothing. The writes then go in order: private key, layers, public key. The old private key is kept as `{env}.decrypt.key.bak` until the
   rotation succeeds. If a write fails midway, the command says how to recover (`git checkout -- vault/`, then restore the key from the `.bak` file).
 - Rotation, `--rewrap`, `access` and the editor's save take the same exclusive lock on `vault/.vault-lock` (git-ignored, never deleted), so two writers never interleave.
@@ -332,7 +332,7 @@ The section tabs follow the shared layout. Use **Layout…** to manage sections 
 
 The first layout edit creates `vault/layout.json` when saved. Value edits alone preserve the derived layout. Preview lists layout and layer diffs together. After a conflict, reload and review the queued changes again. The editor reports edits whose targets or original fields changed. Physical layer headers remain available through the advanced file-header menu.
 
-A parked value appears alongside the effective inherited, missing or active value. Layer actions enable, disable or remove the parked assignment, convert a commented assignment, or set a literal `null`. The disabled filter includes rows whose only definitions are parked.
+A parked value appears alongside the effective inherited, missing or active value. Use the selected layer’s conversion action for a regular `# KEY=value` comment. Conversion candidates appear in the layer picker and become matrix and CSV rows after conversion if the key has no other definition. Layer actions enable, disable or remove the parked assignment, convert a commented assignment, or set a literal `null`. The disabled filter includes rows whose only definitions are parked.
 
 ### Matrix model
 
@@ -426,7 +426,7 @@ All routes in the table require the session cookie and the `X-Vault-Page` header
 | `GET /api/ping` | keep-alive: empty `204`; counts as activity. The UI calls it every 60 s while changes are queued (and the tab is visible) and warns when the server stops answering |
 | `POST /api/quit` | `{}` and the server stops |
 
-The matrix includes a `layout` object with source, document, etag, writability, reason, problems, unassigned keys and stale keys. Each row includes its section, subsection and description. Each cell can include a separate `disabled` value or ciphertext metadata. CSV appends `subsection`, `description` and one `<id> disabled` column per layer.
+The matrix includes a `layout` object with source, document, etag, writability, reason, problems, unassigned keys and stale keys. Each column includes `commentedCandidates`, an array of names available for explicit conversion. Each row includes its section, subsection and description. Each cell can include a separate `disabled` value or ciphertext metadata. CSV appends `subsection`, `description` and one `<id> disabled` column per layer.
 
 Send `{op: "layout", document}` at most once in a preview or save, alongside the expected `etags["layout.json"]` (explicitly `null` for first creation). The layer operations `disable`, `enable`, `remove-disabled` and `convert-commented` each take `column` and `name`.
 

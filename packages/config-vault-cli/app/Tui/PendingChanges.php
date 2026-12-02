@@ -11,6 +11,7 @@ use App\Matrix\MatrixCell;
 use App\Matrix\MatrixColumn;
 use KDuma\ConfigVault\Layout\Layout;
 use KDuma\ConfigVault\Layout\LayoutDraft;
+use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 
 /**
@@ -61,13 +62,10 @@ final class PendingChanges
             return;
         }
 
+        $undoEnable = $change['op'] === Change::REMOVE_DISABLED && $this->disabledOperation((string) $change['column'], (string) $change['name']) === Change::ENABLE;
         foreach ($this->queue as $i => $existing) {
             $sameCell = ($existing['column'] ?? null) === $change['column'] && ($existing['name'] ?? null) === $change['name'];
-            $sameVariable = $sameCell && in_array($existing['op'], [Change::SET, Change::REMOVE], true) && in_array($change['op'], [Change::SET, Change::REMOVE], true);
-            $sameKind = $sameCell && $existing['op'] === $change['op'];
-            $commentOfRemoved = $sameCell && $change['op'] === Change::REMOVE && $existing['op'] === Change::COMMENT;
-
-            if ($sameVariable || $sameKind || $commentOfRemoved) {
+            if ($sameCell && (self::supersedes((string) $change['op'], (string) $existing['op']) || ($undoEnable && $existing['op'] === Change::COMMENT))) {
                 $this->wipe($i);
                 unset($this->queue[$i]);
             }
@@ -75,6 +73,17 @@ final class PendingChanges
 
         $this->queue = array_values($this->queue);
         $this->queue[] = $change;
+    }
+
+    private static function supersedes(string $op, string $existing): bool
+    {
+        $active = [Change::SET, Change::REMOVE, Change::DISABLE, Change::ENABLE, Change::CONVERT_COMMENTED];
+        $parked = [Change::DISABLE, Change::ENABLE, Change::REMOVE_DISABLED, Change::CONVERT_COMMENTED];
+
+        return $op === $existing
+            || (in_array($op, $active, true) && in_array($existing, $active, true))
+            || (in_array($op, $parked, true) && in_array($existing, $parked, true))
+            || ($existing === Change::COMMENT && in_array($op, [Change::REMOVE, Change::DISABLE, Change::CONVERT_COMMENTED], true));
     }
 
     /** @return ?array<string, string|null> the queued set or remove of the variable in the column */
@@ -113,6 +122,18 @@ final class PendingChanges
         }
     }
 
+    public function undoState(Matrix $matrix, string $column, string $name): void
+    {
+        $operation = $this->disabledOperation($column, $name);
+        foreach ($this->queue as $index => $change) {
+            if ($operation !== null && $change['op'] === $operation && $change['column'] === $column && $change['name'] === $name) {
+                $this->dropAt($index, $matrix);
+
+                return;
+            }
+        }
+    }
+
     public function undoComment(string $column, string $name): void
     {
         foreach ($this->queue as $i => $change) {
@@ -136,9 +157,51 @@ final class PendingChanges
         $change = $this->queue[$index];
         $this->wipe($index);
         array_splice($this->queue, $index, 1);
+        if (in_array($change['op'], [Change::SET, Change::ENABLE], true) && ! in_array($this->cell($matrix, (string) $change['name'], (string) $change['column'])?->state, [CellState::Plain, CellState::Encrypted], true)) {
+            $name = (string) $change['name'];
+            $this->undoComment((string) $change['column'], $name);
+            if ($change['op'] === Change::SET && ! array_key_exists($name, $this->names($matrix))) {
+                $this->dropDraftLayout($name);
+            }
+        }
 
-        if ($change['op'] === Change::SET && ! in_array($this->cell($matrix, (string) $change['name'], (string) $change['column'])?->state, [CellState::Plain, CellState::Encrypted], true)) {
-            $this->undoComment((string) $change['column'], (string) $change['name']);
+        $this->rebaselineLayout($matrix);
+    }
+
+    private function dropDraftLayout(string $name): void
+    {
+        $references = [];
+        foreach ($this->queue as $i => $change) {
+            if (! str_starts_with((string) $change['op'], 'layout-')) {
+                continue;
+            }
+            if (($change['name'] ?? null) === $name) {
+                unset($this->queue[$i]);
+            } elseif (($change['draft'] ?? null) !== $name) {
+                $references[] = $change['id'] ?? null;
+                $references[] = $change['parent'] ?? null;
+            }
+        }
+        $this->queue = array_values(array_filter($this->queue, static fn (array $change): bool => ($change['draft'] ?? null) !== $name || in_array($change['id'] ?? null, $references, true)));
+    }
+
+    /** Refresh expected values after a local undo. Invalid dependencies stay queued for review to report. */
+    public function rebaselineLayout(Matrix $matrix): void
+    {
+        $draft = new LayoutDraft($matrix->layout()['document'] ?? []);
+        foreach ($this->queue as $i => $change) {
+            if (! str_starts_with((string) $change['op'], 'layout-')) {
+                continue;
+            }
+            try {
+                if (array_key_exists('expected', $change)) {
+                    $position = Layout::parse($draft->document())->positions()[(string) $change['name']] ?? null;
+                    $this->queue[$i]['expected'] = self::layoutField($change, $position);
+                }
+                $draft = $draft->withEdit($change);
+            } catch (VaultException) {
+                // Review reports an edit whose prerequisite was undone.
+            }
         }
     }
 
@@ -267,7 +330,7 @@ final class PendingChanges
     }
 
     /** @return list<string> Labels of edits no longer applicable on this base. */
-    public function pruneLayout(Matrix $matrix): array
+    public function pruneLayout(Matrix $matrix, bool $compareExpected = true): array
     {
         $draft = new LayoutDraft($matrix->layout()['document'] ?? []);
         $rejected = [];
@@ -279,7 +342,7 @@ final class PendingChanges
                 if (! ($matrix->layout()['writable'] ?? false)) {
                     throw new VaultException('Layout is read-only.');
                 }
-                if (array_key_exists('expected', $change)) {
+                if ($compareExpected && array_key_exists('expected', $change)) {
                     $positions = Layout::parse($draft->document())->positions();
                     if ($change['expected'] !== self::layoutField($change, $positions[(string) $change['name']] ?? null)) {
                         throw new VaultException('This field changed on disk.');
@@ -300,12 +363,88 @@ final class PendingChanges
     /** @return list<array<string, mixed>> */
     public function payload(Matrix $matrix): array
     {
-        $changes = array_values(array_filter($this->queue, static fn (array $change): bool => ! str_starts_with((string) $change['op'], 'layout-')));
+        $changes = $this->layerPayload($matrix);
         if ($this->hasLayoutChanges()) {
             $changes[] = ['op' => 'layout', 'document' => $this->draft($matrix)->document()];
         }
 
         return $changes;
+    }
+
+    /** @return list<array<string, string|null>> */
+    private function layerPayload(Matrix $matrix): array
+    {
+        $names = $this->names($matrix);
+        $columns = [];
+        foreach ($matrix->columns() as $column) {
+            $columns[$column->id] = $column;
+        }
+
+        $changes = [];
+        $inserted = [];
+        foreach ($this->orderedInsertions($matrix, $names) as $change) {
+            if (str_starts_with((string) $change['op'], 'layout-')) {
+                continue;
+            }
+
+            $column = (string) $change['column'];
+            $name = (string) $change['name'];
+            $stored = in_array($this->cell($matrix, $name, $column)?->state, [CellState::Plain, CellState::Encrypted], true);
+            if ($change['op'] === Change::SET && ! $stored && isset($columns[$column])) {
+                unset($change['after'], $change['section']);
+                $previous = null;
+                foreach (array_keys($names) as $key) {
+                    $key = (string) $key;
+                    if ($key === $name) {
+                        break;
+                    }
+                    $active = in_array($this->cell($matrix, $key, $column)?->state, [CellState::Plain, CellState::Encrypted], true);
+                    if (Vault::isValidVariableName($key) && $this->defines($matrix, $column, $key) && ($active || isset($inserted[$column][$key]))) {
+                        $previous = $key;
+                    }
+                }
+                $section = $names[$name] ?? null;
+                if ($previous !== null) {
+                    $change['after'] = $previous;
+                } elseif ($section !== null && in_array($section, $this->sectionsFor($columns[$column]), true)) {
+                    $change['section'] = $section;
+                }
+                $inserted[$column][$name] = true;
+            } elseif ($change['op'] === Change::ENABLE) {
+                $inserted[$column][$name] = true;
+            }
+            $changes[] = $change;
+        }
+
+        return $changes;
+    }
+
+    /**
+     * Order new definitions within each layer by their current layout. Keep existing entries and unrelated actions in place.
+     *
+     * @param  array<string, ?string>  $names
+     * @return list<array<string, string|null>>
+     */
+    private function orderedInsertions(Matrix $matrix, array $names): array
+    {
+        $queue = $this->queue;
+        $ranks = array_flip(array_map(strval(...), array_keys($names)));
+        $insertions = [];
+        foreach ($queue as $index => $change) {
+            if ($change['op'] === Change::SET && ! in_array($this->cell($matrix, (string) $change['name'], (string) $change['column'])?->state, [CellState::Plain, CellState::Encrypted], true)) {
+                $insertions[(string) $change['column']][$index] = $change;
+            }
+        }
+
+        foreach ($insertions as $group) {
+            $slots = array_keys($group);
+            usort($group, static fn (array $a, array $b): int => ($ranks[(string) $a['name']] ?? PHP_INT_MAX) <=> ($ranks[(string) $b['name']] ?? PHP_INT_MAX));
+            foreach ($group as $index => $change) {
+                $queue[$slots[$index]] = $change;
+            }
+        }
+
+        return $queue;
     }
 
     public function disabledOperation(string $column, string $name): ?string
@@ -319,30 +458,23 @@ final class PendingChanges
         return null;
     }
 
+    public function defines(Matrix $matrix, string $column, string $name): bool
+    {
+        $pending = $this->pending($column, $name)['op'] ?? null;
+        $state = $this->disabledOperation($column, $name);
+
+        return match (true) {
+            $pending === Change::SET, $state === Change::ENABLE => true,
+            $pending === Change::REMOVE, $state === Change::DISABLE => false,
+            default => in_array($this->cell($matrix, $name, $column)?->state, [CellState::Plain, CellState::Encrypted], true),
+        };
+    }
+
     /** Whether the variable is defined nowhere in the column's chain once the queue is applied: a pending set counts as present, a pending remove continues to the next layer. */
     public function isMissing(Matrix $matrix, string $name, string $column): bool
     {
         foreach ($this->inheritanceChain($matrix, $column) as $id) {
-            $disabled = $this->disabledOperation($id, $name);
-            if ($disabled === 'enable') {
-                return false;
-            }
-            if ($disabled === 'disable') {
-                continue;
-            }
-            $pending = $this->pending($id, $name);
-
-            if ($pending !== null) {
-                if ($pending['op'] === Change::SET) {
-                    return false;
-                }
-
-                continue;
-            }
-
-            $cell = $this->cell($matrix, $name, $id);
-
-            if ($cell !== null && in_array($cell->state, [CellState::Plain, CellState::Encrypted], true)) {
+            if ($this->defines($matrix, $id, $name)) {
                 return false;
             }
         }

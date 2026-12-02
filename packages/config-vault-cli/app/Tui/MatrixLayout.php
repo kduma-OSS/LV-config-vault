@@ -42,10 +42,10 @@ final readonly class MatrixLayout
      * @param  int  $top  first row shown last time (scrolling is kept stable, not re-centred)
      * @param  bool  $headerAbove  the row above the cursor is its section header, keep it in view too
      */
-    public static function fit(int $width, int $height, int $longestName, int $longestCell, int $columnCount, int $rowCount, int $cursorRow, int $cursorColumn, int $top, int $left, bool $headerAbove = false, bool $descriptionBelow = false): self
+    public static function fit(int $width, int $height, int $longestName, int $longestCell, int $columnCount, int $rowCount, int $cursorRow, int $cursorColumn, int $top, int $left, bool $headerAbove = false, bool $descriptionBelow = false, bool $hasDescriptions = true): self
     {
         $nameWidth = min(28, max(8, $longestName));
-        $descriptionWidth = $width >= 80 ? 23 : 0;
+        $descriptionWidth = $width >= 80 && $hasDescriptions ? 23 : 0;
         $space = $width - $nameWidth - $descriptionWidth - 1;
         $cellWidth = max(12, min(24, $longestCell, intdiv($space, max(1, $columnCount)) - 3));
         $cellWidth = max(4, min($cellWidth, $space - 3));

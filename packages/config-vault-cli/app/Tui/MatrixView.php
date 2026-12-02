@@ -74,6 +74,8 @@ final class MatrixView implements FooterButtons
 
     public const string LAYER_STATE = 'layer-state';
 
+    public const string CONVERT = 'convert-commented';
+
     public const array BINDINGS = [
         ['keys' => [Key::UP, Key::DOWN, Key::LEFT, Key::RIGHT, 'char:k', 'char:j', 'char:h', 'char:l'], 'label' => '↑ ↓ ← →  k j h l', 'help' => 'Move between cells', 'action' => null, 'menu' => null],
         ['keys' => [Key::PAGE_UP, Key::PAGE_DOWN], 'label' => 'PgUp PgDn', 'help' => 'One screen up or down', 'action' => null, 'menu' => null],
@@ -89,6 +91,7 @@ final class MatrixView implements FooterButtons
         ['keys' => ['char:d'], 'label' => 'd', 'help' => 'Edit the selected variable description', 'action' => self::DESCRIPTION, 'menu' => 'Edit description'],
         ['keys' => ['char:v'], 'label' => 'v', 'help' => 'Move the selected variable to a section', 'action' => self::MOVE, 'menu' => 'Move variable to section'],
         ['keys' => ['char:x'], 'label' => 'x', 'help' => 'Enable or disable the selected cell', 'action' => self::LAYER_STATE, 'menu' => 'Enable or disable cell'],
+        ['keys' => ['char:C'], 'label' => 'C', 'help' => 'Convert a commented definition for a layer', 'action' => self::CONVERT, 'menu' => 'Convert commented definition'],
         ['keys' => ['char:u'], 'label' => 'u', 'help' => 'Undo a pending change', 'action' => self::UNDO, 'menu' => 'Undo a pending change'],
         ['keys' => ['char:D'], 'label' => 'D', 'help' => 'Discard all pending changes', 'action' => self::DISCARD, 'menu' => 'Discard all pending changes'],
         ['keys' => ['char:s'], 'label' => 's', 'help' => 'Review the pending changes and save them', 'action' => self::SAVE, 'menu' => 'Review and save'],
@@ -123,7 +126,7 @@ final class MatrixView implements FooterButtons
     /**
      * Geometry of the last draw, for hit-testing clicks.
      *
-     * @var ?array{layout: MatrixLayout, lines: list<array{header: bool, name: string}>, ids: list<string>, last: int, width: int}
+     * @var ?array{layout: MatrixLayout, lines: list<array{header: bool, name: string, subsection?: bool}>, ids: list<string>, last: int, width: int}
      */
     private ?array $drawn = null;
 
@@ -160,7 +163,7 @@ final class MatrixView implements FooterButtons
         $layout = MatrixLayout::fit(
             $frame->width,
             $rows,
-            max([4, ...array_map(Text::width(...), $names)]),
+            max([4, ...array_map(static fn (array $line): int => $line['header'] ? 0 : (isset($line['subsection']) ? 2 : 0) + Text::width($line['name']), $lines)]),
             $longestCell,
             count($columns),
             count($lines),
@@ -170,6 +173,7 @@ final class MatrixView implements FooterButtons
             $this->left,
             $cursorRow > 0 && $lines[$cursorRow - 1]['header'],
             $description !== '',
+            array_any($names, static fn (string $name): bool => $model->description($name) !== ''),
         );
         [$this->top, $this->left] = [$layout->top, $layout->left];
         $this->page = max(1, $layout->rows - 1);
@@ -216,7 +220,7 @@ final class MatrixView implements FooterButtons
 
             $name = $line['name'];
             $selectedRow = $name === $nav->name;
-            $frame->put($y, 0, Text::clip($name, $layout->nameWidth), $selectedRow ? Style::BOLD | Style::UNDERLINE : Style::PLAIN);
+            $frame->put($y, 0, Text::clip((isset($line['subsection']) ? '  ' : '').$name, $layout->nameWidth), $selectedRow ? Style::BOLD | Style::UNDERLINE : Style::PLAIN);
 
             if ($layout->descriptionWidth > 0) {
                 $style = $model->hasDescription($name) ? Style::PLAIN : Style::DIM;
@@ -607,7 +611,7 @@ final class MatrixView implements FooterButtons
         }
     }
 
-    /** @param  list<array{header: bool, name: string}>  $lines */
+    /** @param  list<array{header: bool, name: string, subsection?: bool}>  $lines */
     private function position(array $lines, ?string $name): int
     {
         foreach ($lines as $i => $line) {

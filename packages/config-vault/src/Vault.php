@@ -246,7 +246,7 @@ final readonly class Vault
             }
 
             if (isset($seen[$line->name])) {
-                $problems[] = VaultException::invalidFile($document->file(), sprintf('%s has more than one disabled definition', $line->name))->getMessage();
+                $problems[] = VaultException::invalidFile($document->file(), sprintf('%s has more than one disabled definition (line %d)', $line->name, $index + 1))->getMessage();
 
                 continue;
             }
@@ -257,7 +257,7 @@ final readonly class Vault
             try {
                 $entries[$line->name] = $this->toVaultEntry($entry, $document->file());
             } catch (VaultException $e) {
-                $problems[] = $e->getMessage();
+                $problems[] = sprintf('%s (disabled assignment on line %d)', $e->getMessage(), $index + 1);
             }
         }
 
