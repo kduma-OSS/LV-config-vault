@@ -146,6 +146,7 @@
     const changed = previous && (previous.etag !== matrix.layout?.etag ||
       JSON.stringify(previous.document) !== JSON.stringify(matrix.layout?.document));
     state.matrix = matrix;
+    if (matrix.columns.length && !visibleLayers().length) hiddenLayers.delete(matrix.columns[0].id);
     if (!state.tabInitialized) {
       state.tab = projectedLayout().items[0]?.name ?? ALL_SECTIONS;
       state.tabInitialized = true;
@@ -1331,24 +1332,86 @@
     addName.focus();
   }
 
+  // Hidden layers and collapsed environments are view preferences for this page.
+  const hiddenLayers = new Set();
+  const collapsedEnvironments = new Set();
+
+  function visibleLayers() {
+    return state.matrix.columns.filter((col) => !hiddenLayers.has(col.id) &&
+      (!col.variant || !collapsedEnvironments.has(col.env)));
+  }
+
+  function toggleVariants(env) {
+    const base = state.matrix.columns.find((c) => c.env === env && !c.variant);
+    if (collapsedEnvironments.has(env)) collapsedEnvironments.delete(env);
+    else {
+      collapsedEnvironments.add(env);
+      if (base) hiddenLayers.delete(base.id);
+    }
+    renderGrid();
+    document.getElementById('variants-' + env)?.focus();
+  }
+
+  function openColumns() {
+    const boxes = state.matrix.columns.map((c) => {
+      const box = el('input', { type: 'checkbox', checked: !hiddenLayers.has(c.id) });
+      box.addEventListener('change', () => {
+        if (box.checked) {
+          hiddenLayers.delete(c.id);
+          if (c.variant) collapsedEnvironments.delete(c.env);
+        } else {
+          hiddenLayers.add(c.id);
+          if (!visibleLayers().length) {
+            hiddenLayers.delete(c.id);
+            box.checked = true;
+            toast('Keep at least one layer visible.');
+          }
+        }
+        renderGrid();
+      });
+      return el('label', { class: 'layer-choice' }, [box, c.file]);
+    });
+    setModal('Visible layers', boxes);
+  }
+
+  function columnHead(cols) {
+    const upper = el('tr', { class: 'environment-head' }, [
+      el('th', { rowspan: 2, scope: 'col', class: 'description', text: 'Description' }),
+      el('th', { rowspan: 2, scope: 'col', class: 'name', text: 'Variable' }),
+    ]);
+    const lower = el('tr', { class: 'layer-head' });
+    const envs = new Map();
+    for (const col of cols) {
+      const key = col.env;
+      if (!envs.has(key)) envs.set(key, []);
+      envs.get(key).push(col);
+    }
+    for (const [env, members] of envs) {
+      if (env === null) {
+        const col = members[0];
+        upper.append(el('th', { rowspan: 2, scope: 'col', title: col.reason || col.file,
+          text: 'Default' + (!col.editable ? ' · read-only' : !col.exists ? ' · new' : '') }));
+        continue;
+      }
+      const variants = state.matrix.columns.some((c) => c.env === env && c.variant);
+      const group = el('th', { scope: 'colgroup', colspan: members.length });
+      if (variants) {
+        const collapsed = collapsedEnvironments.has(env);
+        group.append(el('button', { id: 'variants-' + env, type: 'button', class: 'env-toggle', text: env + (collapsed ? ' ▸' : ' ▾'),
+          'aria-expanded': String(!collapsed), 'aria-label': (collapsed ? 'Expand ' : 'Collapse ') + env + ' variants', on: { click: () => toggleVariants(env) } }));
+      } else group.textContent = env;
+      upper.append(group);
+      for (const col of members) {
+        lower.append(el('th', { scope: 'col', title: col.reason || col.file, text: (col.variant || 'Base') + (!col.editable ? ' · read-only' : !col.exists ? ' · new' : '') }));
+      }
+    }
+    return el('thead', {}, [upper, lower]);
+  }
   function renderGrid() {
     if (ownReveal) ownReveal = false;
     else hideReveal(false);
     const table = $('grid');
-    const cols = state.matrix.columns;
-    const head = el('tr', {}, [el('th', { scope: 'col', class: 'name', text: 'Variable' })]);
-    head.prepend(el('th', { scope: 'col', class: 'description', text: 'Description' }));
-    for (const col of cols) {
-      const flags = [];
-      if (!col.editable) flags.push(el('span', { class: 'col-flag', text: ' read-only', title: col.reason || 'This column cannot be edited' }));
-      else if (!col.exists) flags.push(el('span', { class: 'col-flag', text: ' (new file)', title: 'The file does not exist yet and will be created' }));
-      head.append(el('th', { scope: 'col', title: col.reason || col.file }, [
-        el('span', { class: 'col-label', text: colLabel(col) }),
-        ...flags,
-        el('span', { class: 'col-file', text: col.file }),
-      ]));
-    }
-
+    const cols = visibleLayers();
     const body = el('tbody');
     const needle = state.filter.trim().toLowerCase();
     const filtering = Boolean(needle || state.missingIn || state.disabledOnly);
@@ -1386,11 +1449,11 @@
       const byKey = new Map(inGroup.map((row) => [row.name, row]));
       for (const item of group.items) {
         if (item.key) {
-          if (byKey.has(item.key)) { body.append(renderRow(byKey.get(item.key))); shown++; }
+          if (byKey.has(item.key)) { body.append(renderRow(byKey.get(item.key), cols)); shown++; }
         } else if (item.group) {
           const members = item.items.map((entry) => byKey.get(entry.key)).filter(Boolean);
           if (!filtering || members.length) body.append(renderGroupHeader(item.group, 2, item.id, colspan));
-          for (const row of members) { body.append(renderRow(row)); shown++; }
+          for (const row of members) { body.append(renderRow(row, cols)); shown++; }
           if (!filtering) appendGroupAction(body.lastElementChild, item.id, item.group);
         }
       }
@@ -1399,13 +1462,13 @@
     if (unassigned && (tab === ALL_SECTIONS || tab === null)) {
       const free = matching(null);
       if (!filtering || free.length) body.append(renderGroupHeader('Unassigned', 1, null, colspan));
-      for (const row of free) { body.append(renderRow(row)); shown++; }
+      for (const row of free) { body.append(renderRow(row, cols)); shown++; }
       if (!filtering) appendGroupAction(body.lastElementChild, null, 'Unassigned');
     }
     if (!shown && (filtering || !all.length)) {
       body.append(el('tr', {}, [el('td', { colspan, class: 'hint', text: filtering && all.length ? 'No variables match the filters.' : 'No variables yet. Use Add variable to create one.' })]));
     }
-    table.replaceChildren(el('thead', {}, [head]), body);
+    table.replaceChildren(columnHead(cols), body);
   }
 
   function effectiveDefinition(row, columnId) {
@@ -1490,7 +1553,7 @@
     col.focus();
   }
 
-  function renderRow(row) {
+  function renderRow(row, cols) {
     const tr = el('tr');
     const name = el('th', { scope: 'row', class: 'name' + (row.subsection ? ' subsection-member' : '') + (row.isNew ? ' is-new' : ''), title: row.name });
     const options = [];
@@ -1534,7 +1597,7 @@
     appendDescriptionDestination(full, row);
     name.append(compact);
     tr.append(el('td', { class: 'description' + (hint ? ' hint' : ''), title: description }, [full]), name);
-    for (const col of state.matrix.columns) tr.append(renderCell(col, row));
+    for (const col of cols) tr.append(renderCell(col, row));
     return tr;
   }
 
@@ -2059,6 +2122,7 @@
     });
     $('vault-menu').replaceChildren(actionMenu('Vault menu', [
       btn('Layout…', 'Manage vault layout', () => state.matrix.layout?.writable ? openLayout() : openSections()),
+      btn('Visible layers…', 'Choose visible layers', openColumns),
       btn('Export CSV', 'Export CSV', () => guarded(exportCsv)),
       btn('Quit', 'Quit editor', () => guarded(quit)),
     ], 'Menu'));

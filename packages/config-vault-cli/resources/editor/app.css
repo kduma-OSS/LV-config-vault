@@ -247,3 +247,9 @@ td:hover .menu-trigger, th:hover .menu-trigger, .grid :focus-within > .action-me
   .grid .name-line, .grid .cell { min-height: 18px; }
   .grid .menu-trigger { height: 18px; }
 }
+
+.grid thead .environment-head th { height: 25px; }
+.grid thead .layer-head th { top: 25px; }
+.grid thead .layer-head th:first-child { left: auto; min-width: 130px; z-index: 3; }
+.env-toggle { padding: 0; border: 0; background: transparent; font-weight: 600; }
+.layer-choice { display: block; padding: 3px 0; }
