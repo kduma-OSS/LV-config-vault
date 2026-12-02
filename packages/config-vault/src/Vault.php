@@ -10,6 +10,7 @@ use Dotenv\Parser\Parser;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\LineKind;
 use KDuma\ConfigVault\Layout\Layout;
+use KDuma\ConfigVault\Structure\VaultStructure;
 
 final readonly class Vault
 {
@@ -74,6 +75,12 @@ final readonly class Vault
     public function exists(): bool
     {
         return (glob($this->directory.'/*.env') ?: []) !== [] || (glob($this->directory.'/*.public.key') ?: []) !== [];
+    }
+
+    /** The structure (sections, notes, key order, descriptions) merged from every layer file. */
+    public function structure(): VaultStructure
+    {
+        return VaultStructure::read($this);
     }
 
     public const string LAYOUT_FILE = 'layout.json';

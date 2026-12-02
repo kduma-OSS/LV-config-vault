@@ -1,0 +1,489 @@
+<?php
+
+declare(strict_types=1);
+
+namespace KDuma\ConfigVault\Structure;
+
+use KDuma\ConfigVault\AtomicFile;
+use KDuma\ConfigVault\Layer\CommentText;
+use KDuma\ConfigVault\Layer\InlineComment;
+use KDuma\ConfigVault\Layer\LayerBlock;
+use KDuma\ConfigVault\Layer\LayerDocument;
+use KDuma\ConfigVault\Layer\LayerLine;
+use KDuma\ConfigVault\Layer\LineKind;
+use KDuma\ConfigVault\Layout\Layout;
+use KDuma\ConfigVault\Vault;
+use KDuma\ConfigVault\VaultException;
+
+/**
+ * Renders layer files in the canonical form of a structure document (see {@see VaultStructure::document()}): headers as
+ * banners, notes under them, descriptions above the entries, entries in the canonical order.
+ *
+ * Entry lines are reused byte for byte (encrypted values are opaque), only a layer note may be added to or removed from
+ * them (see "migration" below). No line is ever dropped except the header, note and description lines, which are
+ * rewritten from the document. Every rendered layer is verified: the same values, the same non-structural lines, the
+ * canonical structure when parsed again, and the same bytes when rendered a second time.
+ *
+ * Free comment lines (comments that are neither notes nor descriptions) stay in front of the entry they were above, or at
+ * the end of their group; the comment block at the top of a file stays on top.
+ *
+ * Migration: a comment above a key that differs from the description (and from the description the layers had before)
+ * becomes the layer note of the key if it is a single line and the key has no note, else {@see StructureConflict} is
+ * thrown. A layer note identical to the description of a key that has no description above it in this file is the
+ * legacy form of a description: it moves above the key.
+ */
+final class StructureWriter
+{
+    private const int WIDTH = 60;
+
+    /**
+     * @param  array<string, mixed>  $document  see VaultStructure::document()
+     * @param  ?array<string, string>  $current  key => description the layers had before the document was edited (default: the document's own)
+     *
+     * @throws VaultException
+     * @throws StructureConflict
+     */
+    public function render(LayerDocument $layer, array $document, ?array $current = null): string
+    {
+        $plan = $this->plan($document);
+        $output = $this->emit($layer, $plan, $current, $expected);
+        $this->verify($layer, $output, $expected, $plan);
+
+        return $output;
+    }
+
+    /**
+     * Every layer of the vault (default.env included, created when missing) rendered for the document.
+     *
+     * @param  array<string, mixed>  $document
+     * @return array<string, string> path => content, only for the files whose content would change
+     *
+     * @throws VaultException
+     */
+    public function renderAll(Vault $vault, array $document): array
+    {
+        $structure = VaultStructure::read($vault);
+
+        if (! $structure->writable()) {
+            throw new VaultException('Vault: the structure is read-only: '.$structure->reason());
+        }
+
+        $paths = array_values(array_unique([$vault->defaultPath(), ...VaultStructure::layerPaths($vault)]));
+        $rendered = [];
+
+        foreach ($paths as $path) {
+            $layer = LayerDocument::read($path);
+            $content = $this->render($layer, $document, $structure->descriptions());
+
+            if ($content !== $layer->content() || ! is_file($path)) {
+                $rendered[$path] = $content;
+            }
+        }
+
+        return $rendered;
+    }
+
+    /**
+     * Renders and writes every layer: all files are staged first, then replaced one after another.
+     *
+     * @param  array<string, mixed>  $document
+     * @return list<string> the files written
+     *
+     * @throws VaultException
+     */
+    public function write(Vault $vault, array $document): array
+    {
+        $staged = [];
+        $written = [];
+
+        try {
+            foreach ($this->renderAll($vault, $document) as $path => $content) {
+                $staged[$path] = AtomicFile::stage($path, $content, is_file($path) ? null : 0644);
+            }
+
+            foreach ($staged as $path => $tmp) {
+                AtomicFile::commit($tmp, $path);
+                unset($staged[$path]);
+                $written[] = $path;
+            }
+        } finally {
+            array_map(AtomicFile::discard(...), $staged);
+        }
+
+        return $written;
+    }
+
+    /**
+     * @param  array<string, mixed>  $document
+     * @return array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>}
+     */
+    private function plan(array $document): array
+    {
+        $layout = Layout::parse($document);
+
+        if ($layout->reason !== null) {
+            throw new VaultException('Vault: the structure document is invalid: '.$layout->reason);
+        }
+
+        $groups = [['section' => null, 'subsection' => null, 'note' => null, 'keys' => []]];
+        $descriptions = [];
+        $home = [];
+        $add = static function (int $group, array $item) use (&$groups, &$descriptions, &$home): void {
+            $groups[$group]['keys'][] = $item['key'];
+            $home[$item['key']] = $group;
+            $descriptions[$item['key']] = CommentText::description($item['description'] ?? null);
+        };
+
+        foreach ($layout->document['sections'] as $section) {
+            if ($section['name'] === LayerDocument::UNASSIGNED) {
+                foreach ($section['items'] as $item) {
+                    if (! isset($item['key'])) {
+                        throw new VaultException(sprintf('Vault: "%s" cannot have subsections.', LayerDocument::UNASSIGNED));
+                    }
+                    $add(0, $item);
+                }
+
+                continue;
+            }
+
+            $groups[] = ['section' => $section['name'], 'subsection' => null, 'note' => $section['note'] ?? null, 'keys' => []];
+            $index = array_key_last($groups);
+
+            foreach (array_filter($section['items'], static fn (array $item): bool => isset($item['key'])) as $item) {
+                $add($index, $item);
+            }
+
+            foreach (array_filter($section['items'], static fn (array $item): bool => isset($item['group'])) as $item) {
+                $groups[] = ['section' => $section['name'], 'subsection' => $item['group'], 'note' => $item['note'] ?? null, 'keys' => []];
+
+                foreach ($item['items'] as $child) {
+                    $add(array_key_last($groups), $child);
+                }
+            }
+        }
+
+        return ['groups' => $groups, 'descriptions' => $descriptions, 'home' => $home];
+    }
+
+    /**
+     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>}  $plan
+     * @param  ?array<string, string>  $current
+     * @param  list<array{0: ?string, 1: ?string, 2: ?string, 3: list<array{0: string, 1: ?string}>}>|null  $expected
+     *
+     * @param-out list<array{0: ?string, 1: ?string, 2: ?string, 3: list<array{0: string, 1: ?string}>}>  $expected
+     */
+    private function emit(LayerDocument $layer, array $plan, ?array $current, ?array &$expected): string
+    {
+        $file = $layer->file();
+
+        if (($reason = $layer->structureReason()) !== null) {
+            throw VaultException::invalidFile($file, 'the structure is read-only: '.$reason);
+        }
+
+        $isDefault = $file === 'default.env';
+        $ending = $layer->lineEnding();
+        $blocks = [];
+        $sources = [];
+
+        foreach ($layer->groups() as $source) {
+            $sources[$this->identity($source->section, $source->subsection)] = $source;
+
+            foreach ($source->blocks as $block) {
+                if (! isset($plan['home'][$block->key])) {
+                    throw VaultException::invalidFile($file, sprintf('%s is not part of the structure', $block->key));
+                }
+                $blocks[$block->key] = $block;
+            }
+        }
+
+        $known = [];
+
+        foreach ($plan['groups'] as $group) {
+            $known[$this->identity($group['section'], $group['subsection'])] = true;
+        }
+
+        foreach ($sources as $identity => $source) {
+            if ($source->trailingFree !== [] && ! isset($known[$identity])) {
+                throw VaultException::invalidFile($file, sprintf('"%s" has comments of its own and cannot be removed', (string) $source->name()));
+            }
+        }
+
+        $out = [];
+        $expected = [];
+        foreach ($layer->preamble() as $index) {
+            $out[] = $layer->lines()[$index]->text;
+        }
+
+        $filled = []; // sections that have content in a subsection need their own header
+
+        foreach ($plan['groups'] as $group) {
+            $source = $sources[$this->identity($group['section'], $group['subsection'])] ?? null;
+
+            if ($group['subsection'] !== null && ($source !== null && $source->trailingFree !== [] || array_any($group['keys'], static fn (string $key): bool => isset($blocks[$key])))) {
+                $filled[(string) $group['section']] = true;
+            }
+        }
+
+        foreach ($plan['groups'] as $number => $group) {
+            $source = $sources[$this->identity($group['section'], $group['subsection'])] ?? null;
+            $keys = array_values(array_filter($group['keys'], static fn (string $key): bool => isset($blocks[$key])));
+            $free = $source === null ? [] : $source->trailingFree;
+
+            if ($keys === [] && $free === [] && ($number === 0 || ! $isDefault) && ! ($group['subsection'] === null && isset($filled[(string) $group['section']]))) {
+                continue;
+            }
+
+            if ($number === 0) {
+                if ($layer->preamble() !== []) {
+                    $this->blank($out, $ending, 1);
+                }
+            } else {
+                $this->blank($out, $ending, $group['subsection'] === null ? 2 : 1);
+
+                foreach ($this->banner((string) ($group['subsection'] ?? $group['section']), $group['subsection'] === null) as $line) {
+                    $out[] = $line.$ending;
+                }
+
+                if ($group['note'] !== null) {
+                    foreach (explode("\n", $group['note']) as $text) {
+                        $out[] = CommentText::render($text).$ending;
+                    }
+                    $out[] = $ending;
+                }
+            }
+
+            $items = [];
+            $firstRuns = $group['note'] === null && $number !== 0;
+
+            foreach ($keys as $key) {
+                $block = $blocks[$key];
+                [$description, $entryLine] = $this->resolve($layer, $block, $plan['descriptions'][$key] ?? null, $current);
+
+                foreach ($block->free as $position => $run) {
+                    if ($firstRuns) {
+                        $this->blank($out, $ending, 1);
+                    }
+                    $firstRuns = false;
+
+                    foreach ($run as $index) {
+                        $out[] = $layer->lines()[$index]->text;
+                    }
+
+                    if ($position < count($block->free) - 1 || ! LayerDocument::isCommentedVariable($layer->lineBody(array_last($run)))) {
+                        $this->blank($out, $ending, 1);
+                    }
+                }
+                $firstRuns = false;
+
+                foreach ($description === null ? [] : explode("\n", $description) as $text) {
+                    $out[] = CommentText::render($text).$ending;
+                }
+                $out[] = $entryLine;
+                $items[] = [$key, $description];
+            }
+
+            foreach ($free as $position => $run) {
+                if ($firstRuns) {
+                    $this->blank($out, $ending, 1);
+                }
+                $firstRuns = false;
+
+                if ($position > 0) {
+                    $this->blank($out, $ending, 1);
+                }
+
+                foreach ($run as $index) {
+                    $out[] = $layer->lines()[$index]->text;
+                }
+            }
+
+            if ($number !== 0 || $items !== []) {
+                $expected[] = [$group['section'], $group['subsection'], $group['note'], $items];
+            }
+        }
+
+        foreach ($out as $position => $line) {
+            if ($position < count($out) - 1 && ! str_ends_with($line, "\n") && ! str_ends_with($line, "\r")) {
+                $out[$position] = $line.$ending;
+            }
+        }
+
+        return implode('', $out);
+    }
+
+    /**
+     * Pads the lines with blank ones until it ends with that many (nothing before the first line).
+     *
+     * @param  list<string>  $out
+     */
+    private function blank(array &$out, string $ending, int $count): void
+    {
+        if ($out === []) {
+            return;
+        }
+
+        $have = 0;
+
+        for ($i = count($out) - 1; $i >= 0 && trim($out[$i]) === ''; $i--) {
+            $have++;
+        }
+
+        for (; $have < $count; $have++) {
+            $out[] = $ending;
+        }
+    }
+
+    /**
+     * The description to write above a key and its (possibly rewritten) entry line.
+     *
+     * @param  ?array<string, string>  $current
+     * @return array{0: ?string, 1: string}
+     */
+    private function resolve(LayerDocument $layer, LayerBlock $block, ?string $target, ?array $current): array
+    {
+        $own = CommentText::normalise($layer->description($block));
+        $inline = $layer->inlineNote($block);
+        $before = $current === null ? $target : CommentText::normalise($current[$block->key] ?? null);
+        $note = $inline;
+
+        if ($own !== null && $own !== $target && $own !== $before) { // this layer drifted from the others
+            $single = ! str_contains($own, "\n");
+
+            try {
+                $valid = $single && CommentText::prepare($own) === $own;
+            } catch (VaultException) {
+                $valid = false;
+            }
+
+            if (! $valid || $inline !== null) {
+                throw new StructureConflict($block->key, $layer->file());
+            }
+            $note = $own;
+        } elseif ($own === null && $inline !== null && $inline === $target) { // a legacy inline description moves above the key
+            $note = null;
+        }
+
+        $line = $layer->lines()[$block->line]->text;
+
+        if ($note !== $inline) {
+            $ending = preg_match('/(\r\n|\n|\r)\z/', $line, $m) === 1 ? $m[1] : '';
+            $body = substr($line, 0, strlen($line) - strlen($ending));
+            $prefix = $block->active ? '' : LayerDocument::DISABLED_PREFIX;
+            [$head] = InlineComment::split(substr($body, strlen($prefix)));
+            $line = $prefix.($note === null ? $head : rtrim($head).' # '.$note).$ending;
+        }
+
+        return [$target, $line];
+    }
+
+    /**
+     * @param  list<array{0: ?string, 1: ?string, 2: ?string, 3: list<array{0: string, 1: ?string}>}>  $expected
+     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>}  $plan
+     */
+    private function verify(LayerDocument $layer, string $output, array $expected, array $plan): void
+    {
+        $file = $layer->file();
+        $fail = static fn (string $what): never => throw VaultException::invalidFile($file, 'the rewritten structure is not safe to write ('.$what.')');
+        $parsed = LayerDocument::parse($file, $output);
+
+        if ($parsed->structureReason() !== null) {
+            $fail('it does not parse as a structure');
+        }
+
+        if ($this->signatures($layer->content()) !== $this->signatures($output)) {
+            $fail('the values would change');
+        }
+
+        if ($this->kept($layer) !== $this->kept($parsed)) {
+            $fail('a line would be lost or changed');
+        }
+
+        if ($this->shape($parsed) !== $expected) {
+            $fail('it does not read back as the requested structure');
+        }
+
+        if ($this->emitAgain($parsed, $plan) !== $output) {
+            $fail('it is not stable');
+        }
+    }
+
+    /** @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>}  $plan */
+    private function emitAgain(LayerDocument $parsed, array $plan): string
+    {
+        return $this->emit($parsed, $plan, null, $unused);
+    }
+
+    /** @return array<string, array{0: string, 1: list<int>}> */
+    private function signatures(#[\SensitiveParameter] string $content): array
+    {
+        $map = [];
+
+        foreach (InlineComment::signatures($content) ?? [] as [$name, $chars, $vars]) {
+            $map[$name] = [$chars, $vars];
+        }
+        ksort($map);
+
+        return $map;
+    }
+
+    /**
+     * What a rewrite must keep: the entry lines (without a layer note) and the free comment lines, as a sorted list.
+     *
+     * @return list<string>
+     */
+    private function kept(LayerDocument $document): array
+    {
+        $kept = [];
+
+        foreach ($document->lines() as $index => $line) {
+            $body = $document->lineBody($index);
+
+            if ($line->kind === LineKind::Entry) {
+                $kept[] = 'E:'.InlineComment::split($body)[0];
+            } elseif ($line->kind === LineKind::Disabled && $line->name !== null && $line->role !== LayerLine::ROLE_FREE) {
+                $kept[] = 'D:'.InlineComment::split(substr($body, strlen(LayerDocument::DISABLED_PREFIX)))[0];
+            } elseif ($line->role === LayerLine::ROLE_FREE || $line->role === LayerLine::ROLE_PREAMBLE) {
+                $kept[] = 'F:'.$body;
+            }
+        }
+        sort($kept);
+
+        return $kept;
+    }
+
+    /** @return list<array{0: ?string, 1: ?string, 2: ?string, 3: list<array{0: string, 1: ?string}>}> */
+    private function shape(LayerDocument $document): array
+    {
+        $shape = [];
+
+        foreach ($document->groups() as $group) {
+            $items = array_map(static fn (LayerBlock $block): array => [$block->key, $document->description($block)], $group->blocks);
+
+            if (! $group->isUnassigned() || $items !== []) {
+                $shape[] = [$group->section, $group->subsection, $group->isUnassigned() ? null : $document->note($group), $items];
+            }
+        }
+
+        return $shape;
+    }
+
+    private function identity(?string $section, ?string $subsection): string
+    {
+        return $section === null ? '' : $section."\0".($subsection ?? "\1");
+    }
+
+    /**
+     * The lines of a header banner: 5 lines for a section, 3 for a subsection, each 60 characters wide, the title centred.
+     *
+     * @return list<string>
+     */
+    public function banner(string $title, bool $section): array
+    {
+        $full = str_repeat('#', self::WIDTH);
+        $space = max(6, self::WIDTH - mb_strlen($title) - 2);
+        $left = intdiv($space, 2);
+        $line = str_repeat('#', $left).' '.$title.' '.str_repeat('#', $space - $left);
+
+        return $section ? [$full, $full, $line, $full, $full] : [$full, $line, $full];
+    }
+}

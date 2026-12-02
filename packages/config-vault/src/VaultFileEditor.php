@@ -12,6 +12,7 @@ use KDuma\ConfigVault\Layer\ConvertCommentedKey;
 use KDuma\ConfigVault\Layer\DisableKey;
 use KDuma\ConfigVault\Layer\EnableKey;
 use KDuma\ConfigVault\Layer\InlineComment;
+use KDuma\ConfigVault\Layer\LayerBlock;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\LayerEdit;
 use KDuma\ConfigVault\Layer\LineKind;
@@ -21,6 +22,8 @@ use KDuma\ConfigVault\Layer\RemoveDisabled;
 use KDuma\ConfigVault\Layer\RemoveKey;
 use KDuma\ConfigVault\Layer\RemoveSection;
 use KDuma\ConfigVault\Layer\SetComment;
+use KDuma\ConfigVault\Layer\SetDescription;
+use KDuma\ConfigVault\Layer\SetNote;
 use KDuma\ConfigVault\Layer\SetValue;
 use KDuma\ConfigVault\Layer\ValueMode;
 
@@ -181,6 +184,8 @@ final class VaultFileEditor
                 $edit instanceof DisableKey, $edit instanceof EnableKey, $edit instanceof RemoveDisabled, $edit instanceof ConvertCommentedKey => $this->applyDisabledEdit($current, $lines, $expected, $edit),
                 $edit instanceof SetValue => $this->applySet($current, $lines, $expected, $edit, $ending),
                 $edit instanceof SetComment => $this->applySetComment($current, $lines, $edit, $ending),
+                $edit instanceof SetDescription => $this->applySetDescription($current, $lines, $edit, $ending),
+                $edit instanceof SetNote => $this->applySetNote($current, $lines, $edit),
                 $edit instanceof RemoveKey => $this->applyRemoveKey($current, $lines, $expected, $edit),
                 $edit instanceof AddSection => $this->applyAddSection($current, $lines, $edit, $ending),
                 $edit instanceof RemoveSection => $this->applyRemoveSection($current, $lines, $edit),
@@ -308,14 +313,14 @@ final class VaultFileEditor
             }
             $this->insertLines($lines, $index, [$newLine.$ending], $ending);
 
-            if ($edit->position?->kind === PositionKind::Start && $this->startsWithSection($doc, $index)) {
+            if ($edit->position?->kind === PositionKind::Start && $this->startsWithHeader($doc, $index)) {
                 $this->insertLines($lines, $index + 1, [$ending], $ending); // keep the section header visually apart
             }
 
             $after = LayerDocument::parse($file, implode('', $lines));
             $landed = $after->lines()[$index] ?? null;
 
-            if ($landed === null || $landed->kind !== LineKind::Entry || $landed->name !== $key || $landed->section !== $section) {
+            if ($landed === null || $landed->kind !== LineKind::Entry || $landed->name !== $key || $landed->section !== $section || ($edit->position?->kind === PositionKind::InSection && $landed->subsection !== null)) {
                 throw VaultException::invalidFile($file, sprintf('%s did not land in the requested place', $key));
             }
         }
@@ -402,6 +407,103 @@ final class VaultFileEditor
     }
 
     /**
+     * Replaces the description (the comment lines directly above the entry) of a key; the layer note of the entry line stays.
+     *
+     * @param  array<int, string>  $lines
+     *
+     * @param-out array<int, string>  $lines
+     */
+    private function applySetDescription(LayerDocument $doc, array &$lines, SetDescription $edit, string $ending): void
+    {
+        $key = $edit->key;
+        $file = $doc->file();
+        $this->assertKey($key);
+        $description = CommentText::description($edit->description);
+        $block = $this->keyBlock($doc, $key);
+
+        if ($block === null) {
+            throw VaultException::invalidFile($file, sprintf('%s is not defined', $key));
+        }
+
+        if ($doc->description($block) === $description) {
+            return; // nothing to change, the text stays as it was written
+        }
+
+        $new = [];
+
+        foreach ($description === null ? [] : explode("\n", $description) as $text) {
+            $new[] = CommentText::render($text).$ending;
+        }
+
+        $first = $block->descriptionLines === [] ? $block->line : $block->descriptionLines[0];
+        array_splice($lines, $first, $block->line - $first, $new);
+
+        $after = LayerDocument::parse($file, implode('', $lines));
+        $landed = $this->keyBlock($after, $key);
+
+        if ($landed === null || $after->description($landed) !== $description) {
+            throw VaultException::invalidFile($file, sprintf('the description of %s does not survive a round trip', $key));
+        }
+    }
+
+    /**
+     * Replaces the layer note (the trailing comment of the entry line) of a key; the description above it stays.
+     *
+     * @param  array<int, string>  $lines
+     *
+     * @param-out array<int, string>  $lines
+     */
+    private function applySetNote(LayerDocument $doc, array &$lines, SetNote $edit): void
+    {
+        $key = $edit->key;
+        $file = $doc->file();
+        $this->assertKey($key);
+        $note = CommentText::prepare($edit->note);
+        $block = $this->keyBlock($doc, $key);
+
+        if ($block === null) {
+            throw VaultException::invalidFile($file, sprintf('%s is not defined', $key));
+        }
+
+        if ($note !== null && str_contains($note, "\n")) {
+            throw new VaultException('Vault: a layer note must be a single line.');
+        }
+
+        if ($doc->inlineNote($block) === $note) {
+            return;
+        }
+
+        $line = $lines[$block->line];
+        $ending = $this->ending($line);
+        $body = substr($line, 0, strlen($line) - strlen($ending));
+        $prefix = $block->active ? '' : LayerDocument::DISABLED_PREFIX;
+        [$head] = InlineComment::split(substr($body, strlen($prefix)));
+        $lines[$block->line] = $prefix.($note === null ? $head : rtrim($head).' # '.$note).$ending;
+
+        $landed = $this->keyBlock(LayerDocument::parse($file, implode('', $lines)), $key);
+
+        if ($landed === null || LayerDocument::parse($file, implode('', $lines))->inlineNote($landed) !== $note) {
+            throw VaultException::invalidFile($file, sprintf('the note of %s does not survive a dotenv round trip', $key));
+        }
+    }
+
+    /** The active definition of a key (the last one when it is repeated), else its disabled one. */
+    private function keyBlock(LayerDocument $doc, string $key): ?LayerBlock
+    {
+        $found = null;
+
+        foreach ($doc->groups() as $group) {
+            foreach ($group->blocks as $block) {
+                if ($block->key === $key && ($found === null || $block->active || ! $found->active)) {
+                    $found = $block;
+                }
+            }
+        }
+
+        return $found;
+    }
+
+    /**
      * @param  array<int, string>  $lines
      *
      * @param-out array<int, string>  $lines
@@ -448,7 +550,16 @@ final class VaultFileEditor
             throw VaultException::invalidFile($doc->file(), sprintf('section "%s" still has entries', $edit->name));
         }
 
-        unset($lines[$index]);
+        $group = array_find($doc->groups(), static fn ($group): bool => $group->headerStart === $index);
+        $last = $group === null ? $index : max($group->headerEnd ?? $index, ...($group->noteLines ?: [$index]));
+
+        if ($group !== null && $group->noteLines !== [] && ($doc->lines()[$last + 1]->kind ?? null) === LineKind::Blank) {
+            $last++; // the blank line that ends the note
+        }
+
+        for ($at = $index; $at <= $last; $at++) {
+            unset($lines[$at]);
+        }
 
         if ($index > 0 && $doc->lines()[$index - 1]->kind === LineKind::Blank) {
             unset($lines[$index - 1]);
@@ -466,8 +577,8 @@ final class VaultFileEditor
         return $index;
     }
 
-    /** Whether the first non-comment line at or after the index is a section header. */
-    private function startsWithSection(LayerDocument $doc, int $index): bool
+    /** Whether the first non-comment line at or after the index is a header. */
+    private function startsWithHeader(LayerDocument $doc, int $index): bool
     {
         $lines = $doc->lines();
 
@@ -475,7 +586,7 @@ final class VaultFileEditor
             $index++;
         }
 
-        return isset($lines[$index]) && $lines[$index]->kind === LineKind::Section;
+        return isset($lines[$index]) && $lines[$index]->isHeader();
     }
 
     /**
@@ -528,8 +639,14 @@ final class VaultFileEditor
             case PositionKind::End:
                 return [$end, $end === 0 ? null : $lines[$end - 1]->section];
             case PositionKind::Start:
+                $from = $doc->preamble() === [] ? 0 : array_last($doc->preamble()) + 1; // the preamble stays on top
+
                 foreach ($lines as $index => $line) {
-                    if ($line->kind === LineKind::Section) {
+                    if ($index < $from || ($index === $from && $line->kind === LineKind::Blank && $from > 0)) {
+                        continue;
+                    }
+
+                    if ($line->isHeader()) {
                         return [$this->withComments($doc, $index), null];
                     }
 
@@ -546,10 +663,20 @@ final class VaultFileEditor
             case PositionKind::InSection:
                 $name = (string) $position->target;
                 $index = $this->sectionLine($doc, $name);
+                $group = array_find($doc->groups(), static fn ($group): bool => $group->headerStart === $index);
+                $index = $group === null ? $index : ($group->headerEnd ?? $index);
 
-                foreach ($lines as $i => $line) {
-                    if (($line->kind === LineKind::Entry || $line->kind === LineKind::Disabled) && $line->section === $name) {
+                foreach ($lines as $i => $line) { // the keys of the section itself come before its subsections
+                    if (($line->kind === LineKind::Entry || $line->kind === LineKind::Disabled) && $line->section === $name && $line->subsection === null) {
                         $index = $i;
+                    }
+                }
+
+                if ($group !== null && $group->noteLines !== [] && $index <= array_last($group->noteLines)) {
+                    $index = array_last($group->noteLines);
+
+                    if (($lines[$index + 1]->kind ?? null) === LineKind::Blank) {
+                        $index++;
                     }
                 }
 

@@ -133,20 +133,44 @@ final readonly class Layout
             }
             $name = trim($name);
             $names[$name] = true;
-            $unknown = $unknown || array_diff(array_keys($item), [$field, 'items']) !== [];
-            $result[] = [$field => $name, 'items' => self::groups($item['items'] ?? null, $field === 'name' ? 'group' : '', $keys, $unknown)];
+            $unknown = $unknown || array_diff(array_keys($item), [$field, 'items', 'note']) !== [];
+            $group = [$field => $name];
+
+            if (array_key_exists('note', $item)) {
+                $note = self::validateNote($item['note']);
+
+                if ($note !== null) {
+                    $group['note'] = $note;
+                }
+            }
+            $result[] = $group + ['items' => self::groups($item['items'] ?? null, $field === 'name' ? 'group' : '', $keys, $unknown)];
         }
 
         return $result;
     }
 
+    /** A description of a key: several lines allowed, the limits of {@see CommentText}. */
     public static function validateDescription(mixed $description): void
     {
-        if (! is_string($description) || ! mb_check_encoding($description, 'UTF-8') || mb_strlen($description) > 500 || preg_match('/[\p{Cc}\p{Zl}\p{Zp}]/u', $description) !== 0) {
-            throw new VaultException('Layout contains an invalid description. Use one line of at most 500 characters.');
+        if (! is_string($description) || ! mb_check_encoding($description, 'UTF-8')) {
+            throw new VaultException('Layout contains an invalid description.');
         }
 
-        CommentText::validate($description);
+        CommentText::validate($description, true);
+    }
+
+    /**
+     * A note of a section or group (Markdown text, several lines allowed, the limits of {@see CommentText}).
+     *
+     * @return ?string the normalised note, null when it is empty
+     */
+    public static function validateNote(mixed $note): ?string
+    {
+        if (! is_string($note) || ! mb_check_encoding($note, 'UTF-8')) {
+            throw new VaultException('Layout contains an invalid note.');
+        }
+
+        return CommentText::note($note);
     }
 
     /** @return array<string,array{section:string,subsection:?string,description:?string}> */
@@ -187,10 +211,10 @@ final readonly class Layout
                     $items[] = '        '.$encode($item);
                 } else {
                     $children = array_map(static fn (array $entry): string => '          '.$encode($entry), $item['items']);
-                    $items[] = '        {"group": '.$encode($item['group']).', "items": ['.($children === [] ? ']}' : "\n".implode(",\n", $children)."\n        ]}");
+                    $items[] = '        {"group": '.$encode($item['group']).(isset($item['note']) ? ', "note": '.$encode($item['note']) : '').', "items": ['.($children === [] ? ']}' : "\n".implode(",\n", $children)."\n        ]}");
                 }
             }
-            $sections[] = '    {"name": '.$encode($section['name']).', "items": ['.($items === [] ? ']}' : "\n".implode(",\n", $items)."\n    ]}");
+            $sections[] = '    {"name": '.$encode($section['name']).(isset($section['note']) ? ', "note": '.$encode($section['note']) : '').', "items": ['.($items === [] ? ']}' : "\n".implode(",\n", $items)."\n    ]}");
         }
 
         return "{\n  \"version\": 1,\n  \"sections\": [".($sections === [] ? "]\n}\n" : "\n".implode(",\n", $sections)."\n  ]\n}\n");

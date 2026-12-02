@@ -9,8 +9,11 @@ use KDuma\ConfigVault\Layer\DisableKey;
 use KDuma\ConfigVault\Layer\EnableKey;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\SetComment;
+use KDuma\ConfigVault\Layer\SetDescription;
+use KDuma\ConfigVault\Layer\SetNote;
 use KDuma\ConfigVault\Layer\SetValue;
 use KDuma\ConfigVault\Layer\ValueMode;
+use KDuma\ConfigVault\Structure\VaultStructure;
 
 /**
  * Sets values in a layer file: name rules, plain vs. encrypted, overlap with other layers.
@@ -109,6 +112,102 @@ final readonly class VaultWriter
         $this->editor->apply($path, [new SetComment($name, CommentText::prepare($comment))]);
 
         return $path;
+    }
+
+    /**
+     * Sets the shared description of a key in every layer file that defines it (also as a disabled definition), so the
+     * layers stay in sync (null or empty removes it). Values, layer notes and the other lines are not touched; no private
+     * key is needed. All files are checked before the first one is replaced.
+     *
+     * @return list<string> the layer files changed
+     *
+     * @throws VaultException when no layer defines the key or a layer that does cannot be edited
+     */
+    public function describe(string $name, ?string $description): array
+    {
+        $description = CommentText::description($description);
+        $rendered = [];
+        $found = false;
+
+        foreach ($this->layerFiles() as $path) {
+            $document = LayerDocument::read($path);
+
+            if (! array_any($document->groups(), static fn ($group): bool => array_any($group->blocks, static fn ($block): bool => $block->key === $name))) {
+                continue;
+            }
+            $found = true;
+            $content = $this->editor->renderEdits($path, [new SetDescription($name, $description)]);
+
+            if ($content !== $document->content()) {
+                $rendered[$path] = $content;
+            }
+        }
+
+        if (! $found) {
+            throw VaultException::invalidFile('vault', sprintf('%s is not defined in any layer', $name));
+        }
+
+        return $this->replace($rendered);
+    }
+
+    /**
+     * Sets the layer note (the trailing "# note", one line) of a key in one layer (null or empty removes it); the value,
+     * also a ciphertext, and the description are not touched and no private key is needed.
+     *
+     * @param  string  $layer  "default", an environment ("production") or a variant layer ("production.web")
+     * @return string the layer file
+     *
+     * @throws VaultException
+     */
+    public function note(string $layer, string $name, ?string $note): string
+    {
+        $parts = $layer === 'default' ? [] : explode('.', $layer);
+
+        if ($layer !== 'default' && (count($parts) > 2 || array_any($parts, static fn (string $part): bool => ! Vault::isValidName($part) || $part === 'default'))) {
+            throw VaultException::invalidName('layer', $layer);
+        }
+
+        $path = $layer === 'default' ? $this->vault->defaultPath() : $this->vault->layerPath($parts[0], $parts[1] ?? null);
+
+        if (! is_file($path)) {
+            throw VaultException::invalidFile(basename($path), 'the layer does not exist');
+        }
+
+        $this->editor->apply($path, [new SetNote($name, $note)]);
+
+        return $path;
+    }
+
+    /** @return list<string> */
+    private function layerFiles(): array
+    {
+        return VaultStructure::layerPaths($this->vault);
+    }
+
+    /**
+     * @param  array<string, string>  $rendered  path => content
+     * @return list<string> the files written
+     */
+    private function replace(array $rendered): array
+    {
+        $staged = [];
+        $written = [];
+
+        try {
+            foreach ($rendered as $path => $content) {
+                $staged[$path] = AtomicFile::stage($path, $content);
+            }
+
+            foreach ($staged as $path => $tmp) {
+                AtomicFile::commit($tmp, $path);
+                unset($staged[$path]);
+                $written[] = $path;
+            }
+        } finally {
+            array_map(AtomicFile::discard(...), $staged);
+        }
+
+        return $written;
     }
 
     /** @return list<string> files changed */

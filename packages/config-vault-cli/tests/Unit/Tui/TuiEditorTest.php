@@ -1008,16 +1008,15 @@ it('converts a commented-only key through the per-layer picker', function (): vo
         ->and($s->file('default.env'))->toContain('#~ COMMENTED_ONLY=value');
 });
 
-it('copies valid description hints while reporting invalid multiline hints', function (): void {
+it('copies single and multiline description hints', function (): void {
     $layer = "# == Storage ==\n# Two\n# lines\nAPP_NAME=base\nMAIL_HOST=localhost # Import server\n";
     $s = editor(['default.env' => $layer]);
     $s->keys(S::SECTIONS, S::choose('Copy comments to descriptions'), $s->snap($status), S::SAVE, B::ENTER, S::YES, S::QUIT);
 
     expect($s->run())->toBe(0)
-        ->and($status)->toContain('Skipped invalid comments: 1')
+        ->and($status)->toContain('Skipped invalid comments: 0')
         ->and($s->file('default.env'))->toBe($layer)
-        ->and($s->file('layout.json'))->toContain('Import server')
-        ->and($s->file('layout.json'))->not->toContain('Two');
+        ->and($s->file('layout.json'))->toContain('Import server', 'Two\\nlines');
 });
 
 it('discards the unsaved layout placement when the only queued definition is undone', function (): void {

@@ -49,53 +49,85 @@ Layers are merged, lowest priority first: `default.env` < `{env}.env` < `{env}.{
   a `.decrypt.key.age` file may be committed, it is useless without the age identity.
 - Environment and variant names may contain `A-Za-z0-9_-` only (`default` is not an environment).
 - Files use dotenv syntax (parsed by phpdotenv); `VaultFileEditor` preserves comments and unrelated lines when it edits them.
-- A comment of the form `# == Name ==` starts a **section**: the entries below it (until the next header) belong to it. A variable's **comment** is the
-  comment lines directly above it (no blank line between) followed by the trailing inline comment of its line (`APP_NAME="DJPromo.pl" # App name`),
-  joined by `\n`, each without its `#` and one optional space (`LayerEntry::comment()`). It is per layer file. phpdotenv decides what an inline comment is:
-  `A="a # b"` is a value, but `A=abc#def` is the value `abc` with the comment `def`. Sections and comments are only structure for editors, the loader ignores them.
-  Removing a variable (`config-vault remove`, the editor, the TUI) or clearing its comment deletes the whole comment block directly above it, so keep file headers,
-  section notes and commented-out lines separated from the next entry by a blank line.
+- Files use dotenv syntax. phpdotenv decides what an inline comment is: `A="a # b"` is a value, but `A=abc#def` is the value `abc` with the comment `def`.
+  Everything else described below is structure for editors; the loader ignores it. The structure (sections, subsections, notes, descriptions and the order of
+  keys) lives **in the layer files only**, see "Structure in layer files".
+- A **section** header starts a part of the file, a **subsection** header starts a part inside the current section; the entries below belong to the nearest header.
+  Entries before the first header are *Unassigned* (the name is reserved, no header may use it). A header is either a **banner** (the form editors write) or a
+  compact marker, see the next section.
+- A variable's **description** is the comment block directly above it (no blank line between), after its last commented-out `# KEY=value` line. It is shared:
+  the same text in every layer that has the key. The trailing inline comment of the line (`KEY=value # text`) is the **layer note** of that file only. Both
+  are read without the `#` and one optional space (`LayerEntry::description()`, `LayerEntry::note()`; the older `comment()` joins both and is deprecated).
+- Removing a variable (`config-vault remove`, the editor, the TUI) or clearing its comment deletes the whole comment block directly above it, so keep file headers,
+  notes and commented-out lines separated from the next entry by a blank line.
 
-## Value format
-
-```dotenv
-MAIL_HOST=smtp.example.com
-MAIL_PASSWORD=vault:v1:3fa9c1d2:5e884898:Z2VuZXJhdGVkLWNpcGhlcnRleHQ...
-```
-
-`vault:v1:<kid>:<fp>:<b64>`:
-
-| Part | Meaning |
-| --- | --- |
-| `kid` | key id: first 8 hex characters of the sha256 of the public key. A ciphertext made with another key fails with a readable error, `Vault::check()` detects it without the private key |
-| `fp` | value fingerprint: first 8 hex characters of `sha256("config-vault:fp:v1\0" . plaintext)` |
-| `b64` | base64 of the libsodium sealed box (`sodium_crypto_box_seal`) |
-
-- **Binding.** The sealed plaintext is `env\0NAME\0value`. Opening verifies that environment and name match, so a ciphertext copied under another name or into another
-  environment does not decrypt. Moving a value between `{env}.env` and `{env}.{variant}.env` is fine (the variant is not part of the binding).
-- **Fingerprint.** Unkeyed and not bound to environment, name or key, so the same value has the same `fp` everywhere (also for plain values, `KeyPair::fingerprint()`).
-  It shows without any key whether two values are equal. Opening verifies it, so a tampered `fp` is detected.
-  Caveat: it is a truncated unkeyed hash; anyone with the repository can guess low-entropy secrets offline against it. A false "same" has a chance of about 1 in 4 billion (32 bits).
-- Anything starting with `vault:` is a ciphertext; a malformed one is an error, never a literal. A plain value cannot start with `vault:`.
-- `${VAR}` interpolation works in plain values and across layers. Decrypted values are inserted literally.
-- Plain values are written as **literals** by default: `$` is escaped, so `${VAR}` stays text. An **expression** keeps `${VAR}` and interpolates when the vault
-  is loaded (`VaultFileEditor::formatExpression()`, `ValueMode::Expression`, `VaultWriter::set(..., expression: true)`; plain values only).
-  Expressions must be single-line, must not start with `vault:` and must survive a dotenv round trip. `LayerEntry::$expression` is true when the
-  dotenv parser records a `$` in the value (so also for a bare `$5`; only `${NAME}` is substituted).
-- Names starting with a public prefix (`VITE_`, `MIX_` by default; `public.prefixes` of `vault/config.json`) are public in a JS bundle and must not be encrypted (`$vault->isPublicName()`, reported by `check()`).
 - Ciphertexts are not padded, so their length reveals the approximate length of the secret.
 
-## Shared editor layout
+## Structure in layer files
 
-Editors store shared section order, subsections and variable descriptions in the optional UTF-8 file `vault/layout.json`. To migrate an existing Storage section, open it in either editor, create the FTP subsection and move the host variable into it. Preview and save to create a document like this:
+The layer files are the only store of the structure; there is no separate layout file. Every layer carries the headers of the sections and subsections where
+it has keys (disabled `#~` keys count), so a file stays readable on its own. `default.env` always carries the whole skeleton, empty groups included.
+
+```
+# Preamble: a comment block at the top, ended by a blank line, stays on top
+FREE_KEY=1                                         <- before the first header: Unassigned
+
+
+############################################################
+############################################################
+######################### Storage ##########################
+############################################################
+############################################################
+# Note in **Markdown**; an empty line is written as "#"
+#
+# - list item
+                                                   <- a blank line ends the note
+# Description of STORAGE_DRIVER (may span several lines)
+STORAGE_DRIVER=s3 # layer note
+
+############################################################
+########################## Images ##########################
+############################################################
+# Service host
+IMAGES_HOST=media.example.test
+#~ IMAGES_PORT=8080                                <- a disabled definition keeps its slot and description
+```
+
+- **Banners** are what editors write: a section is a 5-line banner, a subsection a 3-line banner. Banner lines are 60 characters wide with the title centred
+  and at least 3 `#` on each side; there are two blank lines before a section and one before a subsection. When reading, a run of full `#` lines (10 or more)
+  around one `### Title ###` line is a section when at least two full lines are on both sides of the title and a subsection when it is one. A banner with no full
+  line, a lone `#####` line or a run with two titles is an ordinary comment.
+- **Compact markers** are read too: `# == Name ==` (section) and `# -- Name --` (subsection); the name must not start with `-`, `=` or a space, so
+  `# -----` and `# =====` stay comments. The next structure write turns them into banners. Comment texts that look like a marker are refused.
+- **Notes**: a comment run directly under a header that ends in a blank line is the note of the group (Markdown text, repeated in every layer that has the
+  header). A run that leads straight into an entry is that entry's description. Notes and descriptions share the limits of `CommentText`: valid UTF-8, 20 lines,
+  500 characters per line, 2000 in total; a description line must not look like a commented-out `KEY=value`.
+- **Free comments** (a comment block before a commented-out `# KEY=value` line, or one that is neither a note nor a description) and the preamble are kept: a
+  free block stays with the entry below it, or at the end of its group when there is none. Lines inside notes and descriptions are never offered as commented-out candidates.
+- **Order**: a section's own keys come before its subsections (the env format cannot express a section key after a subsection). The canonical order of
+  sections, subsections and keys is the first layer's order (`default.env`, then each environment file sorted by name, each variant after its environment); an
+  item first seen in a later layer is inserted right after the nearest preceding item of that layer that is canonical already, or at the start.
+- **Legacy inline descriptions** (`LOG_CHANNEL="stack" #Main channel`): a key without a description above it whose inline comments are identical in every layer
+  that has one reads that comment as its description, with the warning `LOG_CHANNEL: description is stored inline`. The first structure write moves it above
+  the key in every layer and removes the inline comment. Differing inline comments stay layer notes. A differing single-line comment above a key becomes its
+  layer note when it has none; a differing multi-line comment is refused with a `StructureConflict` naming the key and the file.
+- **Read-only structure**: a layer whose values cannot be edited structurally (see `LayerDocument::editable()`), a duplicate key, a key that is both defined and
+  disabled, a repeated subsection, a subsection before the first section or the reserved name `Unassigned` make that layer's structure read-only
+  (`LayerDocument::structureReason()`); its values can still be read and, apart from `reason()`, edited.
+- **Drift** is a warning, never a `check()` problem. `VaultStructure::drift()` returns stable strings without values or texts:
+  `KEY is in "A" in default.env but in "B" in production.env`, `KEY has a different description in production.env`, `production.env: key order differs`,
+  `production.env: group order differs`, `note of "Storage" differs in production.env`, `production.env: structure is read-only (<reason>)` and
+  `KEY: description is stored inline`.
+
+`VaultStructure::document()` returns the merged structure as a document (the unassigned keys first, as the section `Unassigned`):
 
 ```json
 {
   "version": 1,
   "sections": [
-    { "name": "Storage", "items": [
+    { "name": "Storage", "note": "Where files go", "items": [
       { "key": "FILESYSTEM_IMAGES", "description": "Image filesystem" },
-      { "group": "FTP", "items": [
+      { "group": "FTP", "note": "Import server", "items": [
         { "key": "FILESYSTEM_FTP_HOST", "description": "Import server" }
       ] }
     ] }
@@ -103,7 +135,9 @@ Editors store shared section order, subsections and variable descriptions in the
 }
 ```
 
-Each key can appear once. A section can mix variables and groups. Groups contain variables. Descriptions are optional public text on one line (up to 500 characters). Loading and exporting use the layer files. File headers and cell comments survive layout changes. With no layout file, the editors derive sections from the layers. Older releases through 0.6.0 ignore the layout file. Keys they add appear as unassigned, and keys they remove retain their layout entry until cleaned up.
+Each key can appear once; a section's own keys are listed before its groups; groups contain keys. `Layout::parse()` validates such a document (`note` on sections and
+groups, multi-line descriptions within the `CommentText` limits, unknown fields rejected). The older `vault/layout.json` (`Vault::layout()`) is still read by this
+version and is going away.
 
 ## Disabled layer definitions
 
@@ -263,10 +297,13 @@ The core never references framework paths: the forbidden directories (web root, 
 
 ```php
 $doc = LayerDocument::read($vault->layerPath('production', null));   // a missing file is an empty document; ::parse($file, $content) for strings
-$doc->entries();    // list<LayerEntry>: name, value, expression, section, comments, line, inlineComment
+$doc->entries();    // list<LayerEntry>: name, value, expression, section, subsection, comments, description lines, line, inlineComment
 $doc->entry('A');   // ?LayerEntry: the last occurrence, as dotenv sees it
-$doc->entry('A')->comment(); // ?string: comment lines above and inline, joined by "\n" (commentLines(), commentStyle(): above|inline|mixed|null)
-$doc->sections();   // list<string>
+$doc->entry('A')->description(); // ?string: the comment block above the entry (shared description), lines joined by "\n"
+$doc->entry('A')->note();        // ?string: the trailing "# note" of the entry line (layer note)
+$doc->entry('A')->comment();     // deprecated: lines above and inline, joined by "\n" (commentLines(), commentStyle())
+$doc->sections();   // list<string> (sections only); groups() gives every header with its note, blocks and free comments, preamble() the top comment block
+$doc->structureReason(); // ?string: why the structure cannot be rewritten (see "Structure in layer files")
 $doc->etag();       // sha256 of the content, to detect concurrent changes
 $doc->editable();   // false (with reason(), never a value) for invalid dotenv, unknown lines, multi-line values, repeated section names
 ```
@@ -300,6 +337,37 @@ is not touched and no private key is needed. Style is kept: a comment that is on
 (`KEY=value # text`) and several lines go above the entry as `# ` lines. The same text is a no-op. `CommentText` (`prepare()` normalises and validates
 the text) allows valid UTF-8 without control characters, at most 20 lines, 500 characters per line and 2000 in total, and no line that looks like
 a section header. Error messages never contain the text.
+
+`SetDescription($key, ?string $description)` replaces only the comment block directly above the entry (several lines allowed, same limits and the same
+no-op rule); `SetNote($key, ?string $note)` replaces only the trailing `# note` of the entry line (one line). Neither touches the value, and `VaultWriter::describe($key,
+$description)` applies the first to every layer file that defines the key (all files are checked before any is replaced), `VaultWriter::note($layer, $key, $note)` the second
+to one layer (`default`, `production` or `production.web`). `Position::inSection()` adds a key after the section's own keys (before its subsections) and after its note.
+
+**`VaultStructure`** (`KDuma\ConfigVault\Structure`): the structure merged from every layer file, see "Structure in layer files".
+
+```php
+$structure = $vault->structure();     // or VaultStructure::fromDocuments(['default.env' => $doc, ...]) for parsed layers
+$structure->document();               // the layout document: sections, notes, key order and descriptions
+$structure->drift();                  // list<string> warnings, [] when every layer carries the same structure
+$structure->writable();               // false when a layer is read-only for structure (or a symlink); reason() says why
+$structure->etags();                  // layer file name => sha256 of its content
+$structure->files();                  // layer file names in layer order; descriptions(): key => description
+```
+
+**`StructureWriter`**: renders layers in the canonical form of a document (banners, notes, descriptions, canonical order). Entry lines are reused byte for byte, line
+endings are kept per line, and each rendered layer is verified (same values, same non-structural lines, the canonical structure when parsed again, stable on a second render);
+any violation throws.
+
+```php
+$writer = new StructureWriter;
+$writer->render($layerDocument, $structure->document());   // one layer's new content (default.env gets every group, other layers only the groups they use)
+$writer->renderAll($vault, $document);                       // path => content of the files that would change (default.env is created when missing)
+$writer->write($vault, $document);                           // stages every file, then replaces them; returns the files written
+```
+
+`render()` throws a `StructureConflict` (key and file) for a multi-line comment that differs from the description, and a `VaultException` for a layer with a
+structure reason or a key the document does not know. The optional third argument is the descriptions the layers had before the document was edited, so a layer
+that still carries the old text is replaced instead of kept as a layer note.
 
 Also: `VaultFileEditor` (comment-preserving edits and the round-trip check), `AtomicFile` (write through a temp file with the final mode), `VaultException`
 (messages contain key names and paths, never values or keys).

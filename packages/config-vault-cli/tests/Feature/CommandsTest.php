@@ -75,7 +75,7 @@ it('sets a comment with set --comment, changes it with comment, and show lists i
     expect($project->run(['comment', 'dev', 'SECRET', 'API token'])->exitCode)->toBe(0);
     expect($project->read('vault/dev.env'))->toContain('# API token');
 
-    expect($project->run(['comment', 'dev', 'FOO'])->exitCode)->toBe(0);
+    expect($project->run(['comment', 'dev', 'FOO', '--layer=dev'])->exitCode)->toBe(0);
     expect($project->read('vault/dev.env'))->not->toContain('The foo');
     expect($project->run(['comment', 'dev', 'MISSING', 'x'])->exitCode)->not->toBe(0);
 });
