@@ -261,7 +261,7 @@ final class VaultFileEditor
         $separator = ($lines[$index + 1] ?? null) === $this->ending($line) ? 1 : 0;
 
         if ($edit instanceof RemoveDisabled) {
-            $first = $this->withComments($doc, $index);
+            $first = $this->blockStart($doc, $index);
             array_splice($lines, $first, $index - $first + 1 + $separator);
 
             return;
@@ -444,7 +444,7 @@ final class VaultFileEditor
     {
         $this->assertKey($key);
 
-        if ($doc->file() !== LayerDocument::DEFAULT_FILE || ! Vault::isValidVariableName($key)) {
+        if ($doc->file() !== LayerDocument::DEFAULT_FILE) {
             throw VaultException::invalidFile($doc->file(), sprintf('a placeholder of %s belongs to default.env only', $key));
         }
     }
@@ -667,7 +667,7 @@ final class VaultFileEditor
         $subsection = $edit->subsection === null ? null : trim($edit->subsection);
 
         foreach (array_filter([$section, $subsection], static fn (?string $name): bool => $name !== null) as $name) {
-            if ($name === '' || $name === LayerDocument::UNASSIGNED || preg_match('/[\x00-\x1F\x7F]/', $name) === 1 || str_contains($name, '==')) {
+            if ($name === '' || ($name === LayerDocument::UNASSIGNED && $name === $section && $subsection === null) || preg_match('/[\x00-\x1F\x7F]/', $name) === 1 || str_contains($name, '==')) {
                 throw VaultException::invalidName($subsection === null ? 'section' : 'subsection', $name);
             }
         }
@@ -839,10 +839,25 @@ final class VaultFileEditor
             throw VaultException::invalidFile($doc->file(), sprintf('section "%s" still has entries', $edit->name));
         }
 
-        $group = array_find($doc->groups(), static fn ($group): bool => $group->headerStart === $index);
-        $last = $group === null ? $index : max($group->headerEnd ?? $index, ...($group->noteLines ?: [$index]));
+        $groups = array_filter($doc->groups(), static fn ($group): bool => $group->headerStart === $index || ($group->headerStart !== null && $group->section === $edit->name && $group->subsection !== null));
 
-        if ($group !== null && $group->noteLines !== [] && ($doc->lines()[$last + 1]->kind ?? null) === LineKind::Blank) {
+        foreach ($groups as $group) { // the empty subsections go with their section, with their notes
+            $this->removeGroup($doc, $lines, $group);
+        }
+        $lines = array_values($lines);
+    }
+
+    /**
+     * @param  array<int, string>  $lines
+     *
+     * @param-out array<int, string>  $lines
+     */
+    private function removeGroup(LayerDocument $doc, array &$lines, LayerGroup $group): void
+    {
+        $index = (int) $group->headerStart;
+        $last = max($group->headerEnd ?? $index, ...($group->noteLines ?: [$index]));
+
+        if ($group->noteLines !== [] && ($doc->lines()[$last + 1]->kind ?? null) === LineKind::Blank) {
             $last++; // the blank line that ends the note
         }
 
@@ -850,7 +865,7 @@ final class VaultFileEditor
             unset($lines[$at]);
         }
 
-        foreach ($group->marks ?? [] as $mark) { // headings and separators of the group go with it
+        foreach ($group->marks as $mark) { // headings and separators of the group go with it
             foreach ([$mark->line, ...$mark->noteLines] as $at) {
                 unset($lines[$at]);
             }
@@ -867,7 +882,20 @@ final class VaultFileEditor
         if ($index > 0 && $doc->lines()[$index - 1]->kind === LineKind::Blank) {
             unset($lines[$index - 1]);
         }
-        $lines = array_values($lines);
+    }
+
+    /** The first line of the block whose entry is at the index: its own description only, never a commented candidate of another key. */
+    private function blockStart(LayerDocument $doc, int $index): int
+    {
+        foreach ($doc->groups() as $group) {
+            foreach ($group->blocks as $block) {
+                if ($block->line === $index) {
+                    return $block->descriptionLines === [] ? $index : $block->descriptionLines[0];
+                }
+            }
+        }
+
+        return $index;
     }
 
     /** Moves an index up over the comment lines directly above it (they belong to the line at the index). */

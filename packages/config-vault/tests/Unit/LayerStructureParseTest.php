@@ -7,6 +7,7 @@ use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\LayerLine;
 use KDuma\ConfigVault\Layer\LineKind;
 use KDuma\ConfigVault\Layout\Layout;
+use KDuma\ConfigVault\Structure\VaultStructure;
 use KDuma\ConfigVault\VaultException;
 
 const FULL = '##########################################################';
@@ -231,4 +232,19 @@ it('never reads banner-like lines as a description or a note', function (): void
         ->and(fn () => CommentText::description('####'))->toThrow(VaultException::class, 'banner')
         ->and(fn () => CommentText::note("ok\n### Title ###"))->toThrow(VaultException::class, 'banner')
         ->and(fn () => CommentText::note('#####'))->toThrow(VaultException::class, 'banner');
+});
+
+it('reserves the name Unassigned only for a top-level section, as Layout::parse() does', function (): void {
+    $sub = LayerDocument::parse('a.env', "# == Mail ==\n# -- Unassigned --\nA=1\n");
+    $heading = LayerDocument::parse('a.env', "# == Mail ==\nB=1\n\n".str_repeat('#', 60)."\n# Unassigned\n".str_repeat('#', 60)."\n\nA=1\n");
+
+    expect($sub->structureReason())->toBeNull()
+        ->and($sub->groups()[2]->subsection)->toBe('Unassigned')
+        ->and($heading->structureReason())->toBeNull()
+        ->and(LayerDocument::parse('a.env', "# == Unassigned ==\nA=1\n")->structureReason())->toContain('reserved');
+
+    $structure = VaultStructure::fromDocuments(['default.env' => $sub]);
+
+    expect($structure->writable())->toBeTrue()
+        ->and($structure->document()['sections'][0]['items'][0]['group'])->toBe('Unassigned');
 });

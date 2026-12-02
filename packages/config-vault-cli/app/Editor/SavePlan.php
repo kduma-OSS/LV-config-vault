@@ -84,7 +84,7 @@ final readonly class SavePlan
                 throw new SaveRejected($new);
             }
 
-            $this->assertEtags($etags, array_column($rendered, 'file')); // again, right before writing
+            $this->assertEtags($etags, [...array_column($rendered, 'file'), ...$this->vanished($etags)]); // again, right before writing
             ($this->beforeWrite)?->__invoke();
             $this->writeAll($rendered);
         } finally {
@@ -174,7 +174,7 @@ final readonly class SavePlan
             }
             $files = [...$files, ...$structure->files(), basename($this->vault->defaultPath())];
         }
-        $this->assertEtags($etags, array_values(array_unique($files)), true);
+        $this->assertEtags($etags, array_values(array_unique([...$files, ...$this->vanished($etags)])), true);
 
         $document = self::withoutKeys($layout !== null ? $layout->document : $structure->document(), $gone);
         $canonical = self::canonical($document);
@@ -218,7 +218,12 @@ final readonly class SavePlan
     {
         $writer = new StructureWriter;
         $default = $this->vault->defaultPath();
-        $paths = array_values(array_unique([$default, ...VaultStructure::layerPaths($this->vault)]));
+        $paths = array_values(array_unique([$default, ...VaultStructure::layerPaths($this->vault), ...array_keys($rendered)])); // a layer this request creates is rewritten and checked too
+        usort($paths, static function (string $a, string $b) use ($default): int { // layer order: default.env, then by environment, each variant after its environment
+            $order = static fn (string $path): array => $path === $default ? [0, '', ''] : [1, ...array_pad(explode('.', substr(basename($path), 0, -4), 2), 2, '')];
+
+            return $order($a) <=> $order($b);
+        });
         $documents = [];
         $unassigned = array_values(array_diff($structure->unassigned(), $gone));
         $home = self::canonical($document)['keys'];
@@ -279,6 +284,9 @@ final readonly class SavePlan
         $defs = []; // path => name => [active, parked]
 
         foreach (array_values(array_unique([$default, ...VaultStructure::layerPaths($this->vault)])) as $path) {
+            if (is_link($path)) { // the matrix skips a layer that is a link, so it counts for nothing here and is never read
+                continue;
+            }
             $document = LayerDocument::read($path);
 
             foreach ($document->entries() as $entry) {
@@ -290,7 +298,7 @@ final readonly class SavePlan
             }
         }
         $onDisk = array_keys($defs[$default] ?? []);
-        $placeholders = array_column(LayerDocument::read($default)->placeholders(), 'name');
+        $placeholders = is_link($default) ? [] : array_column(LayerDocument::read($default)->placeholders(), 'name');
         $removing = [];
 
         foreach ($list as $change) {
@@ -338,7 +346,10 @@ final readonly class SavePlan
                 continue; // only a placeholder here: nothing to remove, the placeholder goes with the last definition (or with the variable, see below)
             }
 
-            if ($change->path === $default && ($change->op === Change::REMOVE || $change->op === Change::REMOVE_DISABLED) && $alive($change->name)) {
+            // a placeholder takes the place of the last definition in default.env: a remove-disabled beside a remaining active one stays plain
+            $remains = isset($defs[$default][$change->name]['active']);
+
+            if ($change->path === $default && ($change->op === Change::REMOVE || ($change->op === Change::REMOVE_DISABLED && ! $remains)) && $alive($change->name)) {
                 $change = new Change(Change::RESTORE_PLACEHOLDER, $change->column, $change->file, $change->path, $change->env, $change->name);
             }
             $out[] = $change;
@@ -440,6 +451,28 @@ final readonly class SavePlan
         }
 
         return ['groups' => $groups, 'keys' => $keys];
+    }
+
+    /**
+     * The layer files the editor knew (an etag) that are gone now: their keys may be what the request would resurrect.
+     *
+     * @param  array<string, ?string>  $etags
+     * @return list<string>
+     */
+    private function vanished(array $etags): array
+    {
+        $gone = [];
+
+        foreach ($etags as $file => $etag) {
+            $path = $this->vault->directory().'/'.$file;
+            clearstatcache(true, $path);
+
+            if ($etag !== null && str_ends_with((string) $file, '.env') && ! is_file($path)) {
+                $gone[] = (string) $file;
+            }
+        }
+
+        return $gone;
     }
 
     /**

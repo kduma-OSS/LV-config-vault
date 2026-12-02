@@ -341,3 +341,33 @@ it('keeps a lone title or full line before the first section as an ordinary comm
     'title' => ['####### Moja aplikacja #######'],
     'full line' => [RULE],
 ]);
+
+it('keeps one separator identity whichever keys of its run a layer lacks', function (array $layers): void {
+    $files = ['default.env' => "# == Mail ==\nX=1\n\n".RULE."\nA=1\nB=2\n"];
+
+    foreach ($layers as $name => $body) {
+        $files[$name.'.env'] = "# == Mail ==\n".$body;
+    }
+    $documents = static fn (array $files): array => array_map(static fn (string $content, string $file): LayerDocument => LayerDocument::parse($file, $content), $files, array_keys($files));
+    $structure = VaultStructure::fromDocuments(array_combine(array_keys($files), $documents($files)));
+
+    expect(item_names($structure->document()['sections'][0]['items']))->toBe(['X', '---', 'A', 'B'])
+        ->and($structure->drift())->toBe([]);
+
+    $writer = new StructureWriter;
+    $rewritten = $files;
+
+    foreach ($files as $file => $content) {
+        $rewritten[$file] = $writer->render(LayerDocument::parse($file, $content), $structure->document(), $structure->descriptions(), $structure->unassigned());
+    }
+    $again = VaultStructure::fromDocuments(array_combine(array_keys($rewritten), $documents($rewritten)));
+
+    expect(item_names($again->document()['sections'][0]['items']))->toBe(['X', '---', 'A', 'B'])
+        ->and($again->drift())->toBe([]);
+})->with([
+    'without the first key of the run' => [['prod' => "X=1\n\n".RULE."\nB=2\n"]],
+    'only the last key' => [['prod' => "\n".RULE."\nB=2\n"]],
+    'only the first key of the run' => [['prod' => "X=1\n\n".RULE."\nA=1\n"]],
+    'nothing of the run' => [['prod' => "X=1\n"]],
+    'several subsets' => [['prod' => "X=1\n\n".RULE."\nB=2\n", 'staging' => "\n".RULE."\nA=1\n", 'test' => "A=1\nB=2\n"]],
+]);

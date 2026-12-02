@@ -95,15 +95,15 @@ it('keeps "# KEY=" an ordinary comment (and a candidate) in other layers, and a 
         ->and($default->placeholders())->toBe([]);
 });
 
-it('does not read a placeholder of a key the file defines, a second one, or a lowercase name', function (): void {
+it('does not read a placeholder of a key the file defines, or a second one', function (): void {
     $doc = LayerDocument::parse('default.env', "# A=\nA=1\n# B=\n# B=\n#~ C=3\n# C=\n# lower=\n");
 
     expect($doc->lines()[0]->kind)->toBe(LineKind::Comment)
         ->and($doc->lines()[2]->kind)->toBe(LineKind::Placeholder)
         ->and($doc->lines()[3]->kind)->toBe(LineKind::Comment)
         ->and($doc->lines()[5]->kind)->toBe(LineKind::Comment)
-        ->and($doc->lines()[6]->kind)->toBe(LineKind::Comment)
-        ->and(array_column($doc->placeholders(), 'name'))->toBe(['B'])
+        ->and($doc->lines()[6]->kind)->toBe(LineKind::Placeholder) // an entry may be named like this, so may a placeholder
+        ->and(array_column($doc->placeholders(), 'name'))->toBe(['B', 'lower'])
         ->and($doc->structureReason())->toBeNull();
 });
 
@@ -206,4 +206,17 @@ it('makes a placeholder of a definition in place, adds one at a position and rem
 
     unlink($path);
     rmdir($dir);
+});
+
+it('writes a re-readable placeholder for a key that is not an upper-case variable name', function (): void {
+    $files = ['default.env' => "# == Mail ==\nA=1\n", 'production.env' => "# == Mail ==\nA=1\nfoo.bar=2\nlower=3\n"];
+    $out = ph_render($files);
+
+    expect($out['default.env'])->toContain("# foo.bar=\n")->toContain("# lower=\n");
+
+    $again = LayerDocument::parse('default.env', $out['default.env']);
+
+    expect(array_map(static fn ($entry) => $entry->name, $again->placeholders()))->toBe(['foo.bar', 'lower'])
+        ->and(ph_drift([...$files, 'default.env' => $out['default.env']]))->toBe([])
+        ->and(ph_render([...$files, 'default.env' => $out['default.env']]))->toBe([...$out, 'production.env' => $out['production.env']]);
 });

@@ -518,3 +518,19 @@ it('refuses enabling everywhere when any layer has a malformed parked assignment
         ->and(file_get_contents($base))->toBe($baseBytes)
         ->and(file_get_contents($variant))->toBe($variantBytes);
 });
+
+it('removes only the definition and own description of a disabled key, not a neighbouring commented candidate', function (): void {
+    $original = "# OTHER=example\n# opis A\n#~ A=old\n";
+    $out = ($this->render)($original, [new RemoveDisabled('A')]);
+
+    expect($out)->toBe("# OTHER=example\n");
+});
+
+it('removes a section together with its empty subsections and their notes, and refuses when a subsection has entries', function (): void {
+    $empty = "A=1\n\n# == Mail ==\n# mail note\n\n# -- Smtp --\n# smtp note\n\n# -- Imap --\n\n# == App ==\nB=2\n";
+
+    expect(($this->render)($empty, [new RemoveSection('Mail')]))->toBe("A=1\n\n# == App ==\nB=2\n")
+        ->and(fn () => ($this->render)("# == Mail ==\n# -- Smtp --\nHOST=1\n", [new RemoveSection('Mail')]))->toThrow(VaultException::class, 'entries');
+
+    expect(($this->render)("# == Mail ==\n# -- Smtp --\n# == App ==\n# -- Smtp --\nB=2\n", [new RemoveSection('Mail')]))->toBe("# == App ==\n# -- Smtp --\nB=2\n");
+});

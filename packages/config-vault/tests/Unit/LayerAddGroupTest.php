@@ -76,3 +76,10 @@ it('keeps a following header apart from a group added in front of it', function 
 
     expect($content)->toBe(implode("\n", [...(new StructureWriter)->banner('Mail', true), 'M=1', '', '', '# == App ==', 'A=1', '']));
 });
+
+it('allows a subsection named Unassigned but not a section', function (): void {
+    $content = ($this->render)("# == Mail ==\nA=1\n", [new AddGroup('Mail', 'Unassigned', null, 'Mail')]);
+
+    expect(LayerDocument::parse('production.env', $content)->groups()[2]->subsection)->toBe('Unassigned')
+        ->and(LayerDocument::parse('production.env', $content)->structureReason())->toBeNull();
+});

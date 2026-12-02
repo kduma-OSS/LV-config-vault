@@ -20,7 +20,7 @@ use KDuma\ConfigVault\VaultException;
  * Headings: a key goes after the nearest preceding key or heading of its group that the file has. When a heading of the group lies
  * between that item and the key (the key is in the run of that heading) and the file lacks it, the heading is written first, with
  * its note, and the key goes under it. A separator is never written for a new key (it is only a rule; the next structure save puts
- * it where it belongs).
+ * it where it belongs), but it ends the run of the heading above it: a key after a separator never gets a heading from before it.
  */
 final class NewKeySlots
 {
@@ -96,9 +96,16 @@ final class NewKeySlots
         $anchor = null; // the nearest preceding heading the file has, when it comes before any key
         $missing = null; // the nearest preceding heading the file lacks, passed on the way
         $slot = array_find_key($group['items'], static fn (array $item): bool => $item[0] === 'k' && $item[1] === $key);
+        $crossed = false; // a separator ends the run of the key: a heading before it is not the key's
 
         for ($i = (int) $slot - 1; $i >= 0; $i--) {
             $item = $group['items'][$i];
+
+            if ($item[0] === 's') {
+                $crossed = true;
+
+                continue;
+            }
 
             if ($item[0] === 'k' && in_array($item[1], $this->present[$index] ?? [], true)) {
                 $previous = (string) $item[1];
@@ -106,7 +113,7 @@ final class NewKeySlots
                 break;
             }
 
-            if ($item[0] === 'h') {
+            if ($item[0] === 'h' && ! $crossed) {
                 if (isset($this->presentHeadings[$index][(string) $item[1]])) {
                     $anchor = $item;
 

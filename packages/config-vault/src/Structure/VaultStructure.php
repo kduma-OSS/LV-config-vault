@@ -21,10 +21,10 @@ use KDuma\ConfigVault\Vault;
  * "KEY is missing from default.env", reported only when the file exists).
  *
  * The items of a group are its keys, headings and separators in one canonical order (the same insertion rule). A key is
- * identified by its name, a heading by (group, name), a separator by (group, the key that follows it in its layer, and a counter
- * when several separators and headings precede the same key); a separator that no key follows is identified by the end of the
- * group. The counter of separators by position was refused on purpose: layers hold different subsets of the keys, so the
- * n-th separator of one layer is not the n-th of another.
+ * identified by its name, a heading by (group, name), a separator by (group, place): a layer's separators between its previous and next
+ * key are matched in order with the canonical separators between the same two keys (see mergeItems()). Counting separators by
+ * position was refused on purpose: layers hold different subsets of the keys, so the n-th separator of one layer is not the
+ * n-th of another.
  */
 final readonly class VaultStructure
 {
@@ -137,10 +137,14 @@ final readonly class VaultStructure
             }
         }
 
-        foreach ($views as $view) {
-            foreach (self::sequences($view, $keyGroup) as $id => $seq) {
+        foreach (array_keys($views) as $file) {
+            foreach (self::sequences($views[$file], $keyGroup) as $id => $seq) {
                 $items[$id] ??= [];
-                self::merge($items[$id], $seq);
+                $resolved = self::mergeItems($items[$id], array_column($seq, 1));
+
+                foreach ($seq as $n => [$index]) { // the separators now carry their canonical identity
+                    $views[$file]['order'][$index]['token'] = $resolved[$n];
+                }
             }
         }
 
@@ -372,7 +376,6 @@ final readonly class VaultStructure
                 }
             }
 
-            $counters = [];
             $marks = $id === '' ? [] : $group->marks; // a heading before the first section makes the layer read-only, it is not merged
 
             foreach ([...$group->blocks, null] as $at => $block) {
@@ -380,14 +383,11 @@ final readonly class VaultStructure
                     if ($mark->before !== $at) {
                         continue;
                     }
-                    $follows = isset($group->blocks[$mark->before]) ? $group->blocks[$mark->before]->key : null;
-
                     if ($mark->name !== null) {
                         $view['headings'][$id][$mark->name] = $document->headingNote($mark);
                         $view['order'][] = ['group' => $id, 'token' => 'h:'.$mark->name, 'key' => null];
                     } else {
-                        $counter = $counters[(string) $follows] = ($counters[(string) $follows] ?? -1) + 1;
-                        $view['order'][] = ['group' => $id, 'token' => 's:'.$follows.':'.$counter, 'key' => null];
+                        $view['order'][] = ['group' => $id, 'token' => 's:', 'key' => null]; // the identity is resolved against the other layers (see mergeItems())
                     }
                 }
 
@@ -406,14 +406,14 @@ final readonly class VaultStructure
      *
      * @param  array<string, mixed>  $view
      * @param  array<string, string>  $keyGroup
-     * @return array<string, list<string>>
+     * @return array<string, list<array{0: int, 1: string}>> canonical group => (index in the layer's order, token)
      */
     private static function sequences(array $view, array $keyGroup): array
     {
         $sequences = [];
 
-        foreach ($view['order'] as $item) {
-            $sequences[$item['key'] === null ? $item['group'] : $keyGroup[$item['key']]][] = $item['token'];
+        foreach ($view['order'] as $index => $item) {
+            $sequences[$item['key'] === null ? $item['group'] : $keyGroup[$item['key']]][] = [$index, $item['token']];
         }
 
         return $sequences;
@@ -447,6 +447,66 @@ final readonly class VaultStructure
             }
             $previous = $item;
         }
+    }
+
+    /**
+     * Merges the items of a layer's group (keys, headings and separators) like merge(), and returns the sequence with every
+     * separator replaced by its canonical token.
+     *
+     * A separator carries no name, its identity is its place among the keys: the separators between the layer's previous key and
+     * its next key are matched, in order, with the canonical separators that lie between the same two keys (the end of the group
+     * for a missing key); the ones that match nothing are new. A layer that holds only a subset of the keys therefore reaches
+     * the same separator whichever neighbours it lacks. A next key that is not canonical yet matches nothing: its separators
+     * are new, a later layer that has that key matches them.
+     *
+     * @param  list<string>  $canonical
+     * @param  list<string>  $sequence
+     * @return list<string>
+     *
+     * @param-out list<string> $canonical
+     */
+    private static function mergeItems(array &$canonical, array $sequence): array
+    {
+        $out = [];
+        $previous = null;
+        $previousKey = null;
+        $count = count($sequence);
+
+        for ($i = 0; $i < $count; $i++) {
+            $token = $sequence[$i];
+
+            if ($token === 's:') {
+                $next = $i;
+
+                while ($next < $count && ! str_starts_with($sequence[$next], 'k:')) {
+                    $next++;
+                }
+                $follows = $sequence[$next] ?? null;
+                $low = $previousKey === null ? 0 : (int) array_search($previousKey, $canonical, true) + 1;
+                $high = $follows === null ? count($canonical) : (in_array($follows, $canonical, true) ? (int) array_search($follows, $canonical, true) : $low);
+                $token = array_find(
+                    array_slice($canonical, $low, max(0, $high - $low)),
+                    static fn (string $item): bool => str_starts_with($item, 's:') && ! in_array($item, $out, true),
+                );
+
+                if ($token === null) {
+                    for ($counter = 0; in_array($token = 's:'.$counter, $canonical, true); $counter++);
+                }
+            }
+
+            if (! in_array($token, $canonical, true)) {
+                $at = $previous === null ? 0 : (int) array_search($previous, $canonical, true) + 1;
+                array_splice($canonical, $at, 0, [$token]);
+            }
+            $out[] = $token;
+            $previous = $token;
+
+            if (str_starts_with($token, 'k:')) {
+                $previousKey = $token;
+            }
+        }
+
+        return $out;
     }
 
     /**

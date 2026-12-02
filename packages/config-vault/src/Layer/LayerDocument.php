@@ -195,7 +195,7 @@ final readonly class LayerDocument
         }
 
         foreach ($kinds as $index => $kind) {
-            if ($kind === LineKind::Comment && preg_match(self::PLACEHOLDER, rtrim($lines[$index], "\r\n"), $m) === 1 && Vault::isValidVariableName($m[1]) && ! isset($defined[$m[1]])) {
+            if ($kind === LineKind::Comment && preg_match(self::PLACEHOLDER, rtrim($lines[$index], "\r\n"), $m) === 1 && ! isset($defined[$m[1]])) {
                 $kinds[$index] = LineKind::Placeholder;
                 $names[$index] = $m[1];
                 $defined[$m[1]] = true;
@@ -502,7 +502,7 @@ final readonly class LayerDocument
             if ($group->headerStart !== null) {
                 $name = (string) $group->name();
 
-                if ($name === self::UNASSIGNED) {
+                if ($name === self::UNASSIGNED && $group->subsection === null) { // only a top-level section, as in Layout::parse()
                     return sprintf('"%s" is a reserved section name', self::UNASSIGNED);
                 }
 

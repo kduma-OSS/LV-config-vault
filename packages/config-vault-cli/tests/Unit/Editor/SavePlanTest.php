@@ -774,3 +774,94 @@ it('removes a variable that only has a placeholder with a remove of its default 
 
     expect(file_get_contents($this->dir.'/default.env'))->toBe("A=1\n");
 });
+
+it('keeps a plain remove-disabled when an active definition of the key remains in the same layer', function (): void {
+    file_put_contents($this->dir.'/default.env', "A=1\n#~ A=old\nB=2\n");
+    file_put_contents($this->dir.'/production.env', "A=3\n");
+    $etags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
+    $changes = ($this->changes)([['op' => 'remove-disabled', 'column' => 'default', 'name' => 'A']]);
+
+    $preview = $this->plan->preview($etags, $changes);
+
+    expect(array_column($preview->files, 'file'))->toBe(['default.env']);
+
+    $this->plan->save($etags, $changes);
+
+    expect(file_get_contents($this->dir.'/default.env'))->toBe("A=1\nB=2\n");
+});
+
+it('does not create a heading for a new key when a separator lies between the heading and the key', function (): void {
+    $writer = new StructureWriter;
+    $rule = $writer->separator();
+    file_put_contents($this->dir.'/default.env', "# == Mail ==\n\n".$writer->heading('Early')."\nA=1\n\n".$rule."\nB=2\n");
+    file_put_contents($this->dir.'/production.env', '');
+    $tags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
+
+    $this->plan->save($tags, ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'B', 'value' => 'mine']]));
+    $production = (string) file_get_contents($this->dir.'/production.env');
+
+    expect($production)->toContain("B=mine\n")->not->toContain('Early');
+
+    $this->plan->save(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'A', 'value' => 'mine']]));
+
+    expect((string) file_get_contents($this->dir.'/production.env'))->toContain('Early')
+        ->and($this->vault->structure()->drift())->toBe([]);
+});
+
+it('rewrites and checks an environment file that the same save creates', function (): void {
+    $writer = new StructureWriter;
+    file_put_contents($this->dir.'/default.env', "# == Mail ==\nA=1\n\n".$writer->separator()."\nB=2\n");
+    unlink($this->dir.'/production.env');
+    $tags = ['default.env' => ($this->etag)('default.env'), 'production.env' => null];
+    $document = $this->vault->structure()->document();
+
+    $this->plan->save($tags, ($this->changes)([
+        ['op' => 'set', 'column' => 'production', 'name' => 'A', 'value' => 'a'],
+        ['op' => 'set', 'column' => 'production', 'name' => 'B', 'value' => 'b'],
+        ['op' => 'layout', 'document' => $document],
+    ]));
+
+    expect(file_get_contents($this->dir.'/production.env'))->toContain("A=a\n\n".$writer->separator()."\nB=b\n")
+        ->and($this->vault->structure()->drift())->toBe([]);
+});
+
+it('does not read layers that are symbolic links when it decides about a placeholder', function (): void {
+    $outside = sys_get_temp_dir().'/vault-sp-outside-'.bin2hex(random_bytes(4)).'.env';
+    file_put_contents($outside, "A=9\n");
+    symlink($outside, $this->dir.'/staging.env');
+    file_put_contents($this->dir.'/default.env', "A=1\n");
+    file_put_contents($this->dir.'/production.env', "A=2\n");
+    $tags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
+
+    try {
+        $this->plan->save($tags, ($this->changes)([
+            ['op' => 'remove', 'column' => 'default', 'name' => 'A'],
+            ['op' => 'remove', 'column' => 'production', 'name' => 'A'],
+        ]));
+
+        expect(file_get_contents($this->dir.'/default.env'))->not->toContain('A')
+            ->and(file_get_contents($this->dir.'/production.env'))->not->toContain('A');
+    } finally {
+        unlink($this->dir.'/staging.env');
+        unlink($outside);
+    }
+});
+
+it('reports a conflict for a layer that was deleted after the editor opened', function (): void {
+    file_put_contents($this->dir.'/default.env', "# == Mail ==\nA=1\n");
+    file_put_contents($this->dir.'/staging.env', "# == Mail ==\nA=1\nONLY_STAGING=1\n");
+    $tags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env'), 'staging.env' => ($this->etag)('staging.env')];
+    unlink($this->dir.'/staging.env');
+    $changes = ($this->changes)([['op' => 'layout', 'document' => $this->vault->structure()->document()]]);
+
+    foreach (['preview', 'save'] as $method) {
+        try {
+            $this->plan->{$method}($tags, $changes);
+            $this->fail('expected a conflict');
+        } catch (SaveConflict $e) {
+            expect($e->files)->toBe(['staging.env']);
+        }
+    }
+
+    expect(file_get_contents($this->dir.'/default.env'))->toBe("# == Mail ==\nA=1\n");
+});

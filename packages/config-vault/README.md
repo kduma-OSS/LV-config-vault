@@ -53,7 +53,7 @@ Layers are merged, lowest priority first: `default.env` < `{env}.env` < `{env}.{
   Everything else described below is structure for editors; the loader ignores it. The structure (sections, subsections, notes, descriptions and the order of
   keys) lives **in the layer files only**, see "Structure in layer files".
 - A **section** header starts a part of the file, a **subsection** header starts a part inside the current section; the entries below belong to the nearest header.
-  Entries before the first header are *Unassigned* (the name is reserved, no header may use it). A header is either a **banner** (the form editors write) or a
+  Entries before the first header are *Unassigned* (the name is reserved for a top-level section; a subsection or heading may use it). A header is either a **banner** (the form editors write) or a
   compact marker, see the next section.
 - A variable's **description** is the comment block directly above it (no blank line between), after its last commented-out `# KEY=value` line. It is shared:
   the same text in every layer that has the key. The trailing inline comment of the line (`KEY=value # text`) is the **layer note** of that file only. Both
@@ -146,7 +146,7 @@ IMAGES_HOST=media.example.test
   the description of its key. Differing inline comments stay notes. A differing single-line comment above a key becomes its layer note when it has none; a
   differing multi-line comment is refused with a `StructureConflict` naming the key and the file.
 - **Read-only structure**: a layer whose values cannot be edited structurally (see `LayerDocument::editable()`), a duplicate key, a key that is both defined and
-  disabled, a repeated subsection, a subsection before the first section or the reserved name `Unassigned` make that layer's structure read-only
+  disabled, a repeated subsection, a subsection before the first section or a top-level section named `Unassigned` make that layer's structure read-only
   (`LayerDocument::structureReason()`); its values can still be read and, apart from `reason()`, edited.
 - **Drift** is a warning, never a `check()` problem. `VaultStructure::drift()` returns stable strings without values or texts:
   `KEY is in "A" in default.env but in "B" in production.env`, `KEY has a different description in production.env`, `production.env: key order differs`,
