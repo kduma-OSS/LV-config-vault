@@ -209,3 +209,17 @@ td:hover .menu-trigger, th:hover .menu-trigger, .grid :focus-within > .action-me
   display: block; position: absolute; z-index: 5; left: 0; top: 100%; width: max-content;
   max-width: 230px; padding: 3px 6px; background: var(--text); color: var(--panel); border-radius: 3px;
 }
+
+/* Keep related filters together and leave the matrix full width while the queue is empty. */
+.filters { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+.filters label { display: inline-flex; align-items: center; gap: 3px; }
+#vault-menu .menu-trigger { opacity: 1; width: auto; padding-inline: 8px; }
+#add-dialog .add-form { display: grid; align-items: stretch; gap: 6px; }
+#add-dialog .add-form label:not(:first-child) { margin-top: 5px; }
+#add-dialog #add-name { width: auto; }
+.group-add-actions { display: inline-flex; gap: 2px; margin-inline-start: 5px; vertical-align: middle; }
+.group-add-actions .group-add { min-width: 19px; font: 600 13px var(--mono); padding-inline: 3px; }
+.group-add-actions .group-add:hover { background: var(--bg); }
+@media (min-width: 1100px) {
+  .grid tbody th.name, .grid tbody td { padding-block: 1px; }
+}

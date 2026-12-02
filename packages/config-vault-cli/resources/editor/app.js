@@ -26,6 +26,8 @@
     editing: null, // {col, name, kind: 'plain'|'secret'|'comment'}
     filter: '',
     tab: ALL_SECTIONS,
+    tabInitialized: false,
+    disabledOnly: false,
     missingIn: '',
     reveal: false,
     revealKey: null,
@@ -85,6 +87,7 @@
     const dlg = $('modal');
     if (dlg.open) dlg.close();
     closeKeyDialog();
+    if ($('add-dialog').open) $('add-dialog').close();
     for (const control of document.querySelectorAll('button, input, select, textarea')) control.disabled = true;
   }
 
@@ -143,6 +146,10 @@
     const changed = previous && (previous.etag !== matrix.layout?.etag ||
       JSON.stringify(previous.document) !== JSON.stringify(matrix.layout?.document));
     state.matrix = matrix;
+    if (!state.tabInitialized) {
+      state.tab = projectedLayout().items[0]?.name ?? ALL_SECTIONS;
+      state.tabInitialized = true;
+    }
     if (changed) replayLayoutAfterChange(true);
     const known = new Set(matrix.rows.map((r) => r.name));
     state.newRows = state.newRows.filter((r) => !known.has(r.name));
@@ -407,10 +414,6 @@
     return [...lookup.values()].map((r) => ({ ...r, section: null, subsection: null, description: '' })).concat(ordered);
   }
 
-  function allSections() {
-    return projectedLayout().items.map((section) => section.name);
-  }
-
   // ---------- queue ----------
   function wipe(change) {
     if (change && change.mode === 'secret') change.value = '';
@@ -669,13 +672,27 @@
   function renderSectionSelect() {
     const select = $('add-section');
     const current = select.value;
-    select.replaceChildren(
-      el('option', { value: NO_SECTION, text: '(no section)' }),
-      ...(state.matrix.layout?.writable ? allSections().map((s) => el('option', { value: 's:' + s, text: s })) : []),
-      ...(state.matrix.layout?.writable ? [el('option', { value: '__new', text: 'New section…' })] : []),
-    );
-    if ([...select.options].some((o) => o.value === current)) select.value = current;
-    $('add-section-name').hidden = select.value !== '__new';
+    const groups = [];
+    if (state.matrix.layout?.writable) {
+      for (const section of projectedLayout().items) {
+        groups.push(el('option', { value: 'g:' + section.id, text: section.name }));
+        for (const group of section.items.filter((entry) => entry.group)) {
+          groups.push(el('option', { value: 'g:' + group.id, text: section.name + ' / ' + group.group }));
+        }
+      }
+      groups.push(el('option', { value: '__new', text: 'New section…' }));
+    }
+    select.replaceChildren(el('option', { value: NO_SECTION, text: 'Unassigned' }), ...groups);
+    if ([...select.options].some((option) => option.value === current)) select.value = current;
+    toggleNewSectionName();
+  }
+
+  function toggleNewSectionName() {
+    const create = $('add-section').value === '__new';
+    const field = $('add-section-name');
+    field.hidden = !create;
+    field.required = create;
+    $('add-section-label').hidden = !create;
   }
 
   function renderMissingSelect() {
@@ -1128,34 +1145,80 @@
 
     const body = el('tbody');
     const needle = state.filter.trim().toLowerCase();
-    const rows = allRows().filter((r) => (!needle || (r.name + ' ' + (r.description || '')).toLowerCase().includes(needle))
-      && (!$('disabled-filter').checked || Object.values(r.cells).some((cell) => cell.disabled))
-      && (!state.missingIn || ((r.cells[state.missingIn] || { state: 'missing' }).state === 'missing')));
-    const groups = [{ title: 'Unassigned', section: null }, ...allSections().map((s) => ({ title: s, section: s }))];
+    const filtering = Boolean(needle || state.missingIn || state.disabledOnly);
+    const all = allRows();
+    const rows = all.filter((row) => (!needle || (row.name + ' ' + (row.description || row.descriptionHint || '')).toLowerCase().includes(needle))
+      && (!state.disabledOnly || state.matrix.columns.some((col) => projectedOwn(col, row).disabled))
+      && (!state.missingIn || !effectiveDefinition(row, state.missingIn)));
+    const groups = projectedLayout().items;
+    const unassigned = all.some((row) => row.section === null);
+    if (!groups.some((group) => group.name === state.tab) && !(state.tab === null && unassigned)) state.tab = ALL_SECTIONS;
+    const tab = filtering ? ALL_SECTIONS : state.tab;
     const tabs = $('section-tabs');
-    if (!groups.some((g) => g.section === state.tab)) state.tab = ALL_SECTIONS;
-    const matching = (section) => rows.filter((r) => (r.section ?? null) === section);
-    if (needle && state.tab !== ALL_SECTIONS && !matching(state.tab).length && rows.length) state.tab = rows[0].section ?? null;
-    tabs.replaceChildren(...[{ title: 'All', section: ALL_SECTIONS }, ...groups].map((g) => {
-      const count = g.section === ALL_SECTIONS ? rows.length : matching(g.section).length;
-      return el('button', { type: 'button', text: g.title + ' (' + count + ')', 'aria-pressed': String(state.tab === g.section),
-        on: { click: () => { state.tab = g.section; renderGrid(); } } });
+    const matching = (section) => rows.filter((row) => row.section === section);
+    const tabGroups = [{ title: 'All', section: ALL_SECTIONS }, ...groups.map((group) => ({ title: group.name, section: group.name, target: group.id }))];
+    if (unassigned) tabGroups.push({ title: 'Unassigned', section: null });
+    tabs.replaceChildren(...tabGroups.map((group) => {
+      const count = group.section === ALL_SECTIONS ? rows.length : matching(group.section).length;
+      return el('button', { type: 'button', text: group.title + ' (' + count + ')', 'aria-pressed': String(tab === group.section),
+        title: filtering ? 'Clear filters to choose a section' : undefined, disabled: filtering,
+        on: { click: () => { state.tab = group.section; renderGrid(); } } });
     }));
+
+    const colspan = cols.length + 2;
     let shown = 0;
     for (const group of groups) {
-      if (state.tab !== ALL_SECTIONS && state.tab !== group.section) continue;
-      const inGroup = matching(group.section);
-      if (!inGroup.length) continue;
-      body.append(el('tr', { class: 'section' }, [el('th', { colspan: cols.length + 2, scope: 'colgroup' }, [el('span', { class: 'group-label', text: group.title })])]));
-      let previous = null;
-      for (const row of inGroup) {
-        if (row.subsection && previous !== row.subsection) body.append(el('tr', { class: 'subsection' }, [el('th', { colspan: cols.length + 2 }, [el('span', { class: 'group-label', text: row.subsection })])]));
-        previous = row.subsection;
-        body.append(renderRow(row)); shown++;
+      if (tab !== ALL_SECTIONS && tab !== group.name) continue;
+      const inGroup = matching(group.name);
+      if (filtering && !inGroup.length) continue;
+      body.append(renderGroupHeader(group.name, 1, group.id, colspan));
+      const byKey = new Map(inGroup.map((row) => [row.name, row]));
+      for (const item of group.items) {
+        if (item.key) {
+          if (byKey.has(item.key)) { body.append(renderRow(byKey.get(item.key))); shown++; }
+        } else if (item.group) {
+          const members = item.items.map((entry) => byKey.get(entry.key)).filter(Boolean);
+          if (!filtering || members.length) body.append(renderGroupHeader(item.group, 2, item.id, colspan));
+          for (const row of members) { body.append(renderRow(row)); shown++; }
+          if (!filtering) appendGroupAction(body.lastElementChild, item.id, item.group);
+        }
       }
+      if (!filtering) appendGroupAction(body.lastElementChild, group.id, group.name);
     }
-    if (!shown) body.append(el('tr', {}, [el('td', { colspan: cols.length + 2, class: 'hint', text: needle ? 'No variable matches the filter.' : 'No variables yet. Use "Add variable".' })]));
+    if (unassigned && (tab === ALL_SECTIONS || tab === null)) {
+      const free = matching(null);
+      if (!filtering || free.length) body.append(renderGroupHeader('Unassigned', 1, null, colspan));
+      for (const row of free) { body.append(renderRow(row)); shown++; }
+      if (!filtering) appendGroupAction(body.lastElementChild, null, 'Unassigned');
+    }
+    if (!shown && (filtering || !all.length)) {
+      body.append(el('tr', {}, [el('td', { colspan, class: 'hint', text: filtering && all.length ? 'No variables match the filters.' : 'No variables yet. Use Add variable to create one.' })]));
+    }
     table.replaceChildren(el('thead', {}, [head]), body);
+  }
+
+  function effectiveDefinition(row, columnId) {
+    const column = columnById(columnId);
+    if (!column) return false;
+    return [column, column.variant ? columnById(column.env) : null, column.env ? columnById('default') : null]
+      .some((col) => col && projectedOwn(col, row).active);
+  }
+
+  function renderGroupHeader(title, depth, target, colspan) {
+    return el('tr', { class: depth === 1 ? 'section' : 'subsection' },
+      [el('th', { colspan, scope: 'colgroup' }, [el('span', { class: 'group-label', text: title })])]);
+  }
+
+  function appendGroupAction(row, target, label) {
+    const cell = row.querySelector('.name-line') || row.querySelector('th');
+    let controls = cell.querySelector('.group-add-actions');
+    if (!controls) {
+      controls = el('span', { class: 'group-add-actions' });
+      cell.append(controls);
+    }
+    const title = 'Add variable to ' + label;
+    controls.append(el('button', { type: 'button', class: 'link group-add', title, 'aria-label': title, text: '+',
+      on: { click: () => openAddVariable(target) } }));
   }
 
   function parkingOp(col, row) {
@@ -1509,6 +1572,7 @@
   function renderQueue() {
     const list = $('queue-list');
     const n = includedChanges().length;
+    $('queue-panel').hidden = n === 0 && !state.queue.some((change) => !change.draft);
     $('count').textContent = String(n);
     $('queue-count').textContent = String(n);
     $('preview-btn').disabled = n === 0 || state.dead || state.busy;
@@ -1703,32 +1767,53 @@
   }
 
   // ---------- wiring ----------
+  function openAddVariable(target = null) {
+    const dialog = $('add-dialog');
+    if (state.dead || dialog.open) return;
+    renderSectionSelect();
+    const select = $('add-section');
+    const choice = target === null ? NO_SECTION : 'g:' + target;
+    if ([...select.options].some((option) => option.value === choice)) select.value = choice;
+    else select.value = NO_SECTION;
+    $('add-name').value = '';
+    $('add-section-name').value = '';
+    toggleNewSectionName();
+    dialog.showModal();
+    $('add-name').focus();
+  }
+
   function addVariable(event) {
     event.preventDefault();
     const name = $('add-name').value.trim();
     if (!NAME_RE.test(name)) { toast('Name must match ^[A-Z_][A-Z0-9_]*$', true); return; }
-    if (allRows().some((r) => r.name === name)) { toast(name + ' already exists.', true); return; }
+    if (allRows().some((row) => row.name === name)) { toast(name + ' already exists.', true); return; }
     const choice = $('add-section').value;
-    let section = null;
+    const tree = projectedLayout();
+    let target = choice.startsWith('g:') ? choice.slice(2) : null;
     if (choice === '__new') {
-      section = $('add-section-name').value.trim();
-      if (!section) { toast('Enter a section name.', true); return; }
-    } else if (choice.startsWith('s:')) {
-      section = choice.slice(2);
+      const title = groupName($('add-section-name').value);
+      if (!title) return;
+      target = tree.items.find((node) => node.name === title)?.id ?? createGroup(tree, title, name);
+      if (!target) return;
     }
-    if (section && !state.matrix.layout.writable) { toast(state.matrix.layout.reason, true); return; }
-    let target = projectedLayout().items.find((n) => n.name === section)?.id;
-    if (section && !target) target = createGroup(projectedLayout(), groupName(section), name);
-    if (section && !target) return;
-    state.newRows.push({ name, section });
-    if (target) layoutEdit('Assign ' + name, { kind: 'move', target: 'key:' + name, key: name, from: null, to: target }, false);
-    state.tab = section;
-    $('add-name').value = '';
-    $('add-section-name').value = '';
-    $('add-section').value = section ? 's:' + section : NO_SECTION;
+
+    state.newRows.push({ name });
+    if (target && !layoutEdit('Assign ' + name, { kind: 'move', target: 'key:' + name, key: name, to: target }, false)) {
+      state.newRows = state.newRows.filter((row) => row.name !== name);
+      return;
+    }
+
+    state.tab = allRows().find((row) => row.name === name)?.section ?? null;
     state.filter = '';
+    state.missingIn = '';
+    state.disabledOnly = false;
     $('filter').value = '';
+    $('disabled-filter').checked = false;
+    $('add-dialog').close();
     render();
+    const row = [...$('grid').querySelectorAll('th.name')].find((cell) => cell.title === name);
+    row?.setAttribute('tabindex', '-1');
+    row?.focus();
   }
 
   function init() {
@@ -1739,18 +1824,25 @@
     window.addEventListener('beforeunload', (event) => {
       if (!state.dead && state.queue.length > 0) event.preventDefault();
     });
-    $('export-btn').addEventListener('click', () => guarded(exportCsv));
-    $('missing-filter').addEventListener('change', (e) => { state.missingIn = e.target.value; state.tab = ALL_SECTIONS; renderGrid(); });
+    $('vault-menu').replaceChildren(actionMenu('Vault menu', [
+      btn('Layout…', 'Manage vault layout', () => state.matrix.layout?.writable ? openLayout() : openSections()),
+      btn('Export CSV', 'Export CSV', () => guarded(exportCsv)),
+      btn('Quit', 'Quit editor', () => guarded(quit)),
+    ], 'Menu'));
+    $('add-btn').addEventListener('click', () => {
+      const current = projectedLayout().items.find((group) => group.name === state.tab);
+      openAddVariable(current?.id ?? null);
+    });
+    $('add-cancel').addEventListener('click', () => $('add-dialog').close());
+    $('missing-filter').addEventListener('change', (e) => { state.missingIn = e.target.value; renderGrid(); });
     $('show-comments').addEventListener('change', renderGrid);
-    $('disabled-filter').addEventListener('change', renderGrid);
-    $('sections-btn').addEventListener('click', () => state.matrix.layout.writable ? openLayout() : openSections());
+    $('disabled-filter').addEventListener('change', (event) => { state.disabledOnly = event.target.checked; renderGrid(); });
     document.addEventListener('visibilitychange', () => { if (document.hidden) hideReveal(); });
     $('filter').addEventListener('input', (e) => { state.filter = e.target.value; renderGrid(); });
     $('add-form').addEventListener('submit', addVariable);
-    $('add-section').addEventListener('change', () => { $('add-section-name').hidden = $('add-section').value !== '__new'; });
+    $('add-section').addEventListener('change', toggleNewSectionName);
     $('preview-btn').addEventListener('click', () => guarded(() => exclusive(preview)));
     $('discard-btn').addEventListener('click', discardAll);
-    $('quit-btn').addEventListener('click', () => guarded(quit));
     $('modal').addEventListener('close', clearSnapshot);
     $('modal-save').addEventListener('click', () => guarded(() => exclusive(save)));
     $('modal-reload').addEventListener('click', () => guarded(reload));
