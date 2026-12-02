@@ -112,7 +112,7 @@ it('edits variable comments through the comment op without inventing html', func
         ->and($js)->toContain('text === normaliseComment(baseComment(col, row))')
         ->and($js)->toContain('e.ctrlKey || e.metaKey')
         // value ops collapse among themselves, comments do not
-        ->and($js)->toContain("activeChange(first) && activeChange(second)")
+        ->and($js)->toContain('activeChange(first) && activeChange(second)')
         // the old name tooltip built from row.comments is gone
         ->and($js)->not->toContain('row.comments')
         ->and($js)->not->toContain('r.comments')
