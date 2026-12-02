@@ -340,6 +340,7 @@ td:hover .menu-trigger, th:hover .menu-trigger, .grid :focus-within > .action-me
 .heading-rule { flex: 1 1 24px; min-width: 24px; border-top: 1px solid var(--line); align-self: center; }
 .tree-item.heading .note-line { flex: 0 1 auto; }
 .tree-item.separator { align-items: center; padding-top: 0; padding-bottom: 0; min-height: 12px; }
+.separator-rule.short { flex: none; width: 24px; }
 .separator-rule { flex: 1; border-top: 1px solid var(--line); align-self: center; }
 .tree-item.separator .menu-trigger { height: 12px; min-width: 18px; padding: 0 3px; line-height: 6px; font-size: 10px; }
 .tree-item.heading[draggable="true"], .tree-item.separator[draggable="true"] { cursor: grab; }

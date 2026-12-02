@@ -246,6 +246,27 @@
   // a change inside one level (a reorder, a heading moved as it is) is a plain move, every other one a regroup
   const plainMove = (kind, level, parentId, to) => kind === 'separator' || kind === 'key' || (kind === 'section' && level === 'section')
     || (kind === 'subsection' && level === 'subsection' && parentId === to) || (kind === 'heading' && level === 'heading');
+  // the run of a heading: the keys right after it, up to the next heading, separator or group
+  const runOf = (parent, node) => {
+    const run = [];
+    for (let at = parent.items.indexOf(node) + 1; parent.items[at]?.key !== undefined; at++) run.push(parent.items[at]);
+    return run;
+  };
+  const variables = (count) => count + (count === 1 ? ' variable' : ' variables');
+  // A heading block (a heading with its run, or a group that becomes a heading) may only land where no key follows it, or its
+  // heading would take someone else's keys: before a heading, separator or subsection, or at the end of the own items.
+  // `moved`: ids that leave `items`; `anchor`: the sibling it would land before (null: at the end). Returns the snapped anchor.
+  function snapBlock(items, moved, anchor) {
+    const rest = items.filter((n) => !moved.has(n.id));
+    let at = anchor ? rest.findIndex((n) => n.id === anchor) : rest.length;
+    if (at < 0) return anchor;
+    if (!anchor) {
+      const sub = rest.findIndex((n) => n.items); // a section's own items come before its subsections
+      if (sub >= 0) at = sub;
+    }
+    while (rest[at]?.key !== undefined) at++;
+    return rest[at]?.id ?? null;
+  }
   const headingFor = (owner, group) => ({ id: JSON.stringify([owner.id, 'heading', titleOf(group)]), heading: titleOf(group), ...(group.note ? { note: group.note } : {}) });
   // a group's items as one flat run: its own items, then each former subsection as a heading followed by its items
   const flatten = (group, owner) => [...group.items.filter((n) => !n.items), ...group.items.filter((n) => n.items).flatMap((sub) => [headingFor(owner, sub), ...sub.items])];
@@ -284,8 +305,7 @@
     if (!fits) return failure('invalid', title + ' can no longer be placed in "' + label(edit.to) + '"', extra);
 
     // the new shape of the target (nothing is changed yet)
-    const run = [];
-    if (kind === 'heading') for (let at = parent.items.indexOf(node) + 1; parent.items[at]?.key !== undefined; at++) run.push(parent.items[at]);
+    const run = kind === 'heading' ? runOf(parent, node) : [];
     const { name, group, heading, items, ...rest } = node;
     let made = null;
     let flat = null;
@@ -321,6 +341,7 @@
     let offset = anchor ? list.findIndex((n) => n.id === anchor) : list.length;
     if (level === 'subsection') offset = Math.max(offset, list.findLastIndex((n) => !n.items) + 1); // a section's own items come first
     if (level === 'heading') {
+      while (list[offset]?.key !== undefined) offset++; // never in the middle of a run: the new heading would take its keys
       const first = list.findIndex((n) => n.items);
       if (first >= 0 && offset > first) offset = first;
     }
@@ -411,6 +432,13 @@
           if (entry?.node.heading !== undefined && destination.items.some((n) => n !== entry.node && n.heading === entry.node.heading)) {
             return failure('duplicate', 'the heading "' + entry.node.heading + '" already exists in "' + label(edit.to) + '"', extra);
           }
+          if (check && entry?.node.heading !== undefined && move.run) {
+            const now = runOf(entry.parent, entry.node).map((n) => n.id);
+            const lost = move.run.find((id) => !now.includes(id));
+            const gained = now.find((id) => !move.run.includes(id));
+            if (lost) return failure('changed', name + ': ' + label(lost) + ' is no longer under it', extra);
+            if (gained) return failure('changed', name + ': ' + label(gained) + ' now follows it', extra);
+          }
           if (check && (entry?.parent?.id ?? null) !== move.from) {
             return failure('moved', name + ': expected in "' + label(move.from) + '", now in "' + label(entry?.parent?.id ?? null) + '"', extra);
           }
@@ -481,7 +509,8 @@
     delete expected.was;
     expected.moves = edit.moves.map((move) => {
       const entry = index.get(move.target);
-      return { ...move, from: entry?.parent?.id ?? null, position: entry?.parent?.id === edit.to ? siblingPosition(entry.parent, entry.node) : null };
+      const run = entry?.node.heading !== undefined ? { run: runOf(entry.parent, entry.node).map((n) => n.id) } : {};
+      return { ...move, ...run, from: entry?.parent?.id ?? null, position: entry?.parent?.id === edit.to ? siblingPosition(entry.parent, entry.node) : null };
     });
     return expected;
   }
@@ -568,7 +597,10 @@
     const order = new Map([...index.keys()].map((id, at) => [id, at]));
     const rows = allRows();
     const rank = (id) => order.get(id) ?? order.size + rows.findIndex((row) => 'key:' + row.name === id);
-    const unique = [...new Set(ids)].filter((id) => index.has(id) || (id.startsWith('key:') && rows.some((row) => 'key:' + row.name === id)));
+    const wanted = [...new Set(ids)].filter((id) => index.has(id) || (id.startsWith('key:') && rows.some((row) => 'key:' + row.name === id)));
+    // a heading always moves with its run
+    const blocks = wanted.filter((id) => index.get(id)?.node.heading !== undefined);
+    const unique = [...new Set([...wanted, ...blocks.flatMap((id) => runOf(index.get(id).parent, index.get(id).node).map((n) => n.id))])];
     unique.sort((a, b) => rank(a) - rank(b));
     if (!unique.length) return false;
     const moved = new Set(unique);
@@ -584,10 +616,13 @@
       const first = rest.find((n) => n.group !== undefined);
       if (first && (anchor === null || destination.items.find((n) => n.id === anchor)?.group !== undefined)) anchor = first.id;
     }
+    if (blocks.length) anchor = snapBlock(destination.items, moved, anchor);
     const chain = anchor ? rest.slice(rest.findIndex((n) => n.id === anchor) + 1).map((n) => n.id).slice(0, 8) : [];
     const moves = unique.map((id) => ({ target: id, ...(index.has(id) && !index.get(id).node.key ? {} : { key: id.slice(4) }), from: index.get(id)?.parent?.id ?? null, position: null }));
     const labelOf = (id) => nodeLabel(index, id);
-    const title = name ?? 'Move ' + (moves.length === 1 ? moves[0].key ?? labelOf(moves[0].target) : moves.length + ' variables to ' + labelOf(destinationId));
+    const title = name ?? (blocks.length === 1
+      ? 'Move heading ' + index.get(blocks[0]).node.heading + (unique.length > 1 ? ' (' + variables(unique.length - 1) + ')' : '')
+      : 'Move ' + (moves.length === 1 ? moves[0].key ?? labelOf(moves[0].target) : moves.length + ' variables to ' + labelOf(destinationId)));
     const edit = { kind: 'move', to: destinationId, before: anchor, chain, moves, labels: { [destinationId]: labelOf(destinationId) } };
     const result = layoutEdit(title, edit, false);
     if (result === true) {
@@ -608,6 +643,7 @@
     let anchor = beforeId;
     if (anchor === id) anchor = destination.items[destination.items.indexOf(entry.node) + 1]?.id ?? null;
     if (anchor && !destination.items.some((n) => n.id === anchor)) { toast('Cannot move: the position no longer exists.', true); return false; }
+    if (level === 'heading') anchor = snapBlock(destination.items, new Set([id]), anchor);
     const rest = destination.items.filter((n) => n.id !== id);
     const chain = anchor ? rest.slice(rest.findIndex((n) => n.id === anchor) + 1).map((n) => n.id).slice(0, 8) : [];
     const where = nodeLabel(index, toId);
@@ -926,13 +962,15 @@
     const parents = new Set(ids.map((id) => index.get(id)?.parent?.id));
     if (parents.size === 1 && [...parents][0]) destination.value = [...parents][0];
     const before = el('select', { 'aria-label': 'Position in group' });
+    const markNode = mark ? index.get(mark)?.node : null;
+    // a heading moves with its run: only the places where no key follows are offered
+    const block = markNode?.heading !== undefined ? new Set([mark, ...runOf(index.get(mark).parent, markNode).map((n) => n.id)]) : null;
     const refresh = () => before.replaceChildren(el('option', { value: '', text: 'At the end' }),
-      ...positions(index.get(destination.value)?.node.items || []).filter(([n]) => !ids.includes(n.id)).map(([n, label]) =>
+      ...positions(index.get(destination.value)?.node.items || []).filter(([n]) => !ids.includes(n.id) && !(block && (block.has(n.id) || n.key !== undefined))).map(([n, label]) =>
         el('option', { value: n.id, text: 'Before ' + label })));
     refresh();
     destination.addEventListener('change', refresh);
     const single = !mark && names.length === 1 ? names[0] : null;
-    const markNode = mark ? index.get(mark)?.node : null;
     function finish() {
       $('modal').close();
       if (close) { close(); return; }
@@ -994,7 +1032,7 @@
     const refresh = () => {
       const option = current();
       const list = !option ? [] : option.level === 'section' ? tree.items : index.get(option.to).node.items;
-      const places = option?.level === 'heading' ? positions(list).filter(([n]) => !n.items) : positions(list).filter(([n]) => option?.level === 'section' ? n.name !== undefined : n.group !== undefined);
+      const places = option?.level === 'heading' ? positions(list).filter(([n]) => isMark(n)) : positions(list).filter(([n]) => option?.level === 'section' ? n.name !== undefined : n.group !== undefined);
       before.replaceChildren(el('option', { value: '', text: 'At the end' }),
         ...places.filter(([n]) => n.id !== id).map(([n, label]) => el('option', { value: n.id, text: 'Before ' + label })));
     };
@@ -1369,6 +1407,10 @@
   function moveSummary(index, edit) {
     const label = (id) => nodeLabel(index, id, edit.labels);
     const place = edit.before ? ' (before ' + label(edit.before) + ')' : ' (at the end)';
+    if (!edit.moves[0].key && edit.moves.length > 1) {
+      const keys = edit.moves.slice(1).map((move) => move.key);
+      return 'Move ' + label(edit.moves[0].target) + ' with ' + variables(keys.length) + ' → ' + label(edit.to) + place + ': ' + keys.join(', ');
+    }
     if (!edit.moves[0].key) return 'Move ' + label(edit.moves[0].target) + place;
     const origin = (move) => move.from === null && state.newRows.some((row) => row.name === move.key) ? 'new' : 'from ' + label(move.from);
     if (edit.moves.length === 1) return 'Move ' + edit.moves[0].key + ' (' + origin(edit.moves[0]) + ') → ' + label(edit.to) + place;
@@ -2638,16 +2680,17 @@
       const editing = layoutField === 'rename:' + node.id || layoutField === 'description:' + node.label;
       const children = node.kind === 'separator' ? [
         el('span', { class: 'tree-label visually-hidden', text: 'separator' }),
-        el('span', { class: 'separator-rule', 'aria-hidden': 'true' }),
+        el('span', { class: 'separator-rule short', 'aria-hidden': 'true' }),
         writable ? separatorMenu(node, index) : null,
+        el('span', { class: 'separator-rule', 'aria-hidden': 'true' }),
       ] : node.kind === 'heading' ? [
         layoutField === 'rename:' + node.id
           ? inlineLayoutField(layoutField, node.label, 'Name of heading ' + node.label, (raw) => renameGroup(node.id, raw))
           : el('span', { class: 'tree-label heading-label' }, marked(node.label, needle)),
         ...(node.note ? noteLine(node.id, node.note, node.path) : []),
-        el('span', { class: 'heading-rule', 'aria-hidden': 'true' }),
         writable ? noteButton(node) : null,
         writable ? headingMenu(node, index) : null,
+        el('span', { class: 'heading-rule', 'aria-hidden': 'true' }),
         node.note && openNotes.has(node.id) ? el('div', { class: 'tree-note-block' }, [markdown(node.note)]) : null,
       ] : group ? [
         el('span', { class: 'tree-chevron', 'aria-hidden': 'true', text: structure.expanded.has(node.id) ? '▾' : '▸' }),
@@ -2671,7 +2714,7 @@
         role: 'treeitem', 'data-id': node.id, 'aria-level': node.level, 'aria-expanded': group ? String(structure.expanded.has(node.id)) : undefined,
         'aria-current': current ? 'true' : undefined, 'aria-selected': writable && node.kind === 'key' ? String(selected) : undefined, tabindex: node.id === structure.focus ? '0' : '-1',
         draggable: writable && !editing && node.id !== UNASSIGNED ? 'true' : undefined,
-        class: 'tree-item ' + node.kind + ' level-' + node.level + (node.run ? ' in-run' : '') + (current ? ' find-current' : '') + (selected ? ' selected' : ''),
+        class: 'tree-item ' + node.kind + ' level-' + node.level + (node.run ? ' in-run' : '') + (dnd?.ids.includes(node.id) ? ' dragging' : '') + (current ? ' find-current' : '') + (selected ? ' selected' : ''),
       }, children);
       const extra = group && layoutField === 'subsection:' + node.id
         ? el('div', { class: 'tree-form level-' + (node.level + 1) }, [inlineLayoutField(layoutField, '', 'New subsection of ' + node.label, (raw) => !!createGroup(index.get(node.id).node, groupName(raw)))])
@@ -3020,15 +3063,19 @@
     const group = node.kind === 'group';
     const key = node.kind === 'key';
     const names = !key ? [] : structure.selection.has(node.label) ? selectionNames() : [node.label];
-    const text = !key ? node.label : names.length === 1 ? names[0] : names.length + ' variables';
+    const index = indexTree(projectedLayout());
+    const tree = index.get('root').node;
+    const entry = index.get(node.id);
+    // a heading is dragged with its run
+    const run = node.kind === 'heading' && entry ? runOf(entry.parent, entry.node).map((n) => n.id) : [];
+    const text = node.kind === 'heading' ? node.label + (run.length ? ' + ' + variables(run.length) : '')
+      : !key ? node.label : names.length === 1 ? names[0] : names.length + ' variables';
     const image = el('div', { class: 'drag-label', text });
     document.body.append(image);
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('text/plain', text);
     event.dataTransfer.setDragImage(image, 10, 10);
-    const index = indexTree(projectedLayout());
-    const tree = index.get('root').node;
-    dnd = { group, kind: key ? 'key' : kindOf(index.get(node.id)?.node, tree), ids: key ? names.map((name) => 'key:' + name) : [node.id], parent: node.parent?.id ?? 'root', index, image,
+    dnd = { group, kind: key ? 'key' : kindOf(index.get(node.id)?.node, tree), ids: key ? names.map((name) => 'key:' + name) : [node.id, ...run], parent: node.parent?.id ?? 'root', index, image,
       source: item, sourceId: node.id, y: event.clientY, marked: null, hover: null, timer: null, raf: 0, seen: performance.now() };
     item.addEventListener('dragend', endDrag, { once: true });
     for (const id of dnd.ids) treeItem(id)?.classList.add('dragging');
@@ -3042,6 +3089,29 @@
   //   subsection header (middle), a row inside a group      -> a heading at that place
   // `plain` drops only reorder (same level, same parent) or move a heading, a key or a separator as it is.
   function dropTarget(event) {
+    const drop = rawDropTarget(event);
+    return drop && snapDrop(drop);
+  }
+
+  // A heading block, or a group that becomes a heading, lands at a run boundary: the line is drawn where it will land.
+  function snapDrop(drop) {
+    const kind = dnd.kind;
+    const block = (kind === 'heading' && drop.plain) || ((kind === 'section' || kind === 'subsection') && drop.level === 'heading');
+    const destination = block && drop.to !== 'root' ? dnd.index.get(drop.to)?.node : null;
+    if (!destination?.items) return drop;
+    const moved = new Set(dnd.ids);
+    let anchor = drop.before;
+    if (anchor && moved.has(anchor)) anchor = destination.items.slice(destination.items.findIndex((n) => n.id === anchor) + 1).find((n) => !moved.has(n.id))?.id ?? null;
+    const before = snapBlock(destination.items, moved, anchor);
+    const last = destination.items.filter((n) => !moved.has(n.id)).at(-1);
+    const at = before ? { id: before, mode: 'before' } : last ? { id: last.id, mode: 'after' } : { id: drop.to, mode: 'into' };
+    const shown = structure.shown.find((candidate) => candidate.id === at.id);
+    const item = treeItem(at.id);
+    if (!shown || !item) return { ...drop, before };
+    return { ...drop, before, item, node: shown, mode: at.mode };
+  }
+
+  function rawDropTarget(event) {
     const item = event.target.closest?.('[role="treeitem"]');
     const node = item && structure.shown.find((candidate) => candidate.id === item.dataset.id);
     if (!node || !dnd || node.id === UNASSIGNED) return null;
@@ -3059,6 +3129,7 @@
       return { item, mode, to, before, level, plain, node, hint: plain ? '' : kind === 'subsection' && level === 'subsection' ? 'into ' + titleOf(into) : hints[level] };
     };
     if (structural && within(dnd.index, node, source)) return null;
+    if (kind === 'heading' && dnd.ids.includes(node.id)) return null; // the block cannot land inside itself
     const siblings = entry.parent.items;
     const next = siblings[siblings.indexOf(entry.node) + 1] ?? null;
     if (node.kind === 'group') {

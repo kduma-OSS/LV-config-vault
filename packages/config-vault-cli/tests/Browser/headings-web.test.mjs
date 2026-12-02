@@ -230,47 +230,48 @@ test('a separator is added above a key, saved as a lone full line, and removed a
   });
 });
 
-test('dragging a heading moves only the heading line; a key dropped right after a heading lands first under it', { skip }, async () => {
+test('dragging a heading moves it with its run; a key dropped right after a heading lands first under it', { skip }, async () => {
   await withEditor(emszmalVault, size, async ({ page, dir }) => {
     await openTree(page, 'Integrations', 'emSzmal API');
-    // the heading goes below BANK_TOKEN: BANK_URL now belongs to its run, the keys stay where they are
-    await dragItem(page, await headingSel(page, ACCOUNTS), itemSel('key:BANK_TOKEN'), 0.75);
-    assert.deepEqual(await queueNames(page), ['Move heading ' + ACCOUNTS]);
-    assert.deepEqual(await treeText(page), ['Integrations', 'INTEGRATIONS_MODE', 'emSzmal API', 'EMSZMAL_API_ID', 'EMSZMAL_API_KEY', LOGIN, 'BANK_LOGIN', 'BANK_PASSWORD', 'BANK_PIN',
-      'BANK_TOKEN', ACCOUNTS, 'BANK_URL', 'ACCOUNT_PLN', 'ACCOUNT_EUR', 'Webhooks', 'Mail']);
+    // the heading of the bank login goes below the last key of the group: its five keys come along, the other run stays intact
+    await dragItem(page, await headingSel(page, LOGIN), itemSel('key:ACCOUNT_EUR'), 0.75);
+    assert.deepEqual(await queueNames(page), ['Move heading ' + LOGIN + ' (5 variables)']);
+    assert.deepEqual(await treeText(page), ['Integrations', 'INTEGRATIONS_MODE', 'emSzmal API', 'EMSZMAL_API_ID', 'EMSZMAL_API_KEY', ACCOUNTS, 'ACCOUNT_PLN', 'ACCOUNT_EUR', LOGIN, 'BANK_LOGIN',
+      'BANK_PASSWORD', 'BANK_PIN', 'BANK_TOKEN', 'BANK_URL', 'Webhooks', 'Mail']);
 
     // a key dropped on the lower half of a heading row becomes the first key of that run
-    await dragItem(page, itemSel('key:EMSZMAL_API_KEY'), await headingSel(page, LOGIN), 0.75);
+    await dragItem(page, itemSel('key:EMSZMAL_API_KEY'), await headingSel(page, ACCOUNTS), 0.75);
     assert.deepEqual((await queueNames(page)).slice(-1), ['Move EMSZMAL_API_KEY']);
-    assert.deepEqual((await treeText(page)).slice(3, 8), ['EMSZMAL_API_ID', LOGIN, 'EMSZMAL_API_KEY', 'BANK_LOGIN', 'BANK_PASSWORD']);
+    assert.deepEqual((await treeText(page)).slice(3, 8), ['EMSZMAL_API_ID', ACCOUNTS, 'EMSZMAL_API_KEY', 'ACCOUNT_PLN', 'ACCOUNT_EUR']);
 
     await previewReady(page);
     await saveAndWait(page);
     const defaults = lines(dir, 'default.env');
-    const login = defaults.indexOf(heading(LOGIN));
-    assert.equal(defaults[login - 2], 'EMSZMAL_API_ID=id-1');
-    assert.deepEqual(defaults.slice(login + 1, login + 6), ['# Credentials used by the **bank** sync', '', 'EMSZMAL_API_KEY=key-1', 'BANK_LOGIN=jan', 'BANK_PASSWORD=pw']);
     const accounts = defaults.indexOf(heading(ACCOUNTS));
-    assert.deepEqual(defaults.slice(accounts - 3, accounts + 4), ['BANK_PIN=1234', 'BANK_TOKEN=tok', '', heading(ACCOUNTS), 'BANK_URL=https://bank.example.test', 'ACCOUNT_PLN=PL00', 'ACCOUNT_EUR=PL11']);
+    assert.equal(defaults[accounts - 2], 'EMSZMAL_API_ID=id-1');
+    assert.deepEqual(defaults.slice(accounts + 1, accounts + 4), ['EMSZMAL_API_KEY=key-1', 'ACCOUNT_PLN=PL00', 'ACCOUNT_EUR=PL11']);
+    const login = defaults.indexOf(heading(LOGIN));
+    assert.deepEqual(defaults.slice(login, login + 9), [heading(LOGIN), '# Credentials used by the **bank** sync', '', 'BANK_LOGIN=jan', 'BANK_PASSWORD=pw', 'BANK_PIN=1234', 'BANK_TOKEN=tok',
+      'BANK_URL=https://bank.example.test', '']);
   });
 });
 
-test('Move to… moves a heading to the end of another group', { skip }, async () => {
+test('Move to… moves a heading with its run to the end of another group', { skip }, async () => {
   await withEditor(emszmalVault, size, async ({ page, dir }) => {
     await openTree(page, 'Integrations', 'emSzmal API', 'Webhooks');
     await markMenu(page, await headingSel(page, ACCOUNTS), 'Move to…');
     await page.waitForSelector('select[aria-label="Destination group"]');
     const options = await page.$$eval('select[aria-label="Position in group"] option', (n) => n.map((o) => o.textContent));
-    assert.deepEqual(options.slice(0, 4), ['At the end', 'Before EMSZMAL_API_ID', 'Before EMSZMAL_API_KEY', 'Before heading ' + LOGIN]);
+    assert.deepEqual(options, ['At the end', 'Before heading ' + LOGIN], 'only run boundaries are offered');
     await page.select('select[aria-label="Destination group"]', await page.$$eval('select[aria-label="Destination group"] option', (n) => n.find((o) => o.textContent === 'Integrations / Webhooks').value));
     await page.click('#modal-body button[type=submit]');
-    assert.deepEqual(await queueNames(page), ['Move heading ' + ACCOUNTS]);
-    assert.deepEqual((await treeText(page)).slice(-6), ['ACCOUNT_EUR', 'Webhooks', 'WEBHOOK_URL', 'WEBHOOK_SECRET', ACCOUNTS, 'Mail']);
+    assert.deepEqual(await queueNames(page), ['Move heading ' + ACCOUNTS + ' (2 variables)']);
+    assert.deepEqual((await treeText(page)).slice(-7), ['Webhooks', 'WEBHOOK_URL', 'WEBHOOK_SECRET', ACCOUNTS, 'ACCOUNT_PLN', 'ACCOUNT_EUR', 'Mail']);
     await previewReady(page);
     await saveAndWait(page);
     const defaults = lines(dir, 'default.env');
-    assert.ok(defaults.indexOf(heading(ACCOUNTS)) > defaults.indexOf('WEBHOOK_SECRET=s3'));
-    assert.equal(defaults[defaults.indexOf('ACCOUNT_PLN=PL00') - 1], 'BANK_URL=https://bank.example.test', 'the keys of the old run stay where they were');
+    assert.deepEqual(defaults.slice(defaults.indexOf('WEBHOOK_SECRET=s3'), defaults.indexOf('WEBHOOK_SECRET=s3') + 5), ['WEBHOOK_SECRET=s3', '', heading(ACCOUNTS), 'ACCOUNT_PLN=PL00', 'ACCOUNT_EUR=PL11']);
+    assert.ok(defaults.indexOf('BANK_URL=https://bank.example.test') < defaults.indexOf('WEBHOOK_URL=https://hook.example.test'));
   });
 });
 
@@ -333,7 +334,8 @@ test('a subsection never moves above the headings and keys of its section: dropp
     await openTree(page, 'Integrations');
     await dragItem(page, await groupSel(page, 'emSzmal API'), itemSel('key:INTEGRATIONS_MODE'), 0.25);
     assert.deepEqual(await queueNames(page), ['Make emSzmal API a heading in Integrations'], 'a level change, see regroup.test.mjs');
-    assert.deepEqual((await treeText(page)).slice(0, 3), ['Integrations', 'emSzmal API', 'EMSZMAL_API_ID'], 'a heading, not a subsection above the keys');
+    // dropped on the first key of the own items (inside a run) it snaps to the end of that run, before the next subsection
+    assert.deepEqual((await treeText(page)).slice(0, 4), ['Integrations', 'INTEGRATIONS_MODE', 'emSzmal API', 'EMSZMAL_API_ID'], 'a heading, not a subsection above the keys');
     await page.click('#queue-list button');
     assert.deepEqual((await treeText(page)).slice(0, 4), ['Integrations', 'INTEGRATIONS_MODE', 'emSzmal API', 'Webhooks']);
     const disabled = await page.evaluate((selector) => [...document.querySelectorAll(selector + ' .action-popover button')].filter((b) => b.disabled).map((b) => b.textContent), await groupSel(page, 'emSzmal API'));

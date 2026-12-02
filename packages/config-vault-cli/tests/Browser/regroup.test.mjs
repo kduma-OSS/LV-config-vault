@@ -211,11 +211,13 @@ test('a group dropped into a subsection or between its items becomes a heading w
     // between the items: Refunds above PAYMENTS_MODE, a heading in the own items of the section Payments
     const drag = await beginDrag(page, await groupSel(page, 'Refunds'));
     await drag.over(itemSel('key:PAYMENTS_MODE'), 0.25);
-    assert.equal(await page.$eval(itemSel('key:PAYMENTS_MODE'), (n) => n.dataset.dropHint), 'as heading');
+    // the position is inside the run of the own keys: it snaps to the end of them, the line is drawn above the subsection Cards
+    assert.equal(await page.$eval(await groupSel(page, 'Cards'), (n) => n.dataset.dropHint), 'as heading');
+    assert.ok(await page.$eval(await groupSel(page, 'Cards'), (n) => n.classList.contains('drop-before')));
     await drag.drop(itemSel('key:PAYMENTS_MODE'), 0.25);
     assert.deepEqual(await queueNames(page), ['Make Refunds a heading in Payments']);
     let tree = await rows(page);
-    assert.deepEqual(rowsBelow(tree, 'Payments').slice(0, 4), [[2, 'Refunds'], [2, 'REFUNDS_DAYS'], [2, 'PAYMENTS_MODE'], [2, 'Cards']]);
+    assert.deepEqual(rowsBelow(tree, 'Payments').slice(0, 4), [[2, 'PAYMENTS_MODE'], [2, 'Refunds'], [2, 'REFUNDS_DAYS'], [2, 'Cards']]);
     assert.equal((await treeItems(page)).filter((i) => i.text === 'Refunds').length, 1);
 
     // a section with notes into a subsection: Billing, Gateway and Login (own heading) follow flat, notes stay on the headings
@@ -235,10 +237,11 @@ test('a group dropped into a subsection or between its items becomes a heading w
     await saveAndWait(page);
     const defaults = lines(dir, 'default.env');
     assert.ok(find(defaults, [heading('Billing'), '# Billing **note**', '', 'BILLING_CURRENCY=EUR']) > 0, defaults.join('\n'));
-    assert.ok(find(defaults, [heading('Refunds'), 'REFUNDS_DAYS=14', 'PAYMENTS_MODE=live']) > 0, defaults.join('\n'));
+    assert.ok(find(defaults, [heading('Refunds'), 'REFUNDS_DAYS=14']) > 0, defaults.join('\n'));
     assert.equal(find(defaults, banner('Billing', true)), -1);
     // the heading comes before the first subsection banner of Payments: a section's own items stay first
     assert.ok(defaults.indexOf(heading('Refunds')) < find(defaults, banner('Cards', false)));
+    assert.ok(defaults.indexOf('PAYMENTS_MODE=live') < defaults.indexOf(heading('Refunds')), 'the own keys were not captured by the new heading');
   });
 });
 
@@ -305,12 +308,12 @@ test('Move to… and the quick actions do the same from the keyboard', { skip },
     assert.ok(options.includes('Payments / Cards (as heading)'));
     assert.ok(!options.some((text) => text.startsWith('Billing / Gateway')), 'not into itself');
     await setSelect(page, 'Destination', 'Payments / Cards (as heading)');
-    await setSelect(page, 'Position', 'Before CARDS_EXTRA');
+    await setSelect(page, 'Position', 'Before separator 1');
     await page.click('#modal-body button[type=submit]');
     assert.equal((await queueNames(page)).at(-1), 'Make Gateway a heading in Payments / Cards');
     const tree = await rows(page);
     assert.deepEqual(rowsBelow(tree, 'Cards').map(([, text]) => text), [
-      'CARDS_BIN', 'Bank login', 'BANK_USER', 'BANK_PASS', 'separator', 'Gateway', 'GATEWAY_HOST', 'Login', 'GATEWAY_USER', 'CARDS_EXTRA',
+      'CARDS_BIN', 'Bank login', 'BANK_USER', 'BANK_PASS', 'Gateway', 'GATEWAY_HOST', 'Login', 'GATEWAY_USER', 'separator', 'CARDS_EXTRA',
     ]);
 
     // "Make subsection of…" on a section, M on a group row
