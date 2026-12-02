@@ -1,21 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import { skipReason, withEditor, tab, setView, treeItems, rowMenu, groupMenu, activeCell, hideLayer } from './harness.mjs';
+import { readStructure, readUnassigned, skipReason, withEditor, tab, setView, treeItems, rowMenu, groupMenu, activeCell, hideLayer } from './harness.mjs';
 import { densityVault, largeVault, readOnlyVault } from './fixtures.mjs';
 
 const skip = skipReason();
 const size = { width: 1680, height: 950 };
 
-/** The expected tree in document order, from the files of the vault. */
+/** The expected tree in document order, from the layer files of the vault; the keys that are in no group come last, under Unassigned. */
 function expectedTree(dir) {
-  const layout = JSON.parse(fs.readFileSync(path.join(dir, 'layout.json'), 'utf8'));
+  const layout = readStructure(dir);
   const out = [];
-  const keys = new Set();
   const walk = (items, level) => {
     for (const item of items) {
-      if (item.key) { keys.add(item.key); out.push({ level, label: item.key, description: item.description ?? '', group: false }); }
+      if (item.key) out.push({ level, label: item.key, description: item.description ?? '', group: false });
       else {
         out.push({ level, label: item.name ?? item.group, description: '', group: true });
         walk(item.items, level + 1);
@@ -23,11 +20,10 @@ function expectedTree(dir) {
     }
   };
   walk(layout.sections, 1);
-  const free = fs.readFileSync(path.join(dir, 'default.env'), 'utf8').split('\n')
-    .filter((line) => /^[A-Z_][A-Z0-9_]*=/.test(line)).map((line) => line.split('=')[0]).filter((key) => !keys.has(key));
+  const free = readUnassigned(dir);
   if (free.length) {
     out.push({ level: 1, label: 'Unassigned', description: '', group: true });
-    for (const key of free) out.push({ level: 2, label: key, description: '', group: false });
+    for (const { key } of free) out.push({ level: 2, label: key, description: '', group: false });
   }
   return out;
 }
@@ -96,10 +92,10 @@ test('the tree follows the document order, with Unassigned last', { skip }, asyn
     assert.deepEqual(items.map((i) => [i.level, i.text]), expected.map((e) => [e.level, e.label]));
 
     const labels = items.map((i) => i.text);
-    // a section-level key after the subsections keeps the section indentation
+    // the section-level keys come before the subsections and keep the section indentation
     const tax = items[labels.indexOf('BILLING_TAX_MODE')];
     assert.equal(tax.level, 2);
-    assert.ok(labels.indexOf('BILLING_TAX_MODE') > labels.indexOf('REFUNDS_REGION'));
+    assert.ok(labels.indexOf('BILLING_TAX_MODE') < labels.indexOf('Gateway'));
     assert.equal(items[labels.indexOf('REFUNDS_REGION')].level, 3);
     assert.ok(labels.indexOf('BILLING_CURRENCY') < labels.indexOf('Gateway'));
     assert.deepEqual(labels.slice(-5), ['Unassigned', 'LEGACY_FLAG', 'OLD_ENDPOINT', 'SCRATCH_VALUE', 'TMP_DEBUG']);
@@ -260,7 +256,7 @@ test('a read-only layout still shows the tree and find, and says why', { skip },
   await withEditor(readOnlyVault, size, async ({ page }) => {
     assert.equal(await page.$eval('#structure-reason', (n) => n.textContent), '');
     await setView(page, 'structure');
-    assert.equal(await page.$eval('#structure-reason', (n) => n.textContent), 'Layout contains unknown fields.');
+    assert.match(await page.$eval('#structure-reason', (n) => n.textContent), /^production\.env: .*several lines/);
     assert.deepEqual((await treeItems(page)).map((i) => i.text), ['Mail']);
     await page.click('#find-btn');
     await page.type('#find-input', 'sender');

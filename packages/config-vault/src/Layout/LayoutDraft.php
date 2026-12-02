@@ -21,7 +21,7 @@ final class LayoutDraft
             foreach ($section['items'] as $item) {
                 $items[isset($item['key']) ? 'key:'.$item['key'] : 'group:'.strlen($id).':'.$id.$item['group']] = $item;
             }
-            $this->sections[$id] = ['name' => $section['name'], 'items' => $items];
+            $this->sections[$id] = ['name' => $section['name'], 'items' => $items] + (isset($section['note']) ? ['note' => $section['note']] : []);
         }
     }
 
@@ -65,7 +65,7 @@ final class LayoutDraft
     public function document(): array
     {
         return ['version' => 1, 'sections' => array_values(array_map(
-            static fn (array $section): array => ['name' => $section['name'], 'items' => array_values($section['items'])],
+            static fn (array $section): array => ['name' => $section['name']] + (isset($section['note']) ? ['note' => $section['note']] : []) + ['items' => array_values($section['items'])],
             $this->sections,
         ))];
     }

@@ -7,6 +7,7 @@ namespace App\Tui;
 use App\Commands\TuiCancelled;
 use App\Matrix\CellState;
 use App\Matrix\MatrixColumn;
+use KDuma\LaravelConfigVault\Commands\OutputSafe;
 
 /**
  * The matrix of variables x layers with a cell cursor: a read-only browser. It moves, scrolls, searches, chooses columns and the
@@ -213,7 +214,13 @@ final class MatrixView implements FooterButtons
             $y = 2 + $offset;
 
             if ($line['header']) {
-                $frame->put($y, 0, (isset($line['subsection']) ? '  └ ' : '§ ').($line['name'] === '' ? 'Unassigned' : $line['name']), Style::BOLD | Style::CYAN);
+                $title = (isset($line['subsection']) ? '  └ ' : '§ ').($line['name'] === '' ? 'Unassigned' : $line['name']);
+                $frame->put($y, 0, $title, Style::BOLD | Style::CYAN);
+
+                if (isset($line['note']) && ($room = $frame->width - Text::width($title) - 4) > 4) { // the first line of the note, plain text
+                    $first = explode("\n", $line['note'])[0];
+                    $frame->put($y, Text::width($title) + 3, Text::clip(OutputSafe::clean(mb_scrub($first, 'UTF-8'), ' ', false), $room), Style::DIM);
+                }
 
                 continue;
             }

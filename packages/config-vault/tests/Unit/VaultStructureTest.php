@@ -74,14 +74,15 @@ it('merges the groups of a section and takes the group of a key from the first l
         ->and($flat['A']['groups'])->toBe(['S0' => ['K3'], 'S1' => ['K4', 'K2']]);
 });
 
-it('lists unassigned keys first as a section named Unassigned, and section keys before subsections', function (): void {
+it('does not list unassigned keys in the document, and puts section keys before subsections', function (): void {
     $structure = structure_of([
         'default.env' => "FREE=1\n# == A ==\n# -- S --\nK=1\nLATE=1\n",
     ]);
     $document = $structure->document();
 
-    expect($document['sections'][0])->toBe(['name' => 'Unassigned', 'items' => [['key' => 'FREE']]])
-        ->and($document['sections'][1]['items'][0])->toHaveKey('group');
+    expect($structure->unassigned())->toBe(['FREE'])
+        ->and(array_column($document['sections'], 'name'))->toBe(['A'])
+        ->and($document['sections'][0]['items'][0])->toHaveKey('group');
 });
 
 it('takes the first non-empty description and note and counts keys that exist only disabled', function (): void {
@@ -96,15 +97,15 @@ it('takes the first non-empty description and note and counts keys that exist on
         ->and($document['sections'][0]['items'])->toBe([['key' => 'K', 'description' => 'first'], ['key' => 'ONLY', 'description' => 'for only']]);
 });
 
-it('reads a legacy inline description when the inline comments agree and warns about it', function (): void {
+it('never reads an inline comment as a description, and offers the ones that agree as candidates', function (): void {
     $structure = structure_of([
-        'default.env' => "A=1 #Host\nB=1 #one\nC=1\n",
-        'production.env' => "A=2 #Host\nB=2 #two\n",
+        'default.env' => "A=1 #Host\nB=1 #one\nC=1\nD=1 #Own\n",
+        'production.env' => "A=2 #Host\nB=2 #two\n# Above\nD=2\nE=1 #Single\n",
     ]);
 
-    expect($structure->descriptions())->toBe(['A' => 'Host'])
-        ->and($structure->drift())->toContain('A: description is stored inline')
-        ->and($structure->drift())->not->toContain('B: description is stored inline');
+    expect($structure->descriptions())->toBe(['D' => 'Above'])
+        ->and($structure->inlineDescriptionCandidates())->toBe(['A' => 'Host', 'E' => 'Single'])
+        ->and($structure->drift())->not->toContain('A: description is stored inline');
 });
 
 it('reports the exact drift strings', function (): void {

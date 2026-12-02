@@ -62,21 +62,21 @@ final class TuiVault
     /**
      * default:     section App: APP_NAME, APP_DEBUG=0, EMPTY="", LONG
      * production:  key only
-     * staging:     APP_DEBUG=1, API_TOKEN (encrypted, TuiVault::SECRET), section Mail: MAIL_HOST, MAIL_PORT
-     * staging.web: MAIL_HOST override
+     * staging:     API_TOKEN (encrypted, TuiVault::SECRET, unassigned), section App: APP_DEBUG=1, section Mail: MAIL_HOST, MAIL_PORT
+     * staging.web: section Mail: MAIL_HOST override (the layers carry the same structure: no drift)
      */
     public static function sample(?string $dir = null): string
     {
         return self::make([
             'default.env' => "# == App ==\nAPP_NAME=Demo\nAPP_DEBUG=0\nEMPTY=\nLONG=\"a value much longer than any cell of the matrix\"\n",
-            'staging.env' => "APP_DEBUG=1\nAPI_TOKEN={secret:staging:API_TOKEN:".self::SECRET."}\n# == Mail ==\nMAIL_HOST=smtp.example.com\nMAIL_PORT=587\n",
-            'staging.web.env' => "MAIL_HOST=web.example.com\n",
+            'staging.env' => 'API_TOKEN={secret:staging:API_TOKEN:'.self::SECRET."}\n\n\n# == App ==\nAPP_DEBUG=1\n\n\n# == Mail ==\nMAIL_HOST=smtp.example.com\nMAIL_PORT=587\n",
+            'staging.web.env' => "# == Mail ==\nMAIL_HOST=web.example.com\n",
         ], ['production'], $dir);
     }
 
     /**
      * The fixture of the old TuiCommandTest (tuiSeed()), with vault/.gitignore so a review shows no existing problem:
-     * default:  section App: APP_NAME=Vault
+     * default:  section App: APP_NAME=Vault, and the empty section Mail (default.env carries the whole skeleton)
      * staging:  section Mail: MAIL_HOST=smtp.example.com, API_TOKEN (encrypted, TuiVault::SEED_SECRET)
      *
      * @param  array<string, string>  $files  more files, or replacements of the two above
@@ -85,7 +85,7 @@ final class TuiVault
     public static function seed(array $files = [], array $environments = []): string
     {
         $dir = self::make([
-            'default.env' => "# == App ==\nAPP_NAME=Vault\n",
+            'default.env' => "# == App ==\nAPP_NAME=Vault\n\n\n# == Mail ==\n",
             'staging.env' => "# == Mail ==\nMAIL_HOST=smtp.example.com\nAPI_TOKEN={secret:staging:API_TOKEN:".self::SEED_SECRET."}\n",
             ...$files,
         ], ['staging', ...$environments]);

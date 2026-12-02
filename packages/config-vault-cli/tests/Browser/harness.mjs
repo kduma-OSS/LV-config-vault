@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { renderLayer } from './fixtures.mjs';
 
 export const cliDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -254,4 +255,125 @@ export async function dragItem(page, fromSelector, toSelector, at = 0.5) {
 /** Saves a screenshot when EDITOR_SCREENSHOTS names a directory (used to document the feature, not by the checks). */
 export async function shot(page, name) {
   if (process.env.EDITOR_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.EDITOR_SCREENSHOTS, name + '.png') });
+}
+
+// ---------- the structure in the layer files ----------
+const FULL = /^#{10,}$/;
+const TITLE = /^#{3,}\s+(.+?)\s+#{3,}$/;
+const ENTRY = /^(#~ )?([A-Za-z0-9_.]+)=(.*)$/;
+
+/** The layer files of a vault in layer order: default.env, then every environment with its variants (sorted by name). */
+function layerFiles(dir) {
+  const files = fs.readdirSync(dir).filter((file) => file.endsWith('.env') && file !== 'default.env').sort();
+  return [...(fs.existsSync(path.join(dir, 'default.env')) ? ['default.env'] : []), ...files];
+}
+
+/** One layer file: its groups (section, subsection, note) and entries (key, description, value, disabled) in file order. */
+function parseLayer(text) {
+  const lines = text.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  const groups = [{ section: null, subsection: null, note: null, entries: [] }];
+  let comments = [];
+  let afterHeader = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (FULL.test(line) || (TITLE.test(line) && !FULL.test(line) && FULL.test(lines[i - 1] ?? '') && FULL.test(lines[i + 1] ?? ''))) {
+      let start = i;
+      while (FULL.test(lines[i + 1] ?? '') || (TITLE.test(lines[i + 1] ?? '') && !FULL.test(lines[i + 1]))) i++;
+      const block = lines.slice(start, i + 1);
+      const at = block.findIndex((l) => !FULL.test(l));
+      if (at < 0) continue;
+      const above = at;
+      const title = block[at].match(TITLE)[1];
+      comments = [];
+      const section = above >= 2;
+      const previous = groups.findLast((g) => g.section !== null);
+      groups.push({ section: section ? title : previous.section, subsection: section ? null : title, note: null, entries: [] });
+      afterHeader = true;
+      continue;
+    }
+    const entry = line.match(ENTRY);
+    if (entry) {
+      groups.at(-1).entries.push({ key: entry[2], description: comments.length ? comments.join('\n') : null, value: entry[3], disabled: !!entry[1] });
+      comments = [];
+      afterHeader = false;
+      continue;
+    }
+    if (line.startsWith('#')) {
+      comments.push(line.replace(/^# ?/, '').trimEnd());
+      continue;
+    }
+    if (line === '' && afterHeader && comments.length) groups.at(-1).note = comments.join('\n');
+    if (line === '') afterHeader = false;
+    comments = [];
+  }
+  return groups;
+}
+
+const mergeInto = (canonical, sequence) => {
+  let previous = null;
+  for (const item of sequence) {
+    if (!canonical.includes(item)) canonical.splice(previous === null ? 0 : canonical.indexOf(previous) + 1, 0, item);
+    previous = item;
+  }
+};
+
+/** The merged structure of the layer files as a layout document (what the editor's matrix carries): Unassigned first, then the sections. */
+function mergeStructure(dir) {
+  const id = (g) => (g.section === null ? '' : g.subsection === null ? 'S:' + g.section : 'U:' + g.section + '\0' + g.subsection);
+  const sections = [];
+  const subsections = {};
+  const keys = {};
+  const home = {};
+  const info = {};
+  const layers = layerFiles(dir).map((file) => parseLayer(fs.readFileSync(path.join(dir, file), 'utf8')));
+  for (const groups of layers) {
+    mergeInto(sections, groups.filter((g) => g.section !== null && g.subsection === null).map((g) => g.section));
+    for (const section of new Set(groups.map((g) => g.section).filter(Boolean))) {
+      subsections[section] ??= [];
+      mergeInto(subsections[section], groups.filter((g) => g.section === section && g.subsection !== null).map((g) => g.subsection));
+    }
+    for (const g of groups) {
+      if (g.section !== null) info[id(g)] ??= { note: g.note };
+      for (const entry of g.entries) home[entry.key] ??= id(g);
+    }
+  }
+  for (const groups of layers) {
+    const byGroup = {};
+    for (const g of groups) for (const entry of g.entries) (byGroup[home[entry.key]] ??= []).push(entry.key);
+    for (const [group, sequence] of Object.entries(byGroup)) mergeInto((keys[group] ??= []), sequence);
+  }
+  const descriptions = {};
+  for (const groups of layers) for (const g of groups) for (const entry of g.entries) if (entry.description && !descriptions[entry.key]) descriptions[entry.key] = entry.description;
+  const items = (group) => (keys[group] ?? []).map((key) => descriptions[key] ? { key, description: descriptions[key] } : { key });
+  const out = [];
+  for (const name of sections) {
+    const entry = { name, ...(info['S:' + name]?.note ? { note: info['S:' + name].note } : {}) };
+    const children = items('S:' + name);
+    for (const sub of subsections[name] ?? []) {
+      children.push({ group: sub, ...(info['U:' + name + '\0' + sub]?.note ? { note: info['U:' + name + '\0' + sub].note } : {}), items: items('U:' + name + '\0' + sub) });
+    }
+    out.push({ ...entry, items: children });
+  }
+  return { document: { version: 1, sections: out }, unassigned: items('') };
+}
+
+/** The merged structure of the layer files as a layout document (what the editor's matrix carries); keys in no group are not listed. */
+export const readStructure = (dir) => mergeStructure(dir).document;
+
+/** The keys that belong to no group, with their descriptions, in canonical order. */
+export const readUnassigned = (dir) => mergeStructure(dir).unassigned;
+
+/** Writes a layout document into every layer file, keeping the values and parked definitions of each layer (like a structure save). */
+export function writeStructure(dir, document) {
+  const files = layerFiles(dir);
+  const values = files.map((file) => {
+    const map = {};
+    for (const g of parseLayer(fs.readFileSync(path.join(dir, file), 'utf8'))) for (const e of g.entries) map[e.key] = e.disabled ? { value: e.value, disabled: true } : e.value;
+    return map;
+  });
+  const listed = new Set(document.sections.flatMap((section) => section.items.flatMap((item) => item.key ? [item.key] : item.items.map((child) => child.key))));
+  const unassigned = mergeStructure(dir).unassigned.filter((item) => !listed.has(item.key)); // whatever the document does not list stays unassigned
+  const sections = document.sections;
+  files.forEach((file, at) => fs.writeFileSync(path.join(dir, file), renderLayer(sections, unassigned, values[at], file === 'default.env')));
 }

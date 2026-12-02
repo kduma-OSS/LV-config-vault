@@ -21,7 +21,7 @@ afterEach(function (): void {
     @rmdir($this->dir);
 });
 
-it('lists columns and shows unassigned rows before derived sections', function (): void {
+it('lists columns and shows unassigned rows before the sections of the structure', function (): void {
     ($this->write)('default.env', "# == Core ==\n# the name\nAPP=a\nZED=z\n");
     ($this->write)('production.env', "EXTRA=1\nAPP=b\n");
     ($this->write)('production.web.env', "WEB=1\nEXTRA=2\n");
@@ -33,9 +33,10 @@ it('lists columns and shows unassigned rows before derived sections', function (
     $matrix = VaultMatrix::build($this->vault);
 
     expect(array_map(static fn ($c): string => $c->id, $matrix->columns()))->toBe(['default', 'production', 'production.app', 'production.web', 'qa', 'staging'])
-        ->and(array_map(static fn ($r): string => $r->name, $matrix->rows()))->toBe(['EXTRA', 'APPONLY', 'WEB', 'STAGE', 'APP', 'ZED'])
+        ->and(array_map(static fn ($r): string => $r->name, $matrix->rows()))->toBe(['STAGE', 'WEB', 'APPONLY', 'EXTRA', 'APP', 'ZED'])
         ->and($matrix->rows()[4]->section)->toBe('Core')
-        ->and($matrix->rows()[4]->comments)->toBe(['# the name'])
+        ->and($matrix->rows()[4]->description)->toBe('the name')
+        ->and($matrix->rows()[0]->section)->toBeNull()
         ->and($matrix->sections())->toBe([null, 'Core']);
 
     $qa = $matrix->columns()[4];
@@ -49,7 +50,7 @@ it('lists columns and shows unassigned rows before derived sections', function (
         ->and($matrix->columns()[3]->variant)->toBe('web');
 });
 
-it('takes the section and comments from the first layer that defines the row', function (): void {
+it('takes the section and the shared description from the structure of the layers', function (): void {
     ($this->write)('default.env', "A=1\n");
     ($this->write)('production.env', "# == Prod ==\n# about b\nB=1\nA=2\n");
 
@@ -58,7 +59,7 @@ it('takes the section and comments from the first layer that defines the row', f
     expect($rows[0]->name)->toBe('A')
         ->and($rows[0]->section)->toBeNull()
         ->and($rows[1]->section)->toBe('Prod')
-        ->and($rows[1]->comments)->toBe(['# about b']);
+        ->and($rows[1]->description)->toBe('about b');
 });
 
 it('describes plain, encrypted, inherited and missing cells', function (): void {
@@ -143,7 +144,7 @@ it('marks a layer that cannot be read as not editable and gives it no values', f
         ->and($columns['qa']['editable'])->toBeFalse()
         ->and($columns['staging']['editable'])->toBeTrue()
         ->and($columns['default']['editable'])->toBeTrue()
-        ->and(array_map(static fn ($r): string => $r->name, $matrix->rows()))->toBe(['A', 'X'])
+        ->and(array_map(static fn ($r): string => $r->name, $matrix->rows()))->toBe(['X', 'A'])
         ->and($matrix->cell('A', 'production')->inheritedFrom)->toBe('default');
 });
 
@@ -220,69 +221,111 @@ it('exposes the sections of every column file, including empty ones', function (
         ->and($byId['staging'])->toBe([]);
 });
 
-it('carries the comment of each layer per cell and the comment of the source layer on an inherited cell', function (): void {
+it('carries the layer note of each layer per cell and the note of the source layer on an inherited cell', function (): void {
     ($this->write)('default.env', "# base text\nA=1\nB=2 # b default\nC=3\n");
     ($this->write)('production.env', "A=5 #prod text\nC=vault:v1:aaaaaaaa:bbbbbbbb:Zm9v\n");
     ($this->write)('production.web.env', "# web\n# text\nB=9\n");
 
     $matrix = VaultMatrix::build($this->vault);
-    $comment = static fn (string $name, string $column): ?string => $matrix->cell($name, $column)->comment;
+    $note = static fn (string $name, string $column): ?string => $matrix->cell($name, $column)->comment;
 
-    expect($comment('A', 'default'))->toBe('base text')
-        ->and($comment('A', 'production'))->toBe('prod text')
-        ->and($comment('A', 'production.web'))->toBe('prod text')
+    expect($note('A', 'default'))->toBeNull()
+        ->and($note('A', 'production'))->toBe('prod text')
+        ->and($note('A', 'production.web'))->toBe('prod text')
         ->and($matrix->cell('A', 'production.web')->inheritedFrom)->toBe('production')
-        ->and($comment('B', 'default'))->toBe('b default')
-        ->and($comment('B', 'production'))->toBe('b default')
-        ->and($comment('B', 'production.web'))->toBe("web\ntext")
-        ->and($comment('C', 'production'))->toBeNull()
+        ->and($note('B', 'default'))->toBe('b default')
+        ->and($note('B', 'production'))->toBe('b default')
+        ->and($note('B', 'production.web'))->toBeNull()
+        ->and($note('C', 'production'))->toBeNull()
         ->and($matrix->cell('A', 'production')->toArray()['comment'])->toBe('prod text');
+
+    $rows = array_column(array_map(static fn ($row): array => [$row->name, $row->description], $matrix->rows()), 1, 0);
+
+    expect($rows['A'])->toBe('base text')
+        ->and($rows['B'])->toBe("web\ntext");
 });
 
-it('orders the shared layout and keeps stale entries out of the active matrix', function (): void {
-    ($this->write)('default.env', "# == Local ==\n# default hint\nA=1\nB=2\n");
-    ($this->write)('production.env', "# override hint\nA=3\nC=4\n");
-    ($this->write)('layout.json', '{"version":1,"sections":[{"name":"Shared","items":[{"group":"FTP","items":[{"key":"A","description":"Host"},{"key":"OLD"}]},{"key":"B"}]}]}');
+it('takes sections, subsections, notes, descriptions, drift and etags from the layer files', function (): void {
+    ($this->write)('default.env', "# == Storage ==\n# About storage\n\n# Driver\nDRIVER=s3\n\n# -- FTP --\n# Host\nHOST=h\n");
+    ($this->write)('production.env', "# == Storage ==\n# Driver\nDRIVER=file\nEXTRA=1\n");
 
     $matrix = VaultMatrix::build($this->vault);
-    [$unassigned, $host, $port] = $matrix->rows();
+    [$driver, $extra, $host] = $matrix->rows();
+    $layout = $matrix->layout();
 
-    expect($unassigned->name)->toBe('C')
-        ->and($host->section)->toBe('Shared')
+    expect($driver->section)->toBe('Storage')
+        ->and($driver->subsection)->toBeNull()
+        ->and($driver->description)->toBe('Driver')
         ->and($host->subsection)->toBe('FTP')
         ->and($host->description)->toBe('Host')
-        ->and($host->descriptionHint)->toBe('default hint')
-        ->and($host->descriptionHintColumn)->toBe('default')
-        ->and($port->subsection)->toBeNull()
-        ->and($matrix->layout()['stale'])->toBe(['OLD'])
-        ->and($matrix->layout()['unassigned'])->toBe(['C'])
-        ->and($this->vault->layout()->problems)->toBe([]);
+        ->and($extra->name)->toBe('EXTRA')
+        ->and($layout['source'])->toBe('layers')
+        ->and($layout['writable'])->toBeTrue()
+        ->and($layout['reason'])->toBeNull()
+        ->and($layout['document']['sections'][0]['note'])->toBe('About storage')
+        ->and($layout['drift'])->toContain('note of "Storage" differs in production.env')
+        ->and($layout['etags'])->toBe(['default.env' => hash('sha256', (string) file_get_contents($this->dir.'/default.env')), 'production.env' => hash('sha256', (string) file_get_contents($this->dir.'/production.env'))])
+        ->and($layout)->not->toHaveKeys(['unassigned', 'stale', 'etag']);
 });
 
-it('falls back to derived grouping for an invalid or unsupported layout', function (string $raw, string $source): void {
-    ($this->write)('default.env', "# == Local ==\nA=1\n");
-    ($this->write)('layout.json', $raw);
+it('lists every matrix file in the etags, null for the missing ones, and is read-only when a layer cannot be rewritten', function (): void {
+    ($this->write)('default.env', "A=1\n");
+    ($this->write)('production.env', "B=\"one\ntwo\"\n");
+    ($this->write)('staging.public.key', $this->pair->publicKey());
+    $layout = VaultMatrix::build($this->vault)->layout();
+
+    expect($layout['writable'])->toBeFalse()
+        ->and($layout['reason'])->toContain('production.env')
+        ->and(array_keys($layout['etags']))->toBe(['default.env', 'production.env', 'staging.env'])
+        ->and($layout['etags']['staging.env'])->toBeNull();
+});
+
+it('is read-only when a layer is a symbolic link', function (): void {
+    $real = sys_get_temp_dir().'/vault-matrix-real-'.bin2hex(random_bytes(4));
+    file_put_contents($real, "B=2\n");
+    ($this->write)('default.env', "A=1\n");
+    symlink($real, $this->dir.'/production.env');
+
+    try {
+        $layout = VaultMatrix::build($this->vault)->layout();
+    } finally {
+        unlink($this->dir.'/production.env');
+        unlink($real);
+    }
+
+    expect($layout['writable'])->toBeFalse()
+        ->and($layout['reason'])->toContain('production.env');
+});
+
+it('loads a legacy vault with banners and inline comments as layer notes and offers the agreeing ones as candidates', function (): void {
+    $banner = static fn (string $title): string => str_repeat('#', 60)."\n".str_repeat('#', 60)."\n".'######################## '.$title." ###########################\n".str_repeat('#', 60)."\n".str_repeat('#', 60)."\n";
+    ($this->write)('default.env', "APP_NAME=\"Demo\" #Application name\n\n\n\n".$banner('Logging')."LOG_CHANNEL=\"stack\" #Main log channel\nLOG_LEVEL=debug #Log level\n");
+    ($this->write)('production.env', "\n\n".$banner('Logging')."LOG_CHANNEL=\"daily\" #Main log channel\nLOG_LEVEL=error #Production level\n");
 
     $matrix = VaultMatrix::build($this->vault);
+    $rows = array_column(array_map(static fn ($row): array => [$row->name, $row], $matrix->rows()), 1, 0);
+    $layout = $matrix->layout();
 
-    expect($matrix->rows()[0]->section)->toBe('Local')
-        ->and($matrix->layout()['source'])->toBe($source)
-        ->and($matrix->layout()['writable'])->toBeFalse()
-        ->and($matrix->layout()['etag'])->toBe(hash('sha256', $raw))
-        ->and($matrix->layout()['problems'] !== [])->toBe($source === 'invalid');
-})->with([
-    'invalid lists' => ['{"version":1,"sections":{"0":{"name":"Broken","items":[]}}}', 'invalid'],
-    'new version' => ['{"version":2,"sections":{"0":{"future":"data"}}}', 'file'],
-]);
+    expect($rows['APP_NAME']->section)->toBeNull()
+        ->and($rows['APP_NAME']->description)->toBeNull()
+        ->and($matrix->cell('APP_NAME', 'default')->comment)->toBe('Application name')
+        ->and($rows['LOG_CHANNEL']->section)->toBe('Logging')
+        ->and($rows['LOG_CHANNEL']->description)->toBeNull()
+        ->and($matrix->cell('LOG_CHANNEL', 'production')->comment)->toBe('Main log channel')
+        ->and($rows['LOG_LEVEL']->description)->toBeNull()
+        ->and($matrix->cell('LOG_LEVEL', 'production')->comment)->toBe('Production level')
+        ->and($matrix->cell('LOG_LEVEL', 'default')->comment)->toBe('Log level')
+        ->and($layout['inlineCandidates'])->toBe(['APP_NAME' => 'Application name', 'LOG_CHANNEL' => 'Main log channel'])
+        ->and(array_column($layout['document']['sections'], 'name'))->toBe(['Logging'])
+        ->and($layout['drift'])->toBe([])
+        ->and($layout['writable'])->toBeTrue();
+});
 
 it('offers ordinary commented assignments for conversion without counting them as definitions', function (): void {
     ($this->write)('default.env', "# OLD=value\n# CANDIDATE=example\n#~ PARKED=1\n");
-    ($this->write)('layout.json', '{"version":1,"sections":[{"name":"Storage","items":[{"key":"OLD"},{"key":"PARKED"}]}]}');
 
     $matrix = VaultMatrix::build($this->vault);
 
-    expect($matrix->layout()['stale'])->toBe(['OLD'])
-        ->and($matrix->layout()['unassigned'])->toBe([])
-        ->and($matrix->columns()[0]->commentedCandidates)->toBe(['OLD', 'CANDIDATE'])
+    expect($matrix->columns()[0]->commentedCandidates)->toBe(['OLD', 'CANDIDATE'])
         ->and(array_column($matrix->rows(), 'name'))->toBe(['PARKED']);
 });

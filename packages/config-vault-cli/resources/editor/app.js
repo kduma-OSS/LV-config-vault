@@ -147,8 +147,7 @@
   function adoptMatrix(matrix, paths = null) {
     const previous = state.matrix.layout;
     const fromSave = paths !== null;
-    const changed = previous && (previous.etag !== matrix.layout?.etag ||
-      JSON.stringify(previous.document) !== JSON.stringify(matrix.layout?.document));
+    const changed = previous && JSON.stringify(previous.document) !== JSON.stringify(matrix.layout?.document);
     if (changed && !paths) paths = structurePaths();
     state.matrix = matrix;
     if (matrix.columns.length && !visibleLayers().length) hiddenLayers.delete(matrix.columns[0].id);
@@ -361,7 +360,7 @@
       const { id, items, ...fields } = node;
       return items ? { ...fields, items: items.map(item) } : fields;
     }
-    return { version: 1, sections: projectedLayout(changes).items.map(item) };
+    return { version: 1, sections: projectedLayout(changes).items.map(item) }; // keys in no group stay where they are: the server keeps them unassigned
   }
 
   // Returns true when queued, 'noop' when a move would change nothing (nothing is queued), false when it cannot apply.
@@ -378,7 +377,7 @@
     touched();
     const keys = edit.kind === 'move' ? (edit.moves || []).map((move) => move.key).filter(Boolean) : edit.target.startsWith('key:') ? [edit.target.slice(4)] : [];
     const entryDrafts = [...new Set([...drafts, ...keys.filter((key) => state.newRows.some((row) => row.name === key))])];
-    state.queue.push({ op: 'layout', column: 'layout.json', id: ++seq, name, edit: expected, drafts: entryDrafts });
+    state.queue.push({ op: 'layout', column: '@layout', id: ++seq, name, edit: expected, drafts: entryDrafts });
     if (redraw) render();
     return true;
   }
@@ -630,17 +629,6 @@
     } } }, [el('label', {}, ['Section name', title]), el('button', { type: 'submit', text: 'Add section' })]);
     const nodes = [
       add,
-      btn('Copy comments to empty descriptions', 'Copy comments that fit on one line', () => {
-        const draft = projectedLayout();
-        let skipped = 0;
-        for (const row of allRows()) {
-          if (!row.section || row.description || !row.descriptionHint) continue;
-          if (validDescription(row.descriptionHint)) describeRow(row, row.descriptionHint, draft);
-          else skipped++;
-        }
-        if (skipped) toast('Skipped ' + skipped + ' comment(s) that are invalid as descriptions.', true);
-        render();
-      }),
       btn('Advanced: layer file headers', 'Manage physical headers per layer', openSections),
     ];
     if (hasCommentedCandidates()) nodes.push(commentedCandidatesButton());
@@ -892,7 +880,7 @@
       return out;
     });
     if (included.some((c) => c.op === 'layout')) {
-      etags['layout.json'] = state.matrix.layout.etag;
+      Object.assign(etags, state.matrix.layout.etags); // the structure is written into every layer file
       changes.push({ op: 'layout', document: layoutDocument(included) });
     }
     return { etags, changes };
@@ -921,17 +909,7 @@
     const box = $('problems');
     box.replaceChildren();
     const layout = state.matrix.layout;
-    const index = indexTree(projectedLayout());
-    const stale = (layout?.stale || []).filter((key) => index.has('key:' + key));
     if (layout?.reason) box.append(el('p', { text: layout.reason }));
-    if (stale.length) {
-      box.append(el('p', {}, ['Layout entries without definitions: ' + stale.join(', '), layout.writable && btn('Clean up', 'Remove stale entries', () => {
-        for (const key of stale) {
-          const entry = indexTree(projectedLayout()).get('key:' + key);
-          if (entry) removeItem(entry.node, entry.parent);
-        }
-      })]));
-    }
     if (state.skipped.length) box.append(skippedNotice(true));
     box.hidden = state.problems.length === 0 && !box.childElementCount;
     if (!state.problems.length) return;
@@ -1502,7 +1480,7 @@
     const needle = state.filter.trim().toLowerCase();
     const filtering = Boolean(needle || state.missingIn || state.disabledOnly);
     const all = allRows();
-    const rows = all.filter((row) => (!needle || (row.name + ' ' + (row.description || row.descriptionHint || '')).toLowerCase().includes(needle))
+    const rows = all.filter((row) => (!needle || (row.name + ' ' + (row.description || '')).toLowerCase().includes(needle))
       && (!state.disabledOnly || state.matrix.columns.some((col) => projectedOwn(col, row).disabled))
       && (!state.missingIn || !effectiveDefinition(row, state.missingIn)));
     const groups = projectedLayout().items;
@@ -1683,15 +1661,14 @@
     if (state.matrix.layout?.writable) {
       options.push(btn('Move to…', 'Move ' + row.name + ' to another group or position', () => openMove([row.name])));
       options.push(btn('Edit description', 'Edit description of ' + row.name, () => startLayoutField('description:' + row.name)));
-      if (row.section && row.descriptionHint) options.push(btn('Copy cell comment', 'Copy cell comment to description', () => describeRow(row, row.descriptionHint)));
     }
     const key = el('span', { class: 'key-name', text: row.name });
     const line = el('div', { class: 'name-line' }, [key]);
     if (options.length) line.append(actionMenu('Actions for ' + row.name, options));
     name.append(line);
     if (state.matrix.columns.some((col) => projectedOwn(col, row).disabled) && !state.matrix.columns.some((col) => projectedOwn(col, row).active)) tr.classList.add('all-disabled');
-    const hint = row.descriptionHint && !row.description ? row.descriptionHint + ' (from ' + (columnById(row.descriptionHintColumn)?.file || row.descriptionHintColumn) + ')' : '';
-    const description = row.description || hint || '';
+    const hint = '';
+    const description = row.description || '';
     const compact = descriptionControl(row, description, hint, true);
     const full = descriptionControl(row, description, hint, false);
     appendDescriptionDestination(compact, row);
@@ -1811,7 +1788,7 @@
     }
     if (td.classList.contains('pending')) box.append(el('span', { class: 'badge pend', text: 'Δ', title: 'Pending change' }));
     const comment = pc ? pc.comment : own.active && !inherited ? commentOf(cell) : '';
-    if (comment && comment !== (row.description || row.descriptionHint)) {
+    if (comment && comment !== row.description) {
       box.append(el('span', { class: 'comment-toggle', tabindex: '0', title: comment, 'aria-label': 'Comment: ' + comment, text: '☰' }));
       if ($('show-comments').checked) td.append(el('div', { class: 'cell-comment', text: comment }));
     }
@@ -2680,11 +2657,10 @@
       applyLayout(tree, change.edit, false);
     }
     if (state.skipped.length) nodes.unshift(skippedNotice());
+    if (summaries.length) nodes.push(msgList(summaries));
     for (const f of json.files) {
       nodes.push(el('div', { class: 'diff-file', text: f.file }));
-      if (f.file.split('/').pop() === 'layout.json') {
-        nodes.push(msgList(summaries), el('details', { class: 'layout-diff' }, [el('summary', { text: 'Show layout.json diff' }), diffBlock(f.diff)]));
-      } else nodes.push(diffBlock(f.diff));
+      nodes.push(diffBlock(f.diff));
     }
     if (existing.length) {
       nodes.push(el('h3', { class: 'hint', text: 'Existing problems (not caused by these changes)' }), msgList(existing, 'hint'));

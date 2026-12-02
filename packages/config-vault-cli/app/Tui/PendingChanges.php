@@ -23,7 +23,7 @@ use KDuma\ConfigVault\VaultException;
  */
 final class PendingChanges
 {
-    /** @var list<array<string, string|null>> a comment change has a null "comment" to remove the comment */
+    /** @var list<array<string, string|null>> a comment change (the layer note) has a null "comment" to remove the note */
     private array $queue = [];
 
     /** @var array<string, array{section:string,subsection:?string,description:?string}> */
@@ -217,7 +217,7 @@ final class PendingChanges
     }
 
     /**
-     * A one-line description of a change; never contains a value or comment text.
+     * A one-line description of a change; never contains a value or note text.
      *
      * @param  array<string, string|null>  $change
      */
@@ -228,7 +228,7 @@ final class PendingChanges
             Change::REMOVE => 'Remove '.$change['name'].' from '.$change['column'],
             Change::ADD_SECTION => 'Add section '.$change['name'].' in '.$change['column'],
             Change::REMOVE_SECTION => 'Remove section '.$change['name'].' from '.$change['column'],
-            Change::COMMENT => ($change['comment'] === null ? 'Remove the comment on ' : 'Comment on ').$change['name'].' in '.$change['column'],
+            Change::COMMENT => ($change['comment'] === null ? 'Remove the layer note on ' : 'Layer note on ').$change['name'].' in '.$change['column'],
             'disable' => 'Disable '.$change['name'].' in '.$change['column'],
             'enable' => 'Enable '.$change['name'].' in '.$change['column'],
             'remove-disabled' => 'Remove disabled '.$change['name'].' from '.$change['column'],
@@ -270,7 +270,7 @@ final class PendingChanges
 
         foreach ($names as $name => $section) {
             if (! array_key_exists($name, $ordered)) {
-                $ordered[$name] = $matrix->layout() !== [] ? null : $section;
+                $ordered[$name] = null;
             }
         }
 
@@ -340,7 +340,7 @@ final class PendingChanges
             }
             try {
                 if (! ($matrix->layout()['writable'] ?? false)) {
-                    throw new VaultException('Layout is read-only.');
+                    throw new VaultException('The structure is read-only.');
                 }
                 if ($compareExpected && array_key_exists('expected', $change)) {
                     $positions = Layout::parse($draft->document())->positions();
@@ -499,7 +499,8 @@ final class PendingChanges
     }
 
     /**
-     * The etags to send with the queue: the file of every touched column => its etag (null when the file does not exist yet).
+     * The etags to send with the queue: the file of every touched column => its etag (null when the file does not exist yet), and
+     * with structure changes the etag of every layer file (the structure is written into all of them).
      *
      * @return array<string, ?string>
      *
@@ -511,7 +512,7 @@ final class PendingChanges
 
         foreach ($this->queue as $change) {
             if (str_starts_with((string) $change['op'], 'layout-')) {
-                $etags['layout.json'] = $matrix->layout()['etag'] ?? null;
+                $etags = [...$etags, ...($matrix->layout()['etags'] ?? [])];
 
                 continue;
             }

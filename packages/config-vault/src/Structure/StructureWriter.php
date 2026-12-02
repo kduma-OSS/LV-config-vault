@@ -29,8 +29,9 @@ use KDuma\ConfigVault\VaultException;
  *
  * Migration: a comment above a key that differs from the description (and from the description the layers had before)
  * becomes the layer note of the key if it is a single line and the key has no note, else {@see StructureConflict} is
- * thrown. A layer note identical to the description of a key that has no description above it in this file is the
- * legacy form of a description: it moves above the key.
+ * thrown. A layer note identical to the description of its key is dropped (the description above the key says the same);
+ * that is also how an inline comment is imported as a description: put its text into the document.
+ * Keys the document does not list stay in the top zone, before the first header, in canonical order of first appearance.
  */
 final class StructureWriter
 {
@@ -39,13 +40,14 @@ final class StructureWriter
     /**
      * @param  array<string, mixed>  $document  see VaultStructure::document()
      * @param  ?array<string, string>  $current  key => description the layers had before the document was edited (default: the document's own)
+     * @param  list<string>  $unassigned  canonical order of the keys that belong to no group (a layer keeps its own order for the others)
      *
      * @throws VaultException
      * @throws StructureConflict
      */
-    public function render(LayerDocument $layer, array $document, ?array $current = null): string
+    public function render(LayerDocument $layer, array $document, ?array $current = null, array $unassigned = []): string
     {
-        $plan = $this->plan($document);
+        $plan = $this->plan($document, $unassigned);
         $output = $this->emit($layer, $plan, $current, $expected);
         $this->verify($layer, $output, $expected, $plan);
 
@@ -73,7 +75,7 @@ final class StructureWriter
 
         foreach ($paths as $path) {
             $layer = LayerDocument::read($path);
-            $content = $this->render($layer, $document, $structure->descriptions());
+            $content = $this->render($layer, $document, $structure->descriptions(), $structure->unassigned());
 
             if ($content !== $layer->content() || ! is_file($path)) {
                 $rendered[$path] = $content;
@@ -115,9 +117,9 @@ final class StructureWriter
 
     /**
      * @param  array<string, mixed>  $document
-     * @return array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>}
+     * @return array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>, order: list<string>}
      */
-    private function plan(array $document): array
+    private function plan(array $document, array $unassigned = []): array
     {
         $layout = Layout::parse($document);
 
@@ -135,17 +137,6 @@ final class StructureWriter
         };
 
         foreach ($layout->document['sections'] as $section) {
-            if ($section['name'] === LayerDocument::UNASSIGNED) {
-                foreach ($section['items'] as $item) {
-                    if (! isset($item['key'])) {
-                        throw new VaultException(sprintf('Vault: "%s" cannot have subsections.', LayerDocument::UNASSIGNED));
-                    }
-                    $add(0, $item);
-                }
-
-                continue;
-            }
-
             $groups[] = ['section' => $section['name'], 'subsection' => null, 'note' => $section['note'] ?? null, 'keys' => []];
             $index = array_key_last($groups);
 
@@ -162,11 +153,11 @@ final class StructureWriter
             }
         }
 
-        return ['groups' => $groups, 'descriptions' => $descriptions, 'home' => $home];
+        return ['groups' => $groups, 'descriptions' => $descriptions, 'home' => $home, 'order' => $unassigned];
     }
 
     /**
-     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>}  $plan
+     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>, order: list<string>}  $plan
      * @param  ?array<string, string>  $current
      * @param  list<array{0: ?string, 1: ?string, 2: ?string, 3: list<array{0: string, 1: ?string}>}>|null  $expected
      *
@@ -184,15 +175,17 @@ final class StructureWriter
         $ending = $layer->lineEnding();
         $blocks = [];
         $sources = [];
+        $loose = [];
 
         foreach ($layer->groups() as $source) {
             $sources[$this->identity($source->section, $source->subsection)] = $source;
 
             foreach ($source->blocks as $block) {
-                if (! isset($plan['home'][$block->key])) {
-                    throw VaultException::invalidFile($file, sprintf('%s is not part of the structure', $block->key));
-                }
                 $blocks[$block->key] = $block;
+
+                if (! isset($plan['home'][$block->key])) { // listed nowhere: stays in the top zone, without group
+                    $loose[] = $block->key;
+                }
             }
         }
 
@@ -224,9 +217,12 @@ final class StructureWriter
             }
         }
 
+        $rank = array_flip($plan['order']);
+        usort($loose, static fn (string $a, string $b): int => ($rank[$a] ?? PHP_INT_MAX) <=> ($rank[$b] ?? PHP_INT_MAX)); // stable: the rest keeps the file order
+
         foreach ($plan['groups'] as $number => $group) {
             $source = $sources[$this->identity($group['section'], $group['subsection'])] ?? null;
-            $keys = array_values(array_filter($group['keys'], static fn (string $key): bool => isset($blocks[$key])));
+            $keys = $number === 0 ? $loose : array_values(array_filter($group['keys'], static fn (string $key): bool => isset($blocks[$key])));
             $free = $source === null ? [] : $source->trailingFree;
 
             if ($keys === [] && $free === [] && ($number === 0 || ! $isDefault) && ! ($group['subsection'] === null && isset($filled[(string) $group['section']]))) {
@@ -257,7 +253,7 @@ final class StructureWriter
 
             foreach ($keys as $key) {
                 $block = $blocks[$key];
-                [$description, $entryLine] = $this->resolve($layer, $block, $plan['descriptions'][$key] ?? null, $current);
+                [$description, $entryLine] = $this->resolve($layer, $block, array_key_exists($key, $plan['descriptions']) ? $plan['descriptions'][$key] : ($number === 0 ? CommentText::normalise($current[$key] ?? null) ?? CommentText::normalise($layer->description($block)) : null), $current);
 
                 foreach ($block->free as $position => $run) {
                     if ($firstRuns) {
@@ -359,7 +355,9 @@ final class StructureWriter
                 throw new StructureConflict($block->key, $layer->file());
             }
             $note = $own;
-        } elseif ($own === null && $inline !== null && $inline === $target) { // a legacy inline description moves above the key
+        }
+
+        if ($note !== null && $note === $target) { // the note repeats the description: nothing is lost by dropping it
             $note = null;
         }
 
@@ -378,7 +376,7 @@ final class StructureWriter
 
     /**
      * @param  list<array{0: ?string, 1: ?string, 2: ?string, 3: list<array{0: string, 1: ?string}>}>  $expected
-     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>}  $plan
+     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>, order: list<string>}  $plan
      */
     private function verify(LayerDocument $layer, string $output, array $expected, array $plan): void
     {
@@ -407,7 +405,7 @@ final class StructureWriter
         }
     }
 
-    /** @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>}  $plan */
+    /** @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>, order: list<string>}  $plan */
     private function emitAgain(LayerDocument $parsed, array $plan): string
     {
         return $this->emit($parsed, $plan, null, $unused);

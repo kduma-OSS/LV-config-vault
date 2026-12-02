@@ -7,13 +7,14 @@ namespace App\Matrix;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layout\Layout;
+use KDuma\ConfigVault\Structure\VaultStructure;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultEntry;
 use KDuma\ConfigVault\VaultException;
 
 /**
- * Builds the matrix of a vault without any private key. Rows: the names of default.env in file order, then names in order of
- * first appearance going through the columns (default, then every environment followed by its variants).
+ * Builds the matrix of a vault without any private key. Rows follow the merged structure of the layer files (see
+ * {@see VaultStructure}): Unassigned keys first, then every section with its own keys before its subsections.
  */
 final class VaultMatrix
 {
@@ -22,7 +23,7 @@ final class VaultMatrix
         $columns = [];
         $values = []; // column id => array<string, VaultEntry>
         $documents = []; // column id => LayerDocument
-        $comments = []; // column id => array<string, ?string> comment of the (last) entry of a name
+        $notes = []; // column id => array<string, ?string> layer note (inline comment) of the entry of a name
 
         foreach (self::layers($vault) as [$id, $env, $variant]) {
             $path = $env === null ? $vault->defaultPath() : $vault->layerPath($env, $variant);
@@ -42,10 +43,10 @@ final class VaultMatrix
 
             $values[$id] = $entries;
             $documents[$id] = $document;
-            $comments[$id] = [];
+            $notes[$id] = [];
 
             foreach ($document->entries() as $entry) {
-                $comments[$id][$entry->name] = $entry->comment();
+                $notes[$id][$entry->name] = $entry->note();
             }
             $candidates = [];
             if ($reason === null) {
@@ -57,36 +58,46 @@ final class VaultMatrix
             $columns[] = new MatrixColumn($id, $env, $variant, basename($path), $exists, $exists && ! $link ? $document->etag() : null, $reason === null, $reason, $exists && ! $link ? self::sectionInfo($document) : [], $candidates);
         }
 
-        $rows = [];
+        $structure = LayerStructure::read($vault);
+        $layout = self::layout($structure, $columns);
+        $placement = self::placement($layout['document']);
+
+        foreach ($structure->descriptions() as $key => $text) { // keys that belong to no group keep their description
+            if (! isset($placement[$key])) {
+                try {
+                    Layout::validateDescription($text);
+                    $placement[$key] = [null, null, $text];
+                } catch (VaultException) {
+                    // shown without it
+                }
+            }
+        }
+        $known = []; // names with a value or a parked definition in a layer that could be read
 
         foreach ($columns as $column) {
-            $firstEntries = [];
-
-            foreach ($documents[$column->id]->entries() as $entry) {
-                $firstEntries[$entry->name] ??= $entry;
+            foreach ([...array_keys($values[$column->id]), ...array_column($documents[$column->id]->disabledEntries(), 'name')] as $name) {
+                $known[(string) $name] = true;
             }
+        }
+        $names = array_map(strval(...), array_keys(array_intersect_key(array_fill_keys($structure->unassigned(), true) + $placement, $known) + $known)); // keys in no group first
 
-            foreach (array_keys($values[$column->id]) as $name) {
-                $name = (string) $name;
+        $rows = [];
 
-                if (isset($rows[$name])) {
-                    continue;
-                }
-                $rows[$name] = new MatrixRow($name, ($firstEntries[$name] ?? null)?->section, ($firstEntries[$name] ?? null)->comments ?? [], descriptionHint: ($firstEntries[$name] ?? null)?->comment(), descriptionHintColumn: $column->id);
-            }
+        foreach ($names as $name) {
+            [$section, $subsection, $description] = $placement[$name] ?? [null, null, null];
+            $rows[$name] = new MatrixRow($name, $section, $subsection, $description);
         }
 
         $disabled = [];
         foreach ($columns as $column) {
             foreach ($documents[$column->id]->disabledEntries() as $entry) {
-                $rows[$entry->name] ??= new MatrixRow($entry->name, $entry->section, $entry->comments, descriptionHint: $entry->comment(), descriptionHintColumn: $column->id, disabledOnly: true);
                 $encrypted = Vault::isEncrypted($entry->value);
                 $binary = ! mb_check_encoding($entry->value, 'UTF-8');
                 $disabled[$column->id][$entry->name] = [
                     'value' => $encrypted || $binary ? null : $entry->value,
                     'kid' => $encrypted ? KeyPair::ciphertextKeyId($entry->value) : null,
                     'fingerprint' => $encrypted ? KeyPair::ciphertextFingerprint($entry->value) : KeyPair::fingerprint($entry->value),
-                    'comment' => $entry->comment(),
+                    'comment' => $entry->note(),
                     'binary' => $binary,
                     'encrypted' => $encrypted,
                 ];
@@ -97,7 +108,7 @@ final class VaultMatrix
 
         foreach ($rows as $row) {
             foreach ($columns as $column) {
-                $effective = self::cell($row->name, $column, $values, $comments);
+                $effective = self::cell($row->name, $column, $values, $notes);
                 $cells[$row->name][$column->id] = new MatrixCell(
                     $effective->state,
                     $effective->value,
@@ -113,58 +124,136 @@ final class VaultMatrix
             }
         }
 
-        [$rows, $layout] = self::layout($vault, $rows);
+        $rows = array_values(array_map(
+            static fn (MatrixRow $row): MatrixRow => new MatrixRow($row->name, $row->section, $row->subsection, $row->description, ! array_any($columns, static fn (MatrixColumn $column): bool => isset($values[$column->id][$row->name]))),
+            $rows,
+        ));
 
         return new Matrix($columns, $rows, $cells, $layout);
     }
 
     /**
-     * @param  array<string, MatrixRow>  $rows
-     * @return array{list<MatrixRow>, array<string, mixed>}
+     * Where every key sits in the structure document.
+     *
+     * @param  array<string, mixed>  $document
+     * @return array<string, array{0: ?string, 1: ?string, 2: ?string}> key => [section, subsection, shared description]; section null = Unassigned
      */
-    private static function layout(Vault $vault, array $rows): array
+    private static function placement(array $document): array
     {
-        $layout = $vault->layout();
-        $effective = $layout;
+        $placement = [];
 
-        if (($layout->document['version'] ?? null) !== 1) {
-            $sections = [];
-            foreach ($rows as $row) {
-                if ($row->section === null || trim($row->section) === '' || strlen($row->section) > 200
-                    || ! mb_check_encoding($row->section, 'UTF-8') || preg_match('/[\x00-\x1F\x7F]/', $row->section) !== 0
-                    || str_contains($row->section, '==')) {
+        foreach ($document['sections'] as $section) {
+            foreach ($section['items'] as $item) {
+                if (isset($item['key'])) {
+                    $placement[$item['key']] = [$section['name'], null, $item['description'] ?? null];
+
                     continue;
                 }
-                $section = trim($row->section);
-                $sections[$section] ??= ['name' => $section, 'items' => []];
-                $sections[$section]['items'][] = ['key' => $row->name];
+
+                foreach ($item['items'] as $child) {
+                    $placement[$child['key']] = [$section['name'], $item['group'], $child['description'] ?? null];
+                }
             }
-            $effective = Layout::parse(['version' => 1, 'sections' => array_values($sections)]);
         }
 
-        $positions = $effective->positions();
-        $unassigned = array_diff_key($rows, $positions);
-        $stale = array_diff_key($positions, $rows);
-        $ordered = [];
+        return $placement;
+    }
 
-        foreach ($unassigned as $row) {
-            $ordered[] = new MatrixRow($row->name, null, $row->comments, descriptionHint: $row->descriptionHint, descriptionHintColumn: $row->descriptionHintColumn, disabledOnly: $row->disabledOnly);
-        }
-        foreach (array_intersect_key($positions, $rows) as $key => $position) {
-            $row = $rows[$key];
-            $ordered[] = new MatrixRow($row->name, $position['section'], $row->comments, $position['subsection'], $position['description'], $row->descriptionHint, $row->descriptionHintColumn, $row->disabledOnly);
+    /**
+     * @param  list<MatrixColumn>  $columns
+     * @return array<string, mixed>
+     */
+    private static function layout(VaultStructure $structure, array $columns): array
+    {
+        $reason = $structure->reason();
+
+        foreach ($columns as $column) {
+            if ($reason === null && $column->exists && ! $column->editable) {
+                $reason = $column->file.': '.($column->reason ?? 'cannot be edited');
+            }
         }
 
-        return [$ordered, [
-            'source' => $layout->source,
-            'etag' => $layout->etag,
-            'writable' => $layout->reason === null,
-            'reason' => $layout->reason,
-            'document' => $effective->document,
-            'problems' => $layout->problems,
-            'unassigned' => array_map(strval(...), array_keys($unassigned)),
-            'stale' => array_map(strval(...), array_keys($stale)),
-        ]];
+        $etags = [];
+
+        foreach ($columns as $column) {
+            $etags[$column->file] = $column->etag;
+        }
+
+        $document = $structure->document();
+
+        try {
+            Layout::parse($document);
+        } catch (VaultException) { // a stored description or note the editors would refuse (a control character): shown cleaned, never rewritten
+            $document = self::cleaned($document);
+            $reason ??= 'a description or note has characters the editors cannot keep; edit the layer files by hand';
+        }
+
+        return [
+            'source' => 'layers',
+            'writable' => $reason === null,
+            'reason' => $reason,
+            'document' => $document,
+            'drift' => $structure->drift(),
+            'inlineCandidates' => $structure->inlineDescriptionCandidates(),
+            'etags' => $etags,
+        ];
+    }
+
+    /**
+     * The document with every description and note that cannot be edited shown with its control characters as spaces (dropped when
+     * it still is not valid).
+     *
+     * @param  array<string, mixed>  $document
+     * @return array<string, mixed>
+     */
+    private static function cleaned(array $document): array
+    {
+        $clean = static function (?string $text, bool $description): ?string {
+            if ($text === null) {
+                return null;
+            }
+
+            try {
+                $description ? Layout::validateDescription($text) : Layout::validateNote($text);
+
+                return $text;
+            } catch (VaultException) {
+                $text = (string) preg_replace('/[\x00-\x09\x0B-\x1F\x7F]/', ' ', mb_scrub($text, 'UTF-8'));
+
+                try {
+                    $description ? Layout::validateDescription($text) : Layout::validateNote($text);
+
+                    return $text;
+                } catch (VaultException) {
+                    return null;
+                }
+            }
+        };
+        $cleanItem = static function (array $item) use ($clean): array {
+            $text = $clean($item['description'] ?? null, true);
+            unset($item['description']);
+
+            return $text === null ? $item : $item + ['description' => $text];
+        };
+
+        foreach ($document['sections'] as $i => $section) {
+            $note = $clean($section['note'] ?? null, false);
+            unset($section['note']);
+
+            foreach ($section['items'] as $j => $item) {
+                if (isset($item['group'])) {
+                    $groupNote = $clean($item['note'] ?? null, false);
+                    unset($item['note']);
+                    $item['items'] = array_map($cleanItem, $item['items']);
+                    $section['items'][$j] = $groupNote === null ? $item : ['group' => $item['group'], 'note' => $groupNote, 'items' => $item['items']];
+                } else {
+                    $section['items'][$j] = $cleanItem($item);
+                }
+            }
+            $document['sections'][$i] = $note === null ? $section : ['name' => $section['name'], 'note' => $note, 'items' => $section['items']];
+        }
+
+        return $document;
     }
 
     /**
@@ -187,14 +276,14 @@ final class VaultMatrix
 
     /**
      * @param  array<string, array<string, VaultEntry>>  $values
-     * @param  array<string, array<string, ?string>>  $comments
+     * @param  array<string, array<string, ?string>>  $notes
      */
-    private static function cell(string $name, MatrixColumn $column, array $values, array $comments): MatrixCell
+    private static function cell(string $name, MatrixColumn $column, array $values, array $notes): MatrixCell
     {
         $own = $values[$column->id][$name] ?? null;
 
         if ($own !== null) {
-            return self::describe($own, null, $comments[$column->id][$name] ?? null);
+            return self::describe($own, null, $notes[$column->id][$name] ?? null);
         }
 
         $chain = match (true) {
@@ -205,7 +294,7 @@ final class VaultMatrix
 
         foreach ($chain as $id) {
             if (isset($values[$id][$name])) {
-                return self::describe($values[$id][$name], $id, $comments[$id][$name] ?? null);
+                return self::describe($values[$id][$name], $id, $notes[$id][$name] ?? null);
             }
         }
 

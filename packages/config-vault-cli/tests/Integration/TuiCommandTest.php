@@ -43,7 +43,7 @@ function tuiSeed(): KeyPair
 {
     $pair = vaultTestKeys('staging');
     $vault = app(Vault::class);
-    file_put_contents(vaultTestDir().'/default.env', "# == App ==\nAPP_NAME=Vault\n");
+    file_put_contents(vaultTestDir().'/default.env', "# == App ==\nAPP_NAME=Vault\n\n\n# == Mail ==\n");
     file_put_contents(vaultTestDir().'/staging.env', "# == Mail ==\nMAIL_HOST=smtp.example.com\nAPI_TOKEN=".$vault->encrypt('staging', 'API_TOKEN', TUI_SECRET)."\n");
 
     return $pair;

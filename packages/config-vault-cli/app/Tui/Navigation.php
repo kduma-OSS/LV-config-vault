@@ -48,13 +48,14 @@ final class Navigation
      * The rows to display: variables grouped by section (the matrix's section order, then sections only the queue knows), with a
      * header row per group when there is more than one group or the only one is a named section.
      *
-     * @return list<array{header: bool, name: string, subsection?: bool}> a header's name is the section, "" for variables without one
+     * @return list<array{header: bool, name: string, subsection?: bool, note?: string}> a header's name is the section, "" for variables without one
      */
     public function rows(Matrix $matrix, PendingChanges $queue): array
     {
         $groups = [];
         $positions = $queue->positions($matrix);
         $subsections = [];
+        $notes = self::notes($matrix);
 
         foreach ($matrix->rows() as $row) {
             $subsections[$row->name] = $row->subsection;
@@ -83,14 +84,14 @@ final class Navigation
 
         foreach ($ordered as $section) {
             if (count($groups) > 1 || $section !== '') {
-                $rows[] = ['header' => true, 'name' => $section];
+                $rows[] = ['header' => true, 'name' => $section] + (isset($notes['S:'.$section]) ? ['note' => $notes['S:'.$section]] : []);
             }
 
             $previous = null;
             foreach ($groups[$section] as $name) {
                 $subsection = isset($positions[$name]) ? $positions[$name]['subsection'] : ($subsections[$name] ?? null);
                 if ($subsection !== null && $subsection !== $previous) {
-                    $rows[] = ['header' => true, 'name' => $subsection, 'subsection' => true];
+                    $rows[] = ['header' => true, 'name' => $subsection, 'subsection' => true] + (isset($notes['U:'.$section."\0".$subsection]) ? ['note' => $notes['U:'.$section."\0".$subsection]] : []);
                 }
                 $previous = $subsection;
                 $rows[] = ['header' => false, 'name' => $name] + ($subsection === null ? [] : ['subsection' => true]);
@@ -98,6 +99,30 @@ final class Navigation
         }
 
         return $rows;
+    }
+
+    /**
+     * The notes of the sections and subsections of the stored structure (shown read-only, as plain text).
+     *
+     * @return array<string, string> 'S:section' or 'U:section\0subsection' => note
+     */
+    private static function notes(Matrix $matrix): array
+    {
+        $notes = [];
+
+        foreach ($matrix->layout()['document']['sections'] ?? [] as $section) {
+            if (isset($section['note'])) {
+                $notes['S:'.$section['name']] = $section['note'];
+            }
+
+            foreach ($section['items'] as $item) {
+                if (isset($item['group'], $item['note'])) {
+                    $notes['U:'.$section['name']."\0".$item['group']] = $item['note'];
+                }
+            }
+        }
+
+        return $notes;
     }
 
     /** @return list<string> the variables shown, in display order (header rows left out) */

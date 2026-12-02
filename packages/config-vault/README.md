@@ -107,19 +107,19 @@ IMAGES_HOST=media.example.test
 - **Order**: a section's own keys come before its subsections (the env format cannot express a section key after a subsection). The canonical order of
   sections, subsections and keys is the first layer's order (`default.env`, then each environment file sorted by name, each variant after its environment); an
   item first seen in a later layer is inserted right after the nearest preceding item of that layer that is canonical already, or at the start.
-- **Legacy inline descriptions** (`LOG_CHANNEL="stack" #Main channel`): a key without a description above it whose inline comments are identical in every layer
-  that has one reads that comment as its description, with the warning `LOG_CHANNEL: description is stored inline`. The first structure write moves it above
-  the key in every layer and removes the inline comment. Differing inline comments stay layer notes. A differing single-line comment above a key becomes its
-  layer note when it has none; a differing multi-line comment is refused with a `StructureConflict` naming the key and the file.
+- **Inline comments are always layer notes** (`LOG_CHANNEL="stack" #Main channel`), never descriptions. `VaultStructure::inlineDescriptionCandidates()` lists
+  the keys without a description above them in any layer whose inline comment is the same text in every layer that has one (a key in one layer counts). Importing
+  is explicit: put that text into the document as the description; the writer writes it above the key in every layer and drops every inline note identical to
+  the description of its key. Differing inline comments stay notes. A differing single-line comment above a key becomes its layer note when it has none; a
+  differing multi-line comment is refused with a `StructureConflict` naming the key and the file.
 - **Read-only structure**: a layer whose values cannot be edited structurally (see `LayerDocument::editable()`), a duplicate key, a key that is both defined and
   disabled, a repeated subsection, a subsection before the first section or the reserved name `Unassigned` make that layer's structure read-only
   (`LayerDocument::structureReason()`); its values can still be read and, apart from `reason()`, edited.
 - **Drift** is a warning, never a `check()` problem. `VaultStructure::drift()` returns stable strings without values or texts:
   `KEY is in "A" in default.env but in "B" in production.env`, `KEY has a different description in production.env`, `production.env: key order differs`,
-  `production.env: group order differs`, `note of "Storage" differs in production.env`, `production.env: structure is read-only (<reason>)` and
-  `KEY: description is stored inline`.
+  `production.env: group order differs`, `note of "Storage" differs in production.env` and `production.env: structure is read-only (<reason>)`.
 
-`VaultStructure::document()` returns the merged structure as a document (the unassigned keys first, as the section `Unassigned`):
+`VaultStructure::document()` returns the merged structure as a document (only real groups; the keys that belong to no group are `VaultStructure::unassigned()`; keys that a document does not list stay in that zone when it is written):
 
 ```json
 {
@@ -136,8 +136,7 @@ IMAGES_HOST=media.example.test
 ```
 
 Each key can appear once; a section's own keys are listed before its groups; groups contain keys. `Layout::parse()` validates such a document (`note` on sections and
-groups, multi-line descriptions within the `CommentText` limits, unknown fields rejected). The older `vault/layout.json` (`Vault::layout()`) is still read by this
-version and is going away.
+groups, multi-line descriptions within the `CommentText` limits, unknown fields rejected, the section name `Unassigned` reserved).
 
 ## Disabled layer definitions
 

@@ -197,7 +197,7 @@ it('decrypts a value moved between the base and the variant layer', function ():
     expect($this->repo->get('SECRET'))->toBe('moved');
 });
 
-it('loads and exports the same effective definition before and after a layout-only edit', function (array $parked, array $expected): void {
+it('loads and exports the same effective definition before and after a structure-only edit', function (array $parked, array $expected): void {
     $name = 'VITE_FEATURE';
     $layers = ['default.env' => 'shared', 'production.env' => 'base', 'production.web.env' => 'variant'];
     foreach ($layers as $file => $value) {
@@ -234,8 +234,11 @@ it('loads and exports the same effective definition before and after a layout-on
             ->and(json_decode($public, true))->toBe($exported);
     }
 
-    ($this->write)('layout.json', '{"version":1,"sections":[{"name":"Features","items":[{"group":"Web","items":[{"key":"VITE_FEATURE","description":"Feature setting"}]}]}]}');
-    expect($vault->layout()->problems)->toBe([]);
+    // a structure-only edit: headers, a note and a description in every layer
+    foreach ($layers as $file => $line) {
+        $layers[$file] = "\n# Section note\n\n# Feature setting\n".$line;
+        ($this->write)($file, $layers[$file]);
+    }
     foreach (array_keys($expected) as $column) {
         expect($snapshot($column))->toBe($before[$column]);
     }

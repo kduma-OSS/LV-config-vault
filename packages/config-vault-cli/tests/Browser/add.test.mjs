@@ -82,10 +82,10 @@ test('a section field ends after the last subsection and the first visible layer
     await tab(page, 'Billing');
     await openField(page, 'Billing');
     const rows = await sequence(page);
-    assert.equal(rows[rows.indexOf('FIELD') - 1], 'R BILLING_TAX_MODE');
+    assert.equal(rows[rows.indexOf('FIELD') - 1], 'R REFUNDS_REGION'); // the last variable of the last subsection
     await typeAndEnter(page, 'Billing', 'BILLING_NEW');
     const rowsAfter = await sequence(page);
-    assert.equal(rowsAfter.at(rowsAfter.indexOf('R BILLING_TAX_MODE') + 1), 'R BILLING_NEW');
+    assert.equal(rowsAfter.at(rowsAfter.indexOf('R REFUNDS_REGION') + 1), 'R BILLING_NEW');
     const cell = await activeCell(page);
     assert.equal(cell.name, 'BILLING_NEW');
     assert.notEqual(cell.col, 'default');

@@ -89,7 +89,7 @@ it('moves the cursor in every direction, skips section headers and stops at the 
 
 it('shows every variable grouped by section with the read-only marker, the cell line and the footer', function (): void {
     $dir = TuiVault::sample();
-    file_put_contents($dir.'/staging.web.env', "MAIL_HOST=\"two\nlines\"\n");
+    file_put_contents($dir.'/staging.web.env', "# == Mail ==\nMAIL_HOST=\"two\nlines\"\n");
     $b = B::open($dir, 120);
     $b->tty->type(B::END, 'q');
     $b->run();
@@ -102,6 +102,7 @@ it('shows every variable grouped by section with the read-only marker, the cell 
         ->toContain('§ Unassigned')
         ->toContain('§ Mail')
         ->toContain('staging.web is read-only: ')
+        ->toContain('Structure read-only: staging.web.env')
         ->toContain('No pending changes')
         ->toContain('q quit')
         ->and($b->tty->screen()[0])->toStartWith('Name');
@@ -423,7 +424,7 @@ it('reloads into a new matrix and keeps or repairs the cursor', function (): voi
     expect($b->cursor())->toBe('MAIL_HOST/staging');
 
     // the variable is gone after a "save": the cursor lands on the row now at its place
-    file_put_contents($dir.'/staging.env', "APP_DEBUG=1\n# == Mail ==\nMAIL_PORT=587\n");
+    file_put_contents($dir.'/staging.env', "# == App ==\nAPP_DEBUG=1\n# == Mail ==\nMAIL_PORT=587\n");
     file_put_contents($dir.'/staging.web.env', '');
     $b->model->replace(TuiVault::matrix($dir));
     expect($b->cursor())->toBe('MAIL_PORT/staging');
@@ -459,11 +460,7 @@ it('never puts the plaintext of a secret into any frame while browsing', functio
 });
 
 it('follows the active section and displays descriptions at the appropriate width', function (int $width): void {
-    $dir = TuiVault::make(['default.env' => "FREE=free\nFIRST=one\nLAST=two\n"]);
-    file_put_contents($dir.'/layout.json', json_encode(['version' => 1, 'sections' => [
-        ['name' => 'Start', 'items' => [['group' => 'First group', 'items' => [['key' => 'FIRST', 'description' => 'Source endpoint']]]]],
-        ['name' => 'Finish', 'items' => [['key' => 'LAST']]],
-    ]], JSON_THROW_ON_ERROR));
+    $dir = TuiVault::make(['default.env' => "FREE=free\n\n\n# == Start ==\n\n# -- First group --\n# Source endpoint\nFIRST=one\n\n\n# == Finish ==\nLAST=two\n"]);
 
     $browser = B::open($dir, $width);
     $browser->tty->type(']', 'q');
@@ -476,14 +473,7 @@ it('follows the active section and displays descriptions at the appropriate widt
 })->with([[40], [79], [80], [120]]);
 
 it('indents subsection members and returns to the section level without showing an empty description column', function (): void {
-    $dir = TuiVault::make(['default.env' => "DIRECT=one\nGROUPED=two\nTRAILING=three\n"]);
-    file_put_contents($dir.'/layout.json', json_encode(['version' => 1, 'sections' => [
-        ['name' => 'Section', 'items' => [
-            ['key' => 'DIRECT'],
-            ['group' => 'Subsection', 'items' => [['key' => 'GROUPED']]],
-            ['key' => 'TRAILING'],
-        ]],
-    ]], JSON_THROW_ON_ERROR));
+    $dir = TuiVault::make(['default.env' => "# == Section ==\nDIRECT=one\n\n# -- Subsection --\nGROUPED=two\n\n\n# == Next ==\nTRAILING=three\n"]);
     $browser = B::open($dir, 120);
     $browser->tty->type('j', 'q');
 
@@ -492,4 +482,19 @@ it('indents subsection members and returns to the section level without showing 
         ->and($browser->screen())->toMatch('/^  GROUPED\s/m')
         ->and($browser->screen())->toMatch('/^TRAILING\s/m')
         ->and($browser->tty->screen()[0])->not->toContain('Description');
+});
+
+it('shows the first line of a section note read-only next to its header and the number of structure warnings in the footer', function (): void {
+    $dir = TuiVault::make([
+        'default.env' => "# == Storage ==\n# Where **files** go\n# more\n\n# Driver\nDRIVER=s3\n\n# -- FTP --\n# Import server\n\nHOST=h\n",
+        'staging.env' => "# == Storage ==\n# Driver\nDRIVER=file\n",
+    ], ['staging']);
+    $browser = B::open($dir, 120);
+    $browser->tty->type('q');
+
+    expect($browser->run())->toBe(MatrixView::QUIT)
+        ->and($browser->screen())->toContain('§ Storage', 'Where **files** go')
+        ->and($browser->screen())->not->toContain('more')
+        ->and($browser->screen())->toContain('└ FTP', 'Import server')
+        ->and($browser->screen())->toContain('1 structure warning(s)');
 });

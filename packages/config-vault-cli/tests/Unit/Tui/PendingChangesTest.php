@@ -323,7 +323,7 @@ it('lists the names of the matrix, then those that only exist in the queue with 
 
     $names = $queue->names($matrix);
 
-    expect(array_map('strval', array_keys($names)))->toBe(['SECRET', 'WEB', 'APP', 'DB', '123', 'MAIL_HOST', 'NEW', 'PLAIN'])
+    expect(array_map('strval', array_keys($names)))->toBe(['WEB', 'SECRET', 'MAIL_HOST', 'APP', 'DB', '123', 'NEW', 'PLAIN'])
         ->and($names['APP'])->toBe('App')
         ->and($names['MAIL_HOST'])->toBe('Mail')
         ->and($names['NEW'])->toBe('Queue')
@@ -346,13 +346,13 @@ it('keeps all-digit variable names as strings once cast back', function (): void
     expect($queue->pending('default', '123')['value'])->toBe('z');
 });
 
-it('labels every operation without values or comment text', function (): void {
+it('labels every operation without values or note text', function (): void {
     [$_, $_, $queue] = pendingFixture();
     expect($queue->label(setChange('staging', 'A', 'secret-value')))->toBe('Set A in staging')
         ->and($queue->label(setChange('staging', 'A', 'secret-value', 'secret')))->toBe('Set a secret A in staging')
         ->and($queue->label(removeChange('staging', 'A')))->toBe('Remove A from staging')
-        ->and($queue->label(commentChange('staging', 'A', 'tell-nobody')))->toBe('Comment on A in staging')
-        ->and($queue->label(commentChange('staging', 'A', null)))->toBe('Remove the comment on A in staging')
+        ->and($queue->label(commentChange('staging', 'A', 'tell-nobody')))->toBe('Layer note on A in staging')
+        ->and($queue->label(commentChange('staging', 'A', null)))->toBe('Remove the layer note on A in staging')
         ->and($queue->label(['op' => 'add-section', 'column' => 'staging', 'name' => 'Q']))->toBe('Add section Q in staging')
         ->and($queue->label(['op' => 'remove-section', 'column' => 'staging', 'name' => 'Q']))->toBe('Remove section Q from staging')
         ->and($queue->label(['op' => 'other', 'column' => 'staging', 'name' => 'Q']))->toBe('other');
@@ -435,22 +435,49 @@ it('yields a queue the change set accepts', function (): void {
 
 it('replays independent edits and drops a description changed by another editor', function (): void {
     [$dir] = pendingFixture();
-    file_put_contents($dir.'/default.env', "FIRST=one\nSECOND=two\n");
-    $write = static fn (string $description) => file_put_contents($dir.'/layout.json', json_encode(['version' => 1, 'sections' => [
-        ['name' => 'Storage', 'items' => [['key' => 'FIRST', 'description' => $description], ['key' => 'SECOND']]],
-    ]], JSON_THROW_ON_ERROR));
+    $files = ['default.env' => "# == Storage ==\n# Old\nFIRST=one\nSECOND=two\n", 'staging.env' => "# == Storage ==\n# Old\nFIRST=1\n"];
+    $write = static function (string $description) use ($dir, $files): void {
+        foreach ($files as $file => $content) {
+            file_put_contents($dir.'/'.$file, str_replace('Old', $description, $content));
+        }
+    };
     $write('Old');
+    unlink($dir.'/staging.web.env');
     $matrix = TuiVault::matrix($dir);
     $queue = new PendingChanges;
     $queue->enqueue(['op' => 'layout-description', 'name' => 'FIRST', 'text' => 'Mine', 'expected' => 'Old']);
     $queue->enqueue(['op' => 'layout-description', 'name' => 'SECOND', 'text' => 'Another edit', 'expected' => null]);
-    expect($queue->etags($matrix))->toHaveKey('layout.json');
+    $etags = $queue->etags($matrix);
+
+    // the structure is written into every layer: every layer file needs its etag
+    expect($etags)->toBe($matrix->layout()['etags'])
+        ->and(array_keys($etags))->toBe(['default.env', 'production.env', 'staging.env'])
+        ->and($etags)->not->toHaveKey('layout.json');
 
     $write('Theirs');
     $reloaded = TuiVault::matrix($dir);
     expect($queue->pruneLayout($reloaded))->toBe(['layout-description (This field changed on disk.)'])
         ->and($queue->positions($reloaded)['FIRST']['description'])->toBe('Theirs')
         ->and($queue->positions($reloaded)['SECOND']['description'])->toBe('Another edit');
+});
+
+it('carries notes and multi-line descriptions through an edit and sends every layer etag with the structure', function (): void {
+    [$dir] = pendingFixture();
+    file_put_contents($dir.'/default.env', "# == Storage ==\n# Where **files** go\n\n# One\n# Two\nFIRST=1\n\n# -- FTP --\n# Import\n\nSECOND=2\n");
+    file_put_contents($dir.'/staging.env', '');
+    unlink($dir.'/staging.web.env');
+    $matrix = TuiVault::matrix($dir);
+    $queue = new PendingChanges;
+    $queue->enqueue(['op' => 'layout-add', 'id' => 'new:1', 'text' => 'Mail', 'parent' => '', 'label' => 'Add']);
+    $queue->enqueue(setChange('staging', 'NEWKEY'));
+    $payload = $queue->payload($matrix);
+    $layout = array_values(array_filter($payload, static fn (array $c): bool => $c['op'] === 'layout'))[0]['document'];
+
+    expect(array_column($layout['sections'], 'name'))->toBe(['Storage', 'Mail'])
+        ->and($layout['sections'][0]['note'])->toBe('Where **files** go')
+        ->and($layout['sections'][0]['items'][0])->toBe(['key' => 'FIRST', 'description' => "One\nTwo"])
+        ->and($layout['sections'][0]['items'][1]['note'])->toBe('Import')
+        ->and($queue->etags($matrix))->toBe($matrix->layout()['etags']);
 });
 
 it('anchors a later addition to a pending definition and skips a pending removal', function (): void {

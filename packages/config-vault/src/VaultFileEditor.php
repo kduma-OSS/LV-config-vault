@@ -6,6 +6,7 @@ namespace KDuma\ConfigVault;
 
 use Dotenv\Exception\InvalidFileException;
 use Dotenv\Parser\Parser;
+use KDuma\ConfigVault\Layer\AddGroup;
 use KDuma\ConfigVault\Layer\AddSection;
 use KDuma\ConfigVault\Layer\CommentText;
 use KDuma\ConfigVault\Layer\ConvertCommentedKey;
@@ -15,6 +16,7 @@ use KDuma\ConfigVault\Layer\InlineComment;
 use KDuma\ConfigVault\Layer\LayerBlock;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\LayerEdit;
+use KDuma\ConfigVault\Layer\LayerGroup;
 use KDuma\ConfigVault\Layer\LineKind;
 use KDuma\ConfigVault\Layer\Position;
 use KDuma\ConfigVault\Layer\PositionKind;
@@ -26,6 +28,7 @@ use KDuma\ConfigVault\Layer\SetDescription;
 use KDuma\ConfigVault\Layer\SetNote;
 use KDuma\ConfigVault\Layer\SetValue;
 use KDuma\ConfigVault\Layer\ValueMode;
+use KDuma\ConfigVault\Structure\StructureWriter;
 
 /**
  * Line-preserving editor of a single dotenv file. Every change is verified with the dotenv parser
@@ -188,6 +191,7 @@ final class VaultFileEditor
                 $edit instanceof SetNote => $this->applySetNote($current, $lines, $edit),
                 $edit instanceof RemoveKey => $this->applyRemoveKey($current, $lines, $expected, $edit),
                 $edit instanceof AddSection => $this->applyAddSection($current, $lines, $edit, $ending),
+                $edit instanceof AddGroup => $this->applyAddGroup($current, $lines, $edit, $ending),
                 $edit instanceof RemoveSection => $this->applyRemoveSection($current, $lines, $edit),
                 default => throw new VaultException(sprintf('Vault: unsupported edit %s.', $edit::class)),
             };
@@ -320,7 +324,7 @@ final class VaultFileEditor
             $after = LayerDocument::parse($file, implode('', $lines));
             $landed = $after->lines()[$index] ?? null;
 
-            if ($landed === null || $landed->kind !== LineKind::Entry || $landed->name !== $key || $landed->section !== $section || ($edit->position?->kind === PositionKind::InSection && $landed->subsection !== null)) {
+            if ($landed === null || $landed->kind !== LineKind::Entry || $landed->name !== $key || $landed->section !== $section || ($edit->position?->kind === PositionKind::InSection && $landed->subsection !== null) || ($edit->position?->kind === PositionKind::StartOfGroup && $landed->subsection !== $edit->position->subsection)) {
                 throw VaultException::invalidFile($file, sprintf('%s did not land in the requested place', $key));
             }
         }
@@ -542,6 +546,121 @@ final class VaultFileEditor
      *
      * @param-out array<int, string>  $lines
      */
+    private function applyAddGroup(LayerDocument $doc, array &$lines, AddGroup $edit, string $ending): void
+    {
+        $file = $doc->file();
+        $section = trim($edit->section);
+        $subsection = $edit->subsection === null ? null : trim($edit->subsection);
+
+        foreach (array_filter([$section, $subsection], static fn (?string $name): bool => $name !== null) as $name) {
+            if ($name === '' || $name === LayerDocument::UNASSIGNED || preg_match('/[\x00-\x1F\x7F]/', $name) === 1 || str_contains($name, '==')) {
+                throw VaultException::invalidName($subsection === null ? 'section' : 'subsection', $name);
+            }
+        }
+
+        $headers = array_values(array_filter($doc->groups(), static fn ($group): bool => $group->headerStart !== null));
+
+        if (array_any($headers, static fn ($group): bool => $group->section === $section && $group->subsection === $subsection)) {
+            throw VaultException::invalidFile($file, sprintf('"%s" already exists', $subsection ?? $section));
+        }
+
+        if ($subsection !== null && ! array_any($headers, static fn ($group): bool => $group->section === $section && $group->subsection === null)) {
+            throw VaultException::invalidFile($file, sprintf('section "%s" does not exist', $section));
+        }
+
+        $note = CommentText::note($edit->note);
+
+        if ($edit->afterSection !== null) {
+            $index = $this->groupEnd($doc, $this->groupOf($doc, $edit->afterSection, $edit->afterSubsection)) + 1;
+        } elseif ($headers !== []) {
+            $index = (int) $headers[0]->headerStart;
+
+            while ($index > 0 && $doc->lines()[$index - 1]->kind === LineKind::Blank) {
+                $index--;
+            }
+        } else {
+            $index = count($lines);
+        }
+
+        $new = [];
+
+        if ($index > 0) {
+            $have = 0;
+
+            for ($i = $index - 1; $i >= 0 && $doc->lines()[$i]->kind === LineKind::Blank; $i--) {
+                $have++;
+            }
+
+            for (; $have < ($subsection === null ? 2 : 1); $have++) {
+                $new[] = $ending;
+            }
+        }
+
+        foreach ((new StructureWriter)->banner($subsection ?? $section, $subsection === null) as $line) {
+            $new[] = $line.$ending;
+        }
+
+        foreach ($note === null ? [] : explode("\n", $note) as $text) {
+            $new[] = CommentText::render($text).$ending;
+        }
+
+        if ($note !== null) {
+            $new[] = $ending;
+        }
+
+        // a header that follows needs its own blank lines after the group that gets this one (the key goes in right below the banner)
+        $following = $index;
+        $blanks = 0;
+
+        while (($doc->lines()[$following]->kind ?? null) === LineKind::Blank) {
+            $following++;
+            $blanks++;
+        }
+        $next = $doc->lines()[$following] ?? null;
+
+        if ($next !== null && $next->isHeader()) {
+            for (; $blanks < ($next->kind === LineKind::Subsection ? 1 : 2); $blanks++) {
+                $new[] = $ending;
+            }
+        }
+
+        $this->insertLines($lines, $index, $new, $ending);
+        $parsed = LayerDocument::parse($file, implode('', $lines));
+        $made = array_find($parsed->groups(), static fn ($group): bool => $group->headerStart !== null && $group->section === $section && $group->subsection === $subsection);
+
+        if ($made === null || $parsed->note($made) !== $note) {
+            throw VaultException::invalidFile($file, sprintf('"%s" did not become a header', $subsection ?? $section));
+        }
+    }
+
+    private function groupOf(LayerDocument $doc, string $section, ?string $subsection): LayerGroup
+    {
+        $group = array_find($doc->groups(), static fn (LayerGroup $group): bool => $group->headerStart !== null && $group->section === $section && $group->subsection === $subsection);
+
+        return $group ?? throw VaultException::invalidFile($doc->file(), sprintf('"%s" does not exist', $subsection ?? $section));
+    }
+
+    /** The index of the last line that belongs to the group (header, note, entries with their comments, free comments at the end). */
+    private function groupEnd(LayerDocument $doc, LayerGroup $group): int
+    {
+        $last = max([$group->headerEnd ?? 0, ...$group->noteLines]);
+
+        foreach ($group->blocks as $block) {
+            $last = max($last, $block->line);
+        }
+
+        foreach ($group->trailingFree as $run) {
+            $last = max($last, ...$run);
+        }
+
+        return $last;
+    }
+
+    /**
+     * @param  array<int, string>  $lines
+     *
+     * @param-out array<int, string>  $lines
+     */
     private function applyRemoveSection(LayerDocument $doc, array &$lines, RemoveSection $edit): void
     {
         $index = $this->sectionLine($doc, $edit->name);
@@ -686,6 +805,19 @@ final class VaultFileEditor
                 }
 
                 return [$next, $name];
+            case PositionKind::StartOfGroup:
+                $group = $this->groupOf($doc, (string) $position->target, $position->subsection);
+                $index = $group->headerEnd ?? $group->headerStart ?? 0;
+
+                if ($group->noteLines !== []) {
+                    $index = array_last($group->noteLines);
+
+                    if (($lines[$index + 1]->kind ?? null) === LineKind::Blank) {
+                        $index++;
+                    }
+                }
+
+                return [$index + 1, (string) $position->target];
             case PositionKind::After:
                 $key = (string) $position->target;
                 $this->assertKey($key);

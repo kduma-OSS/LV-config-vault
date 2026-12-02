@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   skipReason, withEditor, tab, setView, treeItems, rowMenu, groupSel, itemSel, groupMenu, keyMenu, fullTree, previewReady, saveAndWait,
-  beginDrag, dragItem, shot,
+  beginDrag, dragItem, shot, readStructure, writeStructure,
 } from './harness.mjs';
 import { largeVault, readOnlyVault } from './fixtures.mjs';
 
@@ -12,8 +12,11 @@ const skip = skipReason();
 const size = { width: 1680, height: 950 };
 
 // ---------- files ----------
-const readLayout = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'layout.json'), 'utf8'));
-const writeLayout = (dir, document) => fs.writeFileSync(path.join(dir, 'layout.json'), JSON.stringify(document, null, 2));
+// the structure lives in the layer files: read it back from them, and write a document into all of them
+const readLayout = readStructure;
+const envFiles = (dir) => fs.readdirSync(dir).filter((file) => file.endsWith('.env')).sort();
+const named = (document) => document.sections; // the structure document lists real groups only
+const writeLayout = writeStructure;
 
 /** {"Billing": [section level keys], "Billing / Gateway": [keys], ...} in document order. */
 function placement(document) {
@@ -35,9 +38,9 @@ function placement(document) {
 /** The names of all keys in document order. */
 const flat = (document) => Object.values(placement(document)).flat();
 
-/** Everything but layout.json, to prove that a structure-only save touches nothing else. */
-function otherFiles(dir) {
-  return Object.fromEntries(fs.readdirSync(dir).filter((file) => file !== 'layout.json').map((file) => [file, fs.readFileSync(path.join(dir, file)).toString('base64')]));
+/** The values of every layer (the entry lines without their comments), to prove that a structure-only save does not change any. */
+function entryLines(dir) {
+  return Object.fromEntries(fs.readdirSync(dir).filter((file) => file.endsWith('.env')).map((file) => [file, fs.readFileSync(path.join(dir, file), 'utf8').split('\n').filter((line) => /^(#~ )?[A-Z_0-9]+=/.test(line)).sort()]));
 }
 
 /** The expected layout after moving keys in front of `before` (or to the end) of a subsection. */
@@ -185,7 +188,7 @@ test('three selected variables from two groups are dragged into a collapsed subs
     await shot(page, 'pr2-move-preview');
     await saveAndWait(page);
     assert.deepEqual(requests.save[0].changes.map((c) => c.op), ['layout']);
-    assert.deepEqual(requests.save[0].etags && Object.keys(requests.save[0].etags), ['layout.json']);
+    assert.deepEqual(Object.keys(requests.save[0].etags).sort(), envFiles(dir)); // the structure goes into every layer: every etag is sent
     const saved = readLayout(dir);
     assert.deepEqual(saved, moved(initial, BATCH, 'Mail / Digest', 'DIGEST_PORT'));
     assert.deepEqual(requests.save[0].changes[0].document, saved);
@@ -429,7 +432,7 @@ test('a conflict caused by an unrelated layout change replays the batch silently
     assert.equal(await page.$eval('#preview-btn', (n) => n.disabled), false);
     await previewReady(page);
     assert.equal(requests.preview.length, 2);
-    assert.notEqual(requests.preview[1].etags['layout.json'], requests.preview[0].etags['layout.json']);
+    assert.notEqual(requests.preview[1].etags['default.env'], requests.preview[0].etags['default.env']);
     await saveAndWait(page);
     const saved = readLayout(dir);
     assert.deepEqual(placement(saved)['Mail / Digest'], DIGEST);
@@ -518,7 +521,7 @@ test('a batch with two drafts of which one has a value saves only that one and k
 });
 
 // ---------- saving ----------
-test('values and structure are saved together; structure alone changes only layout.json', { skip }, async () => {
+test('values and structure are saved together; structure alone changes no value of any layer', { skip }, async () => {
   await withEditor(largeVault, size, async ({ page, dir, requests }) => {
     const initial = readLayout(dir);
     await enterStructure(page);
@@ -529,14 +532,14 @@ test('values and structure are saved together; structure alone changes only layo
     await setValue(page, 'GATEWAY_HOST', 'production', 'pay2.example.test');
     await previewReady(page);
     assert.deepEqual(requests.preview[0].changes.map((c) => c.op).sort(), ['layout', 'set']);
-    assert.deepEqual(Object.keys(requests.preview[0].etags).sort(), ['layout.json', 'production.env']);
+    assert.deepEqual(Object.keys(requests.preview[0].etags).sort(), envFiles(dir));
     await saveAndWait(page);
     assert.deepEqual(requests.save[0].changes.map((c) => c.op).sort(), ['layout', 'set']);
     assert.match(fs.readFileSync(path.join(dir, 'production.env'), 'utf8'), /GATEWAY_HOST=pay2\.example\.test/);
     assert.deepEqual(readLayout(dir), moved(initial, ['GATEWAY_HOST', 'GATEWAY_PORT'], 'Mail / Digest'));
 
     // structure alone
-    const files = otherFiles(dir);
+    const files = entryLines(dir);
     await setView(page, 'structure');
     await expand(page, 'Billing', 'Gateway');
     await select(page, 'GATEWAY_TIMEOUT');
@@ -547,8 +550,8 @@ test('values and structure are saved together; structure alone changes only layo
     await previewReady(page);
     await saveAndWait(page);
     assert.deepEqual(requests.save[1].changes.map((c) => c.op), ['layout']);
-    assert.deepEqual(Object.keys(requests.save[1].etags), ['layout.json']);
-    assert.deepEqual(otherFiles(dir), files);
+    assert.deepEqual(Object.keys(requests.save[1].etags).sort(), envFiles(dir));
+    assert.deepEqual(entryLines(dir), files);
     assert.ok(placement(readLayout(dir))['Billing / Refunds'].includes('GATEWAY_TIMEOUT'));
   });
 });
@@ -713,8 +716,8 @@ test('Move up and Move down reorder groups inside their parent', { skip }, async
     await previewReady(page);
     await saveAndWait(page);
     const saved = readLayout(dir);
-    assert.deepEqual(saved.sections.map((s) => s.name).slice(0, 3), ['Mail', 'Storage', 'Billing']);
-    assert.deepEqual(saved.sections.find((s) => s.name === 'Billing').items.map((i) => i.group ?? i.key), ['BILLING_CURRENCY', 'Gateway', 'Refunds', 'Invoices', 'BILLING_TAX_MODE']);
+    assert.deepEqual(named(saved).map((s) => s.name).slice(0, 3), ['Mail', 'Storage', 'Billing']);
+    assert.deepEqual(saved.sections.find((s) => s.name === 'Billing').items.map((i) => i.group ?? i.key), ['BILLING_CURRENCY', 'BILLING_TAX_MODE', 'Gateway', 'Refunds', 'Invoices']);
   });
 });
 
@@ -728,9 +731,9 @@ test('group headers are dragged within their parent only', { skip }, async () =>
       const end = items.findIndex((i, at) => at > start && i.level === 1);
       return items.slice(start + 1, end).filter((i) => i.level === 2).map((i) => i.text);
     };
-    assert.deepEqual(await level2(), ['BILLING_CURRENCY', 'Gateway', 'Invoices', 'Refunds', 'BILLING_TAX_MODE']);
+    assert.deepEqual(await level2(), ['BILLING_CURRENCY', 'BILLING_TAX_MODE', 'Gateway', 'Invoices', 'Refunds']);
     await dragItem(page, await groupSel(page, 'Refunds'), await groupSel(page, 'Invoices'), 0.25);
-    assert.deepEqual(await level2(), ['BILLING_CURRENCY', 'Gateway', 'Refunds', 'Invoices', 'BILLING_TAX_MODE']);
+    assert.deepEqual(await level2(), ['BILLING_CURRENCY', 'BILLING_TAX_MODE', 'Gateway', 'Refunds', 'Invoices']);
     assert.deepEqual(await queueNames(page), ['Move Billing / Refunds']);
     // a section can be dropped after another section
     await dragItem(page, await groupSel(page, 'Billing'), await groupSel(page, 'Mail'), 0.75);
@@ -790,7 +793,7 @@ test('a read-only layout has no selection, drag or edit actions in the Structure
     assert.ok((await labels(page)).includes('MAIL_FROM'));
     assert.equal(await page.$$eval('#structure-tree .tree-check, #structure-tree .menu-trigger, #structure-tree [draggable=true]', (n) => n.length), 0);
     assert.equal(await page.$eval('#add-section-btn', (n) => n.hidden), true);
-    assert.equal(await page.$eval('#structure-reason', (n) => n.textContent), 'Layout contains unknown fields.');
+    assert.match(await page.$eval('#structure-reason', (n) => n.textContent), /^production\.env: .*several lines/);
     await page.focus(itemSel('key:MAIL_FROM'));
     await page.keyboard.press('Space');
     await page.keyboard.press('m');

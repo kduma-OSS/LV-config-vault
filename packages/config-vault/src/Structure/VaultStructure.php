@@ -30,6 +30,7 @@ final readonly class VaultStructure
      * @param  array<string, string>  $descriptions  key => description
      * @param  array<string, string>  $notes  group id => note
      * @param  list<string>  $drift
+     * @param  array<string, string>  $inlineCandidates
      */
     private function __construct(
         private array $files,
@@ -41,6 +42,7 @@ final readonly class VaultStructure
         private array $notes,
         private array $drift,
         private ?string $reason,
+        private array $inlineCandidates = [],
     ) {}
 
     /**
@@ -156,12 +158,12 @@ final readonly class VaultStructure
             }
         }
 
-        $legacy = [];
+        // inline comments are always layer notes; these could become the description if the user decides so (explicit import)
+        $candidates = [];
 
         foreach ($inline as $key => $texts) {
             if (! isset($descriptions[$key]) && count(array_unique($texts)) === 1) {
-                $descriptions[$key] = $texts[0];
-                $legacy[] = $key;
+                $candidates[$key] = $texts[0];
             }
         }
 
@@ -183,11 +185,11 @@ final readonly class VaultStructure
             }
         }
 
-        array_push($drift, ...self::differences($views, $sections, $subsections, $keys, $keyGroup, $keyFile, $descriptions, $notes, $labels, $legacy));
+        array_push($drift, ...self::differences($views, $sections, $subsections, $keys, $keyGroup, $keyFile, $descriptions, $notes, $labels));
 
         $etags = array_map(static fn (LayerDocument $document): string => $document->etag(), $documents);
 
-        return new self(array_keys($documents), $etags, $sections, $subsections, $keys, $descriptions, $notes, $drift, $reason);
+        return new self(array_keys($documents), $etags, $sections, $subsections, $keys, $descriptions, $notes, $drift, $reason, $candidates);
     }
 
     /** @return list<string> layer file names in layer order */
@@ -224,6 +226,28 @@ final readonly class VaultStructure
         return $this->drift;
     }
 
+    /**
+     * Keys without a description above them in any layer whose inline comment (layer note) is the same in every layer that has one
+     * (a key in a single layer counts). Setting such a text as the description in a structure document imports it: it moves above
+     * the key and the identical inline copies are dropped.
+     *
+     * @return array<string, string> key => text
+     */
+    public function inlineDescriptionCandidates(): array
+    {
+        return $this->inlineCandidates;
+    }
+
+    /**
+     * The keys that belong to no group (before the first header of their files), in canonical order (first appearance).
+     *
+     * @return list<string>
+     */
+    public function unassigned(): array
+    {
+        return $this->keys[''] ?? [];
+    }
+
     /** @return array<string, string> key => description, for the keys that have one */
     public function descriptions(): array
     {
@@ -231,8 +255,8 @@ final readonly class VaultStructure
     }
 
     /**
-     * The structure as a layout document: Unassigned keys (if any) first as the section "Unassigned", then the sections
-     * with their own keys before their subsections.
+     * The structure as a layout document: the sections with their own keys before their subsections. Keys that belong to no group
+     * are not listed (see unassigned()).
      *
      * @return array{version: int, sections: list<array<string, mixed>>}
      */
@@ -243,10 +267,6 @@ final readonly class VaultStructure
             $this->keys[$id] ?? [],
         );
         $sections = [];
-
-        if (($this->keys[''] ?? []) !== []) {
-            $sections[] = ['name' => self::UNASSIGNED, 'items' => $items('')];
-        }
 
         foreach ($this->sections as $section) {
             $entry = ['name' => $section];
@@ -358,10 +378,9 @@ final readonly class VaultStructure
      * @param  array<string, string>  $descriptions
      * @param  array<string, string>  $notes
      * @param  array<string, string>  $labels
-     * @param  list<string>  $legacy
      * @return list<string>
      */
-    private static function differences(array $views, array $sections, array $subsections, array $keys, array $keyGroup, array $keyFile, array $descriptions, array $notes, array $labels, array $legacy): array
+    private static function differences(array $views, array $sections, array $subsections, array $keys, array $keyGroup, array $keyFile, array $descriptions, array $notes, array $labels): array
     {
         $drift = [];
         $filtered = static fn (array $canonical, array $present): array => array_values(array_filter($canonical, static fn (string $item): bool => in_array($item, $present, true)));
@@ -407,14 +426,10 @@ final readonly class VaultStructure
                     $drift[] = sprintf('%s is in "%s" in %s but in "%s" in %s', $key, $labels[$id], $keyFile[$key], $labels[$item['group']], $file);
                 }
 
-                if (isset($descriptions[$key]) && $item['description'] !== $descriptions[$key] && ! ($item['description'] === null && $item['note'] === $descriptions[$key] && in_array($key, $legacy, true))) {
+                if (isset($descriptions[$key]) && $item['description'] !== $descriptions[$key]) {
                     $drift[] = sprintf('%s has a different description in %s', $key, $file);
                 }
             }
-        }
-
-        foreach ($legacy as $key) {
-            $drift[] = sprintf('%s: description is stored inline', $key);
         }
 
         return $drift;

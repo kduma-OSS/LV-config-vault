@@ -7,17 +7,16 @@ namespace App\Matrix;
 final readonly class MatrixRow
 {
     /**
-     * @param  ?string  $section  section of the first layer that defines the name (null = none)
-     * @param  list<string>  $comments
+     * @param  ?string  $section  section of the key in the merged structure (null = Unassigned)
+     * @param  ?string  $subsection  null outside a subsection
+     * @param  ?string  $description  the shared description (the comment above the key, may span lines), the same in every layer
+     * @param  bool  $disabledOnly  no layer defines it, it is only parked (#~) somewhere
      */
     public function __construct(
         public string $name,
         public ?string $section,
-        public array $comments,
         public ?string $subsection = null,
         public ?string $description = null,
-        public ?string $descriptionHint = null,
-        public ?string $descriptionHintColumn = null,
         public bool $disabledOnly = false,
     ) {}
 }

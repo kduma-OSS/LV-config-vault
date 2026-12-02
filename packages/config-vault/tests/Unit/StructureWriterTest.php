@@ -51,6 +51,40 @@ function writer_render(array $files): array
     return $out;
 }
 
+/**
+ * Like writer_render(), after the inline comments the structure offers as candidates were set as descriptions (an explicit import).
+ *
+ * @param  array<string, string>  $files
+ * @return array<string, string>
+ */
+function writer_import(array $files): array
+{
+    $documents = writer_documents($files);
+    $structure = VaultStructure::fromDocuments($documents);
+    $candidates = $structure->inlineDescriptionCandidates();
+    $describe = static function (array $items) use (&$describe, $candidates): array {
+        return array_map(static function (array $item) use (&$describe, $candidates): array {
+            if (isset($item['items'])) {
+                $item['items'] = $describe($item['items']);
+            } elseif (isset($candidates[$item['key']]) && ! isset($item['description'])) {
+                $item['description'] = $candidates[$item['key']];
+            }
+
+            return $item;
+        }, $items);
+    };
+    $document = $structure->document();
+    $document['sections'] = array_map(static fn (array $section): array => ['items' => $describe($section['items'])] + $section, $document['sections']);
+    $writer = new StructureWriter;
+    $out = [];
+
+    foreach ($documents as $file => $layer) {
+        $out[$file] = $writer->render($layer, $document, $structure->descriptions(), $structure->unassigned());
+    }
+
+    return $out;
+}
+
 function writer_banner(string $title, bool $section): string
 {
     return (new StructureWriter)->banner($title, $section) === [] ? '' : implode("\n", (new StructureWriter)->banner($title, $section))."\n";
@@ -107,7 +141,7 @@ it('is idempotent and keeps entry lines verbatim, an encrypted value and quoted 
     expect($first['production.env'])->toContain("TOKEN=$secret\n");
 });
 
-it('migrates the legacy inline descriptions of a banner file, normalises the banners and renders idempotently', function (): void {
+it('imports the inline descriptions of a banner file only when they are set, normalises the banners and renders idempotently', function (): void {
     $wide = str_repeat('#', 80);
     $title = static fn (string $name): string => str_pad(' '.$name.' ', 80, '#', STR_PAD_BOTH);
     $legacy = "\n\n\n$wide\n$wide\n".$title('Ustawienia Diagnostyczne')."\n$wide\n$wide\n\n\n\n"
@@ -119,10 +153,19 @@ it('migrates the legacy inline descriptions of a banner file, normalises the ban
     $structure = VaultStructure::fromDocuments(writer_documents(['default.env' => $legacy, 'production.env' => $production]));
 
     expect(array_keys(flat_sections($structure)))->toBe(['Ustawienia Diagnostyczne'])
-        ->and($structure->descriptions())->toBe(['LOG_CHANNEL' => 'Glowny kanal logowania', 'LOG_LEVEL' => 'Poziom szczegolowosci', 'MAIL_HOST' => 'Serwer poczty'])
-        ->and($structure->drift())->toContain('LOG_CHANNEL: description is stored inline', 'MAIL_HOST: description is stored inline');
+        ->and($structure->descriptions())->toBe([])
+        ->and($structure->inlineDescriptionCandidates())->toBe(['LOG_CHANNEL' => 'Glowny kanal logowania', 'LOG_LEVEL' => 'Poziom szczegolowosci', 'MAIL_HOST' => 'Serwer poczty'])
+        ->and($structure->drift())->toBe([
+            'LOG_CHANNEL is in "Ustawienia Diagnostyczne / Dziennik Zdarzen" in default.env but in "Unassigned" in production.env',
+            'MAIL_USER is in "Ustawienia Diagnostyczne / Poczta" in default.env but in "Unassigned" in production.env',
+        ]);
 
-    $out = writer_render(['default.env' => $legacy, 'production.env' => $production]);
+    // without the import the inline comments stay where they are
+    $kept = writer_render(['default.env' => $legacy, 'production.env' => $production]);
+    expect($kept['default.env'])->toContain('LOG_CHANNEL="stack" #Glowny kanal logowania')
+        ->and($kept['production.env'])->toContain('LOG_CHANNEL=daily #Glowny kanal logowania');
+
+    $out = writer_import(['default.env' => $legacy, 'production.env' => $production]);
 
     expect($out['default.env'])->toBe(
         writer_banner('Ustawienia Diagnostyczne', true)."\n"
@@ -138,7 +181,7 @@ it('migrates the legacy inline descriptions of a banner file, normalises the ban
             .writer_banner('Poczta', false)
             ."MAIL_USER=robot #inny opis\n"
         )
-        ->and(writer_render($out))->toBe($out)
+        ->and(writer_import($out))->toBe($out)
         ->and(VaultStructure::fromDocuments(writer_documents($out))->drift())->toBe([]);
 });
 
@@ -206,13 +249,13 @@ it('moves a differing single-line comment to the layer note and refuses other di
     }
 });
 
-it('refuses a layer whose structure is read-only and a key that the document does not know', function (): void {
+it('refuses a layer whose structure is read-only and keeps a key that the document does not list in the top zone', function (): void {
     $document = ['version' => 1, 'sections' => [['name' => 'A', 'items' => [['key' => 'K']]]]];
     $writer = new StructureWriter;
 
     expect(fn () => $writer->render(LayerDocument::parse('production.env', "K=1\nK=2\n"), $document))->toThrow(VaultException::class, 'read-only')
         ->and(fn () => $writer->render(LayerDocument::parse('production.env', "K=\"a\nb\"\n"), $document))->toThrow(VaultException::class, 'read-only')
-        ->and(fn () => $writer->render(LayerDocument::parse('production.env', "K=1\nOTHER=2\n"), $document))->toThrow(VaultException::class, 'OTHER is not part of the structure')
+        ->and($writer->render(LayerDocument::parse('production.env', "OTHER=2\n# d\nK=1\n"), $document))->toBe("OTHER=2\n\n\n".writer_banner('A', true)."K=1 # d\n")
         ->and(fn () => $writer->render(LayerDocument::parse('production.env', "K=1\n"), ['version' => 1, 'sections' => [['name' => 'A', 'color' => 1, 'items' => []]]]))->toThrow(VaultException::class, 'invalid');
 });
 
@@ -276,8 +319,8 @@ it('renders and writes every layer of a vault, creating default.env, and stays s
 
     expect($changed)->toHaveCount(3)
         ->and(file_get_contents($this->dir.'/default.env'))->toBe(writer_banner('A', true))
-        ->and(file_get_contents($this->dir.'/production.env'))->toBe(writer_banner('A', true)."# desc\nK=1\n")
-        ->and(file_get_contents($this->dir.'/production.web.env'))->toBe(writer_banner('A', true)."# desc\nK=2\n")
+        ->and(file_get_contents($this->dir.'/production.env'))->toBe(writer_banner('A', true)."K=1 #desc\n")
+        ->and(file_get_contents($this->dir.'/production.web.env'))->toBe(writer_banner('A', true)."K=2\n")
         ->and($writer->write($vault, $vault->structure()->document()))->toBe([])
         ->and($vault->structure()->drift())->toBe([]);
 });
@@ -298,12 +341,13 @@ it('imports a legacy vault whose banners touch each other (section banner direct
     $structure = VaultStructure::fromDocuments(writer_documents(['default.env' => $default, 'production.env' => $production]));
     $sections = array_column($structure->document()['sections'], 'items', 'name');
 
-    expect(array_keys($sections))->toBe(['Unassigned', 'Ustawienia Diagnostyczne'])
+    expect(array_keys($sections))->toBe(['Ustawienia Diagnostyczne'])
+        ->and($structure->unassigned())->toBe(['APP_NAME'])
         ->and($sections['Ustawienia Diagnostyczne'][0]['group'])->toBe('Dziennik Zdarzeń')
-        ->and(array_column($sections['Ustawienia Diagnostyczne'][0]['items'], 'description', 'key'))->toBe(['LOG_CHANNEL' => 'Główny kanał logowania', 'LOG_LEVEL' => 'Poziom logowania'])
-        ->and($structure->drift())->toBe(['LOG_CHANNEL: description is stored inline', 'LOG_LEVEL: description is stored inline']);
+        ->and($structure->inlineDescriptionCandidates())->toBe(['LOG_CHANNEL' => 'Główny kanał logowania', 'LOG_LEVEL' => 'Poziom logowania'])
+        ->and($structure->drift())->toBe([]);
 
-    $out = writer_render(['default.env' => $default, 'production.env' => $production]);
+    $out = writer_import(['default.env' => $default, 'production.env' => $production]);
 
     expect($out['production.env'])->toBe(
         writer_banner('Ustawienia Diagnostyczne', true)."\n".writer_banner('Dziennik Zdarzeń', false)."# Poziom logowania\nLOG_LEVEL=error\n"
@@ -312,4 +356,31 @@ it('imports a legacy vault whose banners touch each other (section banner direct
         ->and($out['default.env'])->not->toContain('# ###')
         ->and(writer_render($out))->toBe($out)
         ->and(VaultStructure::fromDocuments(writer_documents($out))->drift())->toBe([]);
+});
+
+it('keeps the inline note of a key that is in one layer after a structure save, imports it when it becomes the description and drops identical copies', function (): void {
+    $files = ['default.env' => "A=1 # same\nB=1 # mine\n", 'production.env' => "A=2 # same\nB=2 # other\nC=3 # alone\n"];
+    $structure = VaultStructure::fromDocuments(writer_documents($files));
+
+    expect($structure->descriptions())->toBe([])
+        ->and($structure->inlineDescriptionCandidates())->toBe(['A' => 'same', 'C' => 'alone']);
+
+    // a structure save of the unchanged document touches no note
+    expect(writer_render($files))->toBe($files);
+
+    // the import is setting the description of the candidates in the document
+    $document = ['version' => 1, 'sections' => [['name' => 'S', 'items' => [['key' => 'A', 'description' => 'same'], ['key' => 'B'], ['key' => 'C', 'description' => 'alone']]]]];
+    $writer = new StructureWriter;
+    $default = $writer->render(LayerDocument::parse('default.env', $files['default.env']), $document, [], ['A', 'B']);
+    $production = $writer->render(LayerDocument::parse('production.env', $files['production.env']), $document, [], ['A', 'B']);
+
+    expect($default)->toBe(writer_banner('S', true)."# same\nA=1\nB=1 # mine\n")
+        ->and($production)->toBe(writer_banner('S', true)."# same\nA=2\nB=2 # other\n# alone\nC=3\n");
+});
+
+it('keeps keys the document does not list in the top zone in the canonical order', function (): void {
+    $document = ['version' => 1, 'sections' => [['name' => 'S', 'items' => [['key' => 'K']]]]];
+    $out = (new StructureWriter)->render(LayerDocument::parse('production.env', "# == S ==\nK=1\n\n# == Old ==\nB=1\nA=2\n"), $document, null, ['A', 'B']);
+
+    expect($out)->toBe("A=2\nB=1\n\n\n".writer_banner('S', true)."K=1\n");
 });

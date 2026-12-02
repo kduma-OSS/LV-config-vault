@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Editor;
 
 use App\Keys\VaultLock;
+use App\Matrix\LayerStructure;
 use KDuma\ConfigVault\AtomicFile;
 use KDuma\ConfigVault\Layer\AddSection;
 use KDuma\ConfigVault\Layer\ConvertCommentedKey;
@@ -16,9 +17,12 @@ use KDuma\ConfigVault\Layer\Position;
 use KDuma\ConfigVault\Layer\RemoveDisabled;
 use KDuma\ConfigVault\Layer\RemoveKey;
 use KDuma\ConfigVault\Layer\RemoveSection;
-use KDuma\ConfigVault\Layer\SetComment;
+use KDuma\ConfigVault\Layer\SetDescription;
+use KDuma\ConfigVault\Layer\SetNote;
 use KDuma\ConfigVault\Layer\SetValue;
 use KDuma\ConfigVault\Layer\ValueMode;
+use KDuma\ConfigVault\Structure\StructureWriter;
+use KDuma\ConfigVault\Structure\VaultStructure;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use KDuma\ConfigVault\VaultFileEditor;
@@ -26,6 +30,9 @@ use KDuma\ConfigVault\VaultFileEditor;
 /** Renders the changes per file, checks the result on a temporary copy of the vault and writes it atomically. Only problems that the vault does not have yet block a save. */
 final readonly class SavePlan
 {
+    /** The file the shared layout used to live in; an etag for it is refused. */
+    private const string RETIRED_LAYOUT_FILE = 'layout.json';
+
     /**
      * @param  ?\Closure(Vault): list<string>  $checker  replaces Vault::check() (tests)
      * @param  ?\Closure(): void  $beforeWrite  runs under the lock, after the final etag check (tests)
@@ -95,7 +102,7 @@ final readonly class SavePlan
 
         try {
             foreach ($rendered as $file) {
-                $staged[$file['path']] = AtomicFile::stage($file['path'], $file['new']);
+                $staged[$file['path']] = AtomicFile::stage($file['path'], $file['new'], $file['existed'] ? null : 0644);
             }
         } catch (\Throwable) {
             array_map(AtomicFile::discard(...), $staged);
@@ -135,11 +142,18 @@ final readonly class SavePlan
     }
 
     /**
+     * The value and note edits of every file first (a new key goes to its canonical slot), then, with a structure operation, every
+     * layer rendered by the StructureWriter on that result: the writer sees the keys the request adds, removes or disables.
+     *
      * @param  array<string, ?string>  $etags
      * @return array{0: list<array{file: string, path: string, old: string, new: string, existed: bool}>, 1: list<string>, 2: list<string>} rendered files, all problems of the result, problems that are not in the vault as it is now
      */
     private function render(array $etags, ChangeSet $changes): array
     {
+        if (array_key_exists(self::RETIRED_LAYOUT_FILE, $etags)) {
+            throw new VaultException('Vault: layout.json is no longer used; send the etags of the layer files.');
+        }
+
         $groups = [];
 
         foreach ($changes as $change) {
@@ -148,11 +162,17 @@ final readonly class SavePlan
 
         $files = array_map(static fn (Change $c): string => $c->file, $changes->all());
         $layout = $changes->layout();
+        $structure = LayerStructure::read($this->vault);
+
         if ($layout !== null) {
-            $files[] = Vault::LAYOUT_FILE;
+            if (! $structure->writable()) {
+                throw new VaultException('Vault: the structure is read-only: '.$structure->reason());
+            }
+            $files = [...$files, ...$structure->files(), basename($this->vault->defaultPath())];
         }
         $this->assertEtags($etags, array_values(array_unique($files)), true);
 
+        $canonical = self::canonical($layout !== null ? $layout->document : $structure->document());
         $editor = new VaultFileEditor;
         $rendered = [];
 
@@ -163,38 +183,98 @@ final readonly class SavePlan
                 throw new VaultException(sprintf('Vault: %s is a symbolic link; edit it by hand.', basename($path)));
             }
             $old = is_file($path) ? (string) file_get_contents($path) : '';
-            $new = $editor->renderEdits($path, $this->edits($path, $group));
+            $new = $editor->renderEdits($path, $this->edits($path, $group, $canonical));
 
             if ($new !== $old) {
-                $rendered[] = ['file' => basename($path), 'path' => $path, 'old' => $old, 'new' => $new, 'existed' => is_file($path)];
+                $rendered[$path] = ['file' => basename($path), 'path' => $path, 'old' => $old, 'new' => $new, 'existed' => is_file($path)];
             }
         }
 
         if ($layout !== null) {
-            $current = $this->vault->layout();
-            if ($current->etag !== $etags[Vault::LAYOUT_FILE]) {
-                throw new SaveConflict([Vault::LAYOUT_FILE]);
-            }
-            if ($current->reason !== null) {
-                throw new VaultException('Vault: '.$current->reason);
-            }
-
-            $path = $this->vault->directory().'/'.Vault::LAYOUT_FILE;
-            $existed = $current->etag !== null;
-            $old = $existed && ! is_link($path) ? @file_get_contents($path) : '';
-            if ($old === false || ($existed && hash('sha256', $old) !== $current->etag)) {
-                throw new SaveConflict([Vault::LAYOUT_FILE]);
-            }
-            $new = $layout->serialize();
-
-            if ($current->document !== $layout->document) {
-                $rendered[] = ['file' => Vault::LAYOUT_FILE, 'path' => $path, 'old' => $old, 'new' => $new, 'existed' => $existed];
-            }
+            $rendered = $this->renderStructure($layout->document, $structure, $rendered);
         }
 
+        $rendered = array_values($rendered);
         $problems = $this->checkResult($rendered);
 
         return [$rendered, $problems, array_values(array_diff($problems, $this->checkResult([])))];
+    }
+
+    /**
+     * Every layer (default.env included, created when missing) rendered for the document, on top of the edits of the same request.
+     * The result must have no structure drift.
+     *
+     * @param  array<string, mixed>  $document
+     * @param  array<string, array{file: string, path: string, old: string, new: string, existed: bool}>  $rendered  by path
+     * @return array<string, array{file: string, path: string, old: string, new: string, existed: bool}>
+     */
+    private function renderStructure(array $document, VaultStructure $structure, array $rendered): array
+    {
+        $writer = new StructureWriter;
+        $default = $this->vault->defaultPath();
+        $paths = array_values(array_unique([$default, ...VaultStructure::layerPaths($this->vault)]));
+        $documents = [];
+
+        foreach ($paths as $path) {
+            if (is_link($path)) {
+                throw new VaultException(sprintf('Vault: %s is a symbolic link; edit it by hand.', basename($path)));
+            }
+            $existed = is_file($path);
+            $old = $rendered[$path]['old'] ?? ($existed ? (string) file_get_contents($path) : '');
+            $base = $rendered[$path]['new'] ?? $old;
+            $new = $writer->render(LayerDocument::parse(basename($path), $base), $document, $structure->descriptions(), $structure->unassigned());
+            $documents[basename($path)] = LayerDocument::parse(basename($path), $new);
+
+            if ($new !== $old || ! $existed) {
+                $rendered[$path] = ['file' => basename($path), 'path' => $path, 'old' => $old, 'new' => $new, 'existed' => $existed];
+            } else {
+                unset($rendered[$path]);
+            }
+        }
+
+        $drift = VaultStructure::fromDocuments($documents)->drift();
+
+        if ($drift !== []) {
+            throw new VaultException(sprintf('Vault: the layers would still differ in structure after saving (%s); nothing was saved.', $drift[0]));
+        }
+
+        return $rendered;
+    }
+
+    /**
+     * The groups of a structure document in file order (Unassigned first, then every section followed by its subsections) and where
+     * its keys are.
+     *
+     * @param  array<string, mixed>  $document
+     * @return array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, keys: array<string, array{group: int, description: ?string}>}
+     */
+    private static function canonical(array $document): array
+    {
+        $groups = [['section' => null, 'subsection' => null, 'note' => null, 'keys' => []]];
+        $keys = [];
+        $add = static function (int $group, array $item) use (&$groups, &$keys): void {
+            $groups[$group]['keys'][] = $item['key'];
+            $keys[$item['key']] = ['group' => $group, 'description' => $item['description'] ?? null];
+        };
+
+        foreach ($document['sections'] ?? [] as $section) {
+            $groups[] = ['section' => $section['name'], 'subsection' => null, 'note' => $section['note'] ?? null, 'keys' => []];
+            $index = array_key_last($groups);
+
+            foreach (array_filter($section['items'], static fn (array $item): bool => isset($item['key'])) as $item) {
+                $add($index, $item);
+            }
+
+            foreach (array_filter($section['items'], static fn (array $item): bool => isset($item['group'])) as $item) {
+                $groups[] = ['section' => $section['name'], 'subsection' => $item['group'], 'note' => $item['note'] ?? null, 'keys' => []];
+
+                foreach ($item['items'] as $child) {
+                    $add(array_key_last($groups), $child);
+                }
+            }
+        }
+
+        return ['groups' => $groups, 'keys' => $keys];
     }
 
     /**
@@ -216,9 +296,6 @@ final readonly class SavePlan
             }
             $path = $directory.'/'.$file;
             clearstatcache(true, $path);
-            if ($file === Vault::LAYOUT_FILE && is_link($path)) {
-                throw new VaultException('Vault: layout.json is a symbolic link.');
-            }
             $current = is_file($path) ? hash('sha256', (string) file_get_contents($path)) : null;
 
             if ($current !== $etags[$file]) {
@@ -233,15 +310,16 @@ final readonly class SavePlan
 
     /**
      * @param  list<Change>  $group  changes of one file, in order
+     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, keys: array<string, array{group: int, description: ?string}>}  $canonical
      * @return list<LayerEdit>
      */
-    private function edits(string $path, array $group): array
+    private function edits(string $path, array $group, array $canonical): array
     {
         $document = LayerDocument::read($path);
         $sections = $document->sections();
         $defined = array_map(static fn ($entry): string => $entry->name, $document->entries());
         $edits = [];
-        $comments = []; // comment edits go last, so a key added in the same save is already there
+        $notes = []; // note edits go last, so a key added in the same save is already there
         $removed = array_map(static fn (Change $change): string => $change->name, array_filter($group, static fn (Change $change): bool => $change->op === Change::REMOVE));
 
         foreach ($group as $change) {
@@ -254,6 +332,7 @@ final readonly class SavePlan
             static fn ($entry): string => $entry->name,
             array_filter($document->entries(), static fn ($entry): bool => $entry->section === null),
         ));
+        $slots = $document->structureReason() === null ? $this->slots($document, $canonical) : null;
 
         foreach ($group as $change) {
             $stateEdit = match ($change->op) {
@@ -270,6 +349,8 @@ final readonly class SavePlan
                     $defined = array_values(array_diff($defined, [$change->name]));
                 } elseif ($change->op === Change::ENABLE) {
                     $defined[] = $change->name;
+                } elseif ($change->op === Change::REMOVE_DISABLED) {
+                    $slots?->forget($change->name);
                 }
 
                 continue;
@@ -279,12 +360,13 @@ final readonly class SavePlan
                 $edits[] = new RemoveKey($change->name, true);
                 $top = array_values(array_diff($top, [$change->name]));
                 $defined = array_values(array_diff($defined, [$change->name]));
+                $slots?->forget($change->name);
 
                 continue;
             }
 
             if ($change->op === Change::COMMENT) {
-                $comments[] = new SetComment($change->name, $change->comment);
+                $notes[] = new SetNote($change->name, $change->comment);
 
                 continue;
             }
@@ -304,9 +386,15 @@ final readonly class SavePlan
             }
 
             $position = null;
+            $description = null;
 
             if (! in_array($change->name, $defined, true)) {
-                if ($change->after !== null) {
+                $placed = $slots?->place($change->name);
+
+                if ($placed !== null) {
+                    [$before, $position, $description] = $placed;
+                    array_push($edits, ...$before);
+                } elseif ($change->after !== null) {
                     $position = Position::after($change->after);
                     $anchor = array_search($change->after, $top, true);
 
@@ -335,9 +423,23 @@ final readonly class SavePlan
             $edits[] = $change->mode === Change::SECRET
                 ? new SetValue($change->name, $this->vault->encrypt((string) $change->env, $change->name, $change->value), ValueMode::Ciphertext, $position)
                 : new SetValue($change->name, $change->value, $change->mode === Change::EXPRESSION ? ValueMode::Expression : ValueMode::Literal, $position);
+
+            if ($description !== null) {
+                $edits[] = new SetDescription($change->name, $description);
+            }
         }
 
-        return [...$edits, ...$comments];
+        return [...$edits, ...$notes];
+    }
+
+    /**
+     * Where the keys a save adds to one layer file go: their canonical slot, see {@see NewKeySlots}.
+     *
+     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, keys: array<string, array{group: int, description: ?string}>}  $canonical
+     */
+    private function slots(LayerDocument $document, array $canonical): NewKeySlots
+    {
+        return new NewKeySlots($document, $canonical);
     }
 
     /**
@@ -377,11 +479,6 @@ final readonly class SavePlan
             // the vault config (public prefixes and references), so both checks judge by the same settings
             if (is_file($source.'/'.Vault::CONFIG_FILE)) {
                 $this->copy($source.'/'.Vault::CONFIG_FILE, $tmp.'/'.Vault::CONFIG_FILE);
-            }
-
-            $layout = $source.'/'.Vault::LAYOUT_FILE;
-            if (is_file($layout) && ! is_link($layout)) {
-                $this->copy($layout, $tmp.'/'.Vault::LAYOUT_FILE);
             }
 
             foreach ($rendered as $file) {

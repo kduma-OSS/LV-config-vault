@@ -10,4 +10,5 @@ enum PositionKind
     case Start;
     case InSection;
     case After;
+    case StartOfGroup;
 }

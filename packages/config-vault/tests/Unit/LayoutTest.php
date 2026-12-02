@@ -6,7 +6,7 @@ use KDuma\ConfigVault\Layout\Layout;
 use KDuma\ConfigVault\Layout\LayoutDraft;
 use KDuma\ConfigVault\VaultException;
 
-it('round trips an ordered shared layout with UTF-8 metadata', function (): void {
+it('validates an ordered layout document with UTF-8 metadata', function (): void {
     $document = [
         'version' => 1,
         'sections' => [
@@ -18,10 +18,8 @@ it('round trips an ordered shared layout with UTF-8 metadata', function (): void
         ],
     ];
 
-    $serialized = Layout::parse($document)->serialize();
-
-    expect($serialized)->toContain('Połączenie')->toEndWith("\n")
-        ->and(Layout::parse(json_decode($serialized))->document)->toBe($document)
+    expect(Layout::parse($document)->document)->toBe($document)
+        ->and(Layout::parse($document)->reason)->toBeNull()
         ->and(array_keys(Layout::parse($document)->positions()))->toBe(['BUCKET', 'ftp.host', 'REGION']);
 });
 
@@ -106,4 +104,20 @@ it('rejects invisible formatting characters in a description', function (): void
         'version' => 1,
         'sections' => [['name' => 'Shared', 'items' => [['key' => 'A', 'description' => "Hidden\u{200D}joiner"]]]],
     ]))->toThrow(VaultException::class, 'invisible formatting characters');
+});
+
+it('keeps section and group notes and descriptions through draft edits', function (): void {
+    $document = ['version' => 1, 'sections' => [
+        ['name' => 'Storage', 'note' => "Where\nfiles go", 'items' => [['key' => 'A', 'description' => "One\nTwo"], ['group' => 'FTP', 'note' => 'Import', 'items' => [['key' => 'B']]]]],
+        ['name' => 'Mail', 'items' => []],
+    ]];
+    $draft = (new LayoutDraft($document))->withEdit(['op' => 'layout-reorder', 'id' => 'section:Mail', 'text' => '-1']);
+
+    expect($draft->document()['sections'][1])->toBe($document['sections'][0])
+        ->and((new LayoutDraft($document))->document())->toBe($document);
+});
+
+it('reserves the section name Unassigned', function (): void {
+    expect(fn () => Layout::parse(['version' => 1, 'sections' => [['name' => 'Unassigned', 'items' => []]]]))->toThrow(VaultException::class, 'reserved')
+        ->and(Layout::parse(['version' => 1, 'sections' => [['name' => 'A', 'items' => [['group' => 'Unassigned', 'items' => []]]]]])->reason)->toBeNull();
 });

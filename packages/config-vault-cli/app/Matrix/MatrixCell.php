@@ -15,7 +15,7 @@ final readonly class MatrixCell
      * @param  ?string  $inheritedFrom  id of the column the effective value comes from
      * @param  bool  $binary  the plain value is not valid UTF-8: $value is null (it cannot go into JSON), the fingerprint is kept; edit the file by hand
      * @param  array<string, mixed>|null  $disabled
-     * @param  ?string  $comment  comment of the layer the value comes from (lines above the entry and inline, joined by "\n"); public text, never a secret
+     * @param  ?string  $comment  layer note of the layer the value comes from (the inline comment of its entry line); public text, never a secret
      */
     public function __construct(
         public CellState $state,

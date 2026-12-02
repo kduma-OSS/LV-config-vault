@@ -59,9 +59,8 @@ final class MatrixModel
 
     public function description(string $name): string
     {
-        $description = $this->layoutDescription($name) ?? $this->row($name)?->descriptionHint;
-
-        return OutputSafe::clean(mb_scrub($description ?? '', 'UTF-8'), ' ', false);
+        // several lines (a shared description may have them) are shown on one line
+        return OutputSafe::clean(mb_scrub(str_replace("\n", ' ', $this->layoutDescription($name) ?? ''), 'UTF-8'), ' ', false);
     }
 
     public function hasDescription(string $name): bool
@@ -93,16 +92,24 @@ final class MatrixModel
         return $this->queue->pending($column, $name) !== null || $this->queue->pendingComment($column, $name) !== null || $this->queue->disabledOperation($column, $name) !== null;
     }
 
-    /** The right part of the footer: the queue and the filter. */
+    /** The right part of the footer: the structure state, the queue and the filter. */
     public function footer(): string
     {
         $count = $this->queue->count();
 
         $layout = $this->matrix->layout();
+        $drift = count($layout['drift'] ?? []);
+        $reason = $layout['reason'] ?? null;
 
-        return (($layout['stale'] ?? []) === [] ? '' : count($layout['stale']).' stale layout entries · ')
-            .(($layout['reason'] ?? null) === null ? '' : 'Layout read-only · ')
-            .($count === 0 ? 'No pending changes' : $count.' pending change(s)')
+        // a read-only structure names its file (the whole reason is in the Structure menu); else the number of warnings
+        $structure = match (true) {
+            is_string($reason) => ' · Structure read-only: '.OutputSafe::clean(mb_scrub(explode(':', $reason)[0], 'UTF-8'), ' ', false),
+            $drift > 0 => ' · '.$drift.' structure warning(s)',
+            default => '',
+        };
+
+        return ($count === 0 ? 'No pending changes' : $count.' pending change(s)')
+            .$structure
             .($this->nav->missingIn !== null ? ' · missing in '.$this->nav->missingIn : '')
             .($this->nav->shownAll ? '' : ' · default + '.$this->nav->shownEnv);
     }
