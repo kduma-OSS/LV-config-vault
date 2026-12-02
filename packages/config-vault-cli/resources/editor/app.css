@@ -166,3 +166,46 @@ details > summary { cursor: pointer; }
 .layout-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 .grid th.name.subsection-member { padding-inline-start: 24px; }
+
+/* Grid controls share the value line. Native popovers escape the scrolling table. */
+.grid-wrap { overscroll-behavior: contain; }
+.grid th, .grid td { vertical-align: middle; padding: 2px 7px; }
+.grid thead th { min-width: 130px; }
+.grid .cell-td { width: 150px; min-width: 130px; max-width: 176px; }
+.grid .cell { min-height: 21px; flex-wrap: nowrap; gap: 4px; }
+.grid .val { min-width: 0; flex: 0 1 auto; overflow: hidden; }
+.grid .inherited .val { color: var(--muted); }
+.grid th.name { word-break: normal; }
+.name-line { display: flex; align-items: center; gap: 3px; min-height: 21px; }
+.key-name, .description-text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.key-name { min-width: 0; }
+.description-text { display: block; }
+.cell .action-menu, .name-line .action-menu { margin-inline-start: auto; flex: none; }
+.menu-trigger { min-width: 21px; padding: 0 3px; height: 20px; line-height: 16px; }
+.cell .menu-trigger, .name-line .menu-trigger { opacity: 0; }
+td:hover .menu-trigger, th:hover .menu-trigger, .grid :focus-within > .action-menu .menu-trigger, .grid .action-menu:focus-within .menu-trigger { opacity: 1; }
+@media (hover: none) { .grid .menu-trigger { opacity: 1; } }
+.action-popover { position: fixed; inset: auto; position-area: bottom span-left; position-try-fallbacks: flip-block, flip-inline; margin: 3px 0;
+  min-width: 160px; max-width: min(330px, 90vw); max-height: 60vh; overflow: auto; padding: 4px;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 4px 16px #0002; font: 13px/1.4 system-ui; }
+.action-popover:popover-open { display: grid; gap: 1px; }
+.action-popover button { display: block; padding: 4px 8px; text-align: left; background: transparent; border: 0; border-radius: 3px; color: var(--text); }
+.action-popover button:hover, .action-popover button:focus-visible { background: var(--bg); color: var(--accent); }
+.action-popover p { margin: 2px 7px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); }
+.action-popover .danger { color: var(--danger); }
+.cell .parked-tag, .cell .comment-toggle { font: 10px/1.4 system-ui; padding: 0 3px; border-radius: 3px; color: var(--muted); }
+.group-label { position: sticky; left: 8px; display: inline-block; }
+.grid tr.section th, .grid tr.subsection th { position: static; }
+.grid tr.subsection th .group-label { left: 18px; }
+.grid tr.section th, .grid tr.subsection th { padding-top: 2px; padding-bottom: 2px; }
+.grid thead th.name, .grid thead th.description { top: 0; vertical-align: bottom; }
+.grid th.name, .grid td.description { box-shadow: inset -1px 0 var(--line), inset 0 -1px var(--line); }
+.grid .cell-comment { max-height: none; }
+.grid .compact-description { font-size: 11px; }
+.layout-diff summary { cursor: pointer; padding: 4px 0; color: var(--muted); }
+.cell:has(.source-tooltip) { position: relative; }
+.source-tooltip { display: none; }
+.val:focus-visible + .source-tooltip {
+  display: block; position: absolute; z-index: 5; left: 0; top: 100%; width: max-content;
+  max-width: 230px; padding: 3px 6px; background: var(--text); color: var(--panel); border-radius: 3px;
+}

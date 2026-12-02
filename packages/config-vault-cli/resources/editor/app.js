@@ -1146,10 +1146,10 @@
       if (state.tab !== ALL_SECTIONS && state.tab !== group.section) continue;
       const inGroup = matching(group.section);
       if (!inGroup.length) continue;
-      body.append(el('tr', { class: 'section' }, [el('th', { colspan: cols.length + 2, scope: 'colgroup', text: group.title })]));
+      body.append(el('tr', { class: 'section' }, [el('th', { colspan: cols.length + 2, scope: 'colgroup' }, [el('span', { class: 'group-label', text: group.title })])]));
       let previous = null;
       for (const row of inGroup) {
-        if (row.subsection && previous !== row.subsection) body.append(el('tr', { class: 'subsection' }, [el('th', { colspan: cols.length + 2, text: row.subsection })]));
+        if (row.subsection && previous !== row.subsection) body.append(el('tr', { class: 'subsection' }, [el('th', { colspan: cols.length + 2 }, [el('span', { class: 'group-label', text: row.subsection })])]));
         previous = row.subsection;
         body.append(renderRow(row)); shown++;
       }
@@ -1209,33 +1209,35 @@
 
   function renderRow(row) {
     const tr = el('tr');
-    const name = el('th', { scope: 'row', class: 'name' + (row.subsection ? ' subsection-member' : '') + (row.isNew ? ' is-new' : ''), title: row.name, text: row.name });
+    const name = el('th', { scope: 'row', class: 'name' + (row.subsection ? ' subsection-member' : '') + (row.isNew ? ' is-new' : ''), title: row.name });
+    const options = [];
     if (row.isNew && !state.queue.some((c) => c.op === 'set' && c.name === row.name)) {
-      name.append(el('button', {
-        class: 'link rm-new', type: 'button', text: '✕', title: 'Remove this new row', 'aria-label': 'Remove new row ' + row.name,
+      options.push(el('button', {
+        class: 'link rm-new', type: 'button', text: 'Discard draft', title: 'Remove this new row', 'aria-label': 'Remove new row ' + row.name,
         on: { click: () => discardDraft(row.name) },
       }));
     }
     if (!row.isNew) {
-      name.append(el('button', {
-        class: 'link rm-all', type: 'button', text: '⌫', title: 'Remove this variable from every column', 'aria-label': 'Remove variable ' + row.name + ' everywhere',
+      options.push(el('button', {
+        class: 'link rm-all', type: 'button', text: 'Remove everywhere', title: 'Remove this variable from every column', 'aria-label': 'Remove variable ' + row.name + ' everywhere',
         on: { click: () => removeEverywhere(row) },
       }));
     }
-    const options = el('details', {}, [el('summary', { text: 'Row actions' })]);
     for (const op of ['enable', 'disable']) {
       const targets = state.matrix.columns.filter((c) => c.editable && NAME_RE.test(row.name) && parkingOp(c, row) === op);
-      if (targets.length) options.append(btn(op + ' everywhere', op + ' in every applicable layer', () => {
+      if (targets.length) options.push(btn(op + ' everywhere', op + ' in every applicable layer', () => {
         for (const col of targets) layerAction(op, col, row);
       }));
     }
-    if (state.matrix.layout?.writable) options.append(btn('Layout…', 'Move variable or edit description', () => openLayout(row)));
-    if (options.children.length > 1) name.append(options);
+    if (state.matrix.layout?.writable) options.push(btn('Layout…', 'Move variable or edit description', () => openLayout(row)));
+    const line = el('div', { class: 'name-line' }, [el('span', { class: 'key-name', text: row.name })]);
+    if (options.length) line.append(actionMenu('Actions for ' + row.name, options));
+    name.append(line);
     if (state.matrix.columns.some((col) => projectedOwn(col, row).disabled) && !state.matrix.columns.some((col) => projectedOwn(col, row).active)) tr.classList.add('all-disabled');
     const hint = row.descriptionHint && !row.description ? row.descriptionHint + ' (from ' + (columnById(row.descriptionHintColumn)?.file || row.descriptionHintColumn) + ')' : '';
     const description = row.description || hint || '';
     name.append(el('span', { class: 'compact-description' + (hint ? ' hint' : ''), text: description, title: description }));
-    tr.append(el('td', { class: 'description' + (hint ? ' hint' : ''), text: description, title: description }), name);
+    tr.append(el('td', { class: 'description' + (hint ? ' hint' : ''), title: description }, [el('span', { class: 'description-text', text: description })]), name);
     for (const col of state.matrix.columns) tr.append(renderCell(col, row));
     return tr;
   }
@@ -1251,195 +1253,110 @@
 
   const isEditing = (col, row) => !!state.editing && state.editing.col === col.id && state.editing.name === row.name;
 
-  function renderCell(col, row) {
-    const td = renderCellBody(col, row);
-    if (isEditing(col, row)) return td;
-    const cell = row.cells[col.id] || {};
-    const projected = projectedOwn(col, row);
-    if (cell.disabled && projected.disabled) {
-      const parked = cell.disabled;
-      const at = 'disabled:' + col.id;
-      td.prepend(el('div', { class: 'parked', title: parked.comment || '' }, [
-        el('del', { text: parked.encrypted ? '🔒 ' + (parked.kid || 'encrypted') : (parked.binary ? '(not UTF-8)' : parked.value || '(empty)') }),
-        fpBadge(parked.fingerprint),
-        parked.kid && (revealedNode(at, col.id, row.name) || revealButton(at, col.id, row.name, row.name + ' (disabled)')),
-      ]));
-    }
-    if (col.editable && NAME_RE.test(row.name)) {
-      const menu = el('details', { class: 'layer-actions' }, [el('summary', { text: 'Layer actions' })]);
-      for (const op of [parkingOp(col, row),
-        projected.disabled && projected.pending?.op !== 'disable' && 'remove-disabled'].filter(Boolean)) {
-        menu.append(btn(op, op + ' ' + row.name, () => layerAction(op, col, row)));
+  let menuSequence = 0;
+
+  function actionMenu(label, children, text = '⋯') {
+    const id = 'actions-' + ++menuSequence;
+    const trigger = el('button', { type: 'button', class: 'menu-trigger', text, title: label,
+      'aria-label': label, 'aria-expanded': 'false', popovertarget: id });
+    const panel = el('div', { id, popover: 'auto', class: 'action-popover', role: 'group', 'aria-label': label }, children);
+    panel.addEventListener('toggle', () => {
+      const open = panel.matches(':popover-open');
+      trigger.setAttribute('aria-expanded', String(open));
+      if (open) panel.querySelector('button:not(:disabled), input, select')?.focus();
+    });
+    panel.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        panel.hidePopover();
+        trigger.focus();
       }
-      if (!cell.binary) menu.append(btn('set null', 'Set the literal null', () => queueSet(col, row, 'null', 'literal')));
-      td.append(menu);
-    }
-    if (projected.parked) {
-      td.classList.add('pending');
-      td.append(el('div', { class: 'parked' }, [
-        el('span', { class: 'badge pend', text: projected.parked.op === 'remove-disabled' ? 'pending removal of disabled value' : 'pending conversion' }),
-        btn('undo', 'Undo ' + projected.parked.op, () => undo(projected.parked.id), 'Undo disabled change to ' + row.name + ' in ' + colLabel(col)),
-      ]));
-    }
+    });
+    panel.addEventListener('click', (event) => {
+      if (event.target.closest('button') && panel.matches(':popover-open')) panel.hidePopover();
+    }, true);
+    return el('span', { class: 'action-menu' }, [trigger, panel]);
+  }
+  function renderCell(col, row) {
+    const cell = row.cells[col.id] || { state: 'missing' };
+    const own = projectedOwn(col, row);
+    const pend = own.pending;
     const pc = pendingCommentFor(col.id, row.name);
-    if (pc) td.classList.add('pending');
-    const node = commentNode(col, row, pc);
-    if (node) td.append(node);
-    return td;
-  }
-
-  function commentNode(col, row, pc) {
-    const cell = row.cells[col.id] || { state: 'missing' };
-    const pend = pendingFor(col.id, row.name);
-    const label = row.name + ' in ' + colLabel(col);
-    if (pc) {
-      const empty = pc.comment === '';
-      return el('div', { class: 'cell-comment-row' }, [
-        el('div', { class: 'cell-comment pending-comment' + (empty ? ' removed' : ''), title: empty ? 'The comment will be removed' : pc.comment, text: empty ? '(comment removed)' : pc.comment }),
-        el('span', { class: 'badge pend', text: 'pending' }),
-        btn('undo', 'Undo this comment change', () => undo(pc.id), 'Undo comment change of ' + label),
-      ]);
-    }
-    if (pend && (pend.op === 'remove' || pend.op === 'disable')) return null;
-    const text = commentOf(cell);
-    if (text === '' || (!row.description && row.descriptionHint && row.descriptionHintColumn === col.id)) return null;
-    if (cell.state === 'inherited') {
-      if (pend) return null;
-      return el('div', { class: 'cell-comment inherited-comment', title: 'Comment from ' + (cell.inheritedFrom || '?'), text });
-    }
-    if (cell.state === 'plain' || cell.state === 'encrypted') return el('div', { class: 'cell-comment', title: text, text });
-    return null;
-  }
-
-  function renderCellBody(col, row) {
-    const cell = row.cells[col.id] || { state: 'missing' };
-    const pend = pendingFor(col.id, row.name);
-    const td = el('td', { class: 'cell-td' });
-    const box = el('div', { class: 'cell' });
-    td.append(box);
-    if (!col.editable) td.classList.add('readonly');
-    if (pend) td.classList.add('pending');
-    const editing = state.editing && state.editing.col === col.id && state.editing.name === row.name ? state.editing : null;
     const label = row.name + ' in ' + colLabel(col);
     const canEdit = col.editable && NAME_RE.test(row.name) && !state.dead;
-    const canSecret = canEdit && col.id !== 'default';
-
-    if (editing) {
-      if (editing.kind === 'comment') box.append(commentEditor(col, row, label));
-      else box.append(editing.kind === 'secret' ? secretEditor(col, row, cell, label) : plainEditor(col, row, cell, label));
+    const inherited = !pend && cell.state === 'inherited';
+    const origin = inherited ? row.cells[cell.inheritedFrom] : cell;
+    const source = inherited ? 'Inherited from ' + (columnById(cell.inheritedFrom)?.file || cell.inheritedFrom) : '';
+    const td = el('td', { class: 'cell-td' + (!canEdit ? ' readonly' : '') + (inherited ? ' inherited' : '') });
+    const box = el('div', { class: 'cell' });
+    td.append(box);
+    if (isEditing(col, row)) {
+      const kind = state.editing.kind;
+      box.append(kind === 'comment' ? commentEditor(col, row, label) :
+        kind === 'secret' ? secretEditor(col, row, cell, label) : plainEditor(col, row, cell, label));
       return td;
     }
-
-    if (pend) {
-      if (pend.op === 'remove') {
-        box.append(el('span', { class: 'val removed static', text: 'removed' }));
-      } else if (pend.op === 'disable') {
-        box.append(el('span', { class: 'val removed static', text: 'disabled' }));
-      } else if (pend.op === 'enable') {
-        if (cell.disabled?.encrypted) box.append(svgLock(), el('span', { class: 'secret', text: cell.disabled.kid || 'Encrypted' }));
-        else box.append(el('span', { class: 'val static', text: cell.disabled?.value ?? '(not UTF-8)' }));
-      } else if (pend.mode === 'secret') {
-        box.append(svgLock(), el('span', { class: 'secret', text: '•••• (new secret)' }));
-      } else {
-        box.append(el('span', { class: 'val static', title: pend.value, text: pend.value === '' ? '(empty)' : pend.value }));
-        if (pend.mode === 'expression') box.append(el('span', { class: 'badge expr', text: 'expr' }));
-      }
-      box.append(el('span', { class: 'badge pend', text: 'pending' }), btn('undo', 'Undo this change', () => undo(pend.id), 'Undo change to ' + label));
-      if (canEdit) {
-        const actions = el('span', { class: 'actions' });
-        const { active, baseActive } = projectedOwn(col, row);
-        if (active && !cell.disabled?.binary) actions.append(commentButton(col, row, label));
-        if (!cell.binary) actions.append(btn('Edit', 'Edit value', () => startEdit(col, row, 'plain'), 'Edit ' + label));
-        if (canSecret && !cell.binary) actions.append(btn('🔒', 'Replace with a secret', () => startEdit(col, row, 'secret'), 'Replace ' + label + ' with a secret'));
-        if (baseActive && !cell.binary && pend.op !== 'remove') actions.append(btn('✕', 'Remove from this layer', () => layerAction('remove', col, row), 'Remove ' + label));
-        box.append(actions);
-      }
-      return td;
+    const actions = [];
+    const action = (title, fn) => actions.push(btn(title, title + ' · ' + label, fn));
+    const editValue = () => startEdit(col, row, 'plain');
+    const secret = pend ? pend.mode === 'secret' || (pend.op === 'enable' && cell.disabled?.encrypted) : origin?.state === 'encrypted';
+    const binary = pend?.op === 'enable' ? cell.disabled?.binary : origin?.binary;
+    const display = pend?.op === 'disable' ? 'Disabled' : pend?.op === 'remove' ? 'Removed' :
+      secret ? '🔒 ' + (pend?.mode === 'secret' ? 'New secret' : (pend ? cell.disabled?.kid : origin?.kid) || 'Encrypted') :
+      binary ? '(not UTF-8)' : (pend?.op === 'enable' ? cell.disabled?.value : pend?.value ?? origin?.value) ?? '—';
+    const override = inherited ? 'Override' : own.active ? 'Edit value' : 'Add value';
+    const title = [source, display].filter(Boolean).join(' · ');
+    const valueKind = secret && !inherited ? 'secret' : 'plain';
+    const value = el(canEdit && !binary ? 'button' : 'span', { class: 'val' + (canEdit ? '' : ' static'), title,
+      tabindex: '0', 'aria-label': [override + ' ' + label, source, display].filter(Boolean).join(', '), text: display || '(empty)' });
+    if (value.tagName === 'BUTTON') value.addEventListener('click', () => startEdit(col, row, valueKind));
+    box.append(value);
+    if (source) box.append(el('span', { class: 'source-tooltip', role: 'tooltip', text: source }));
+    if (secret && !pend) {
+      const fp = fpBadge(origin?.fingerprint, '(of the ciphertext)');
+      if (fp) box.append(fp);
+      const from = inherited ? cell.inheritedFrom : col.id;
+      const shown = revealedNode(col.id, from, row.name);
+      if (shown) box.append(shown);
+      else actions.push(revealButton(col.id, from, row.name, label));
     }
-
-    switch (cell.state) {
-      case 'plain': {
-        if (cell.binary) {
-          box.append(el('span', { class: 'val static empty', title: 'The value is not valid UTF-8; edit the file by hand', text: '(not UTF-8 — edit the file by hand)' }));
-          const fb = fpBadge(cell.fingerprint);
-          if (fb) box.append(fb);
-          break;
-        }
-        const value = cell.value ?? '';
-        const v = el('button', { class: 'val' + (value === '' ? ' empty' : ''), type: 'button', title: value, text: value === '' ? '(empty)' : value, 'aria-label': 'Edit ' + label });
-        if (canEdit) v.addEventListener('click', () => startEdit(col, row, 'plain'));
-        else v.classList.add('static');
-        box.append(v);
-        if (cell.expression) box.append(el('span', { class: 'badge expr', title: 'References other variables', text: 'expr' }));
-        const b = fpBadge(cell.fingerprint);
-        if (b) box.append(b);
-        if (canEdit) {
-          const acts = el('span', { class: 'actions' }, [commentButton(col, row, label)]);
-          if (canSecret) acts.append(btn('🔒', 'Replace with a secret', () => startEdit(col, row, 'secret'), 'Replace ' + label + ' with a secret'));
-          acts.append(btn('✕', 'Remove from this layer', () => enqueue({ id: ++seq, op: 'remove', column: col.id, name: row.name }), 'Remove ' + label));
-          box.append(acts);
-        }
-        break;
-      }
-      case 'encrypted': {
-        box.append(svgLock());
-        if (cell.kid) box.append(el('span', { class: 'kid', title: 'Key id', text: cell.kid }));
-        const b = fpBadge(cell.fingerprint, '(of the ciphertext)');
-        if (b) box.append(b);
-        const shown = revealedNode(col.id, col.id, row.name);
-        const rb = shown ? null : revealButton(col.id, col.id, row.name, label);
-        if (shown) box.append(shown);
-        if (rb) box.append(rb);
-        if (canEdit) {
-          const acts = el('span', { class: 'actions' }, [commentButton(col, row, label)]);
-          if (canSecret) {
-            acts.append(
-              btn('replace secret', 'Replace secret', () => startEdit(col, row, 'secret'), 'Replace secret ' + label),
-              btn('✕', 'Remove from this layer', () => enqueue({ id: ++seq, op: 'remove', column: col.id, name: row.name }), 'Remove ' + label),
-            );
-          }
-          box.append(acts);
-        }
-        break;
-      }
-      case 'inherited': {
-        td.classList.add('inherited');
-        const origin = cell.inheritedFrom ? (row.cells[cell.inheritedFrom] || null) : null;
-        box.append(el('span', { class: 'origin', text: '↑ ' + (cell.inheritedFrom || '?') }));
-        if (origin && origin.binary) {
-          box.append(el('span', { class: 'val static empty', title: 'The value is not valid UTF-8; edit the file by hand', text: '(not UTF-8 — edit the file by hand)' }));
-        } else if (origin && origin.state === 'plain') {
-          const value = origin.value ?? '';
-          box.append(el('span', { class: 'val static', title: value, text: value === '' ? '(empty)' : value }));
-        } else if (origin && origin.state === 'encrypted') {
-          box.append(el('span', { class: 'origin', title: 'Encrypted in ' + cell.inheritedFrom, text: '🔒' }));
-          const shown = revealedNode(col.id, cell.inheritedFrom, row.name);
+    if (own.disabled) {
+      box.append(el('span', { class: 'parked-tag', title: 'Disabled definition in this layer', text: '#~' }));
+      if (cell.disabled) {
+        const parked = cell.disabled;
+        actions.push(el('p', { text: 'Disabled: ' + (parked.encrypted ? '🔒 ' + parked.kid : parked.binary ? '(not UTF-8)' : parked.value || '(empty)') }));
+        if (parked.comment) actions.push(el('p', { text: parked.comment }));
+        if (parked.encrypted) {
+          actions.push(fpBadge(parked.fingerprint));
+          const at = 'disabled:' + col.id;
+          const shown = revealedNode(at, col.id, row.name);
           if (shown) box.append(shown);
-          else {
-            const rb = revealButton(col.id, cell.inheritedFrom, row.name, row.name + ' from ' + cell.inheritedFrom);
-            if (rb) box.append(rb);
-          }
-        }
-        if (canEdit) {
-          const acts = el('span', { class: 'actions' }, [btn('override', 'Override in this layer', () => startEdit(col, row, 'plain'), 'Override ' + label)]);
-          if (canSecret) acts.append(btn('🔒', 'Override with a secret', () => startEdit(col, row, 'secret'), 'Override ' + label + ' with a secret'));
-          box.append(acts);
-        }
-        break;
-      }
-      default: {
-        if (canEdit) {
-          const acts = el('span', { class: 'actions' }, [btn('+', 'Add a value', () => startEdit(col, row, 'plain'), 'Add value for ' + label)]);
-          if (canSecret) acts.append(btn('🔒', 'Add a secret', () => startEdit(col, row, 'secret'), 'Add secret for ' + label));
-          box.append(acts);
+          else actions.push(revealButton(at, col.id, row.name, label + ' (disabled)'));
         }
       }
     }
+    if ((pend?.mode === 'expression' || (!pend && origin?.expression))) box.append(el('span', { class: 'badge expr', text: 'expr' }));
+    if (canEdit) {
+      if (!binary) action(override, editValue);
+      if (col.id !== 'default' && !binary) action(own.active ? 'Replace with a secret' : 'Add secret', () => startEdit(col, row, 'secret'));
+      if (own.active && !binary) action('Edit comment', () => startEdit(col, row, 'comment'));
+      if (!binary) action('Set null', () => queueSet(col, row, 'null', 'literal'));
+      for (const op of [parkingOp(col, row), own.disabled && pend?.op !== 'disable' && 'remove-disabled', own.baseActive && pend?.op !== 'remove' && !cell.binary && 'remove'].filter(Boolean)) {
+        action(({ enable: 'Enable definition', disable: 'Disable definition', 'remove-disabled': 'Remove disabled definition', remove: 'Remove from layer' })[op], () => layerAction(op, col, row));
+      }
+    }
+    for (const change of [pend, own.parked, pc].filter(Boolean)) {
+      td.classList.add('pending');
+      action('Undo ' + change.op, () => undo(change.id));
+    }
+    if (td.classList.contains('pending')) box.append(el('span', { class: 'badge pend', text: 'Δ', title: 'Pending change' }));
+    const comment = pc ? pc.comment : own.active && !inherited ? commentOf(cell) : '';
+    if (comment && comment !== (row.description || row.descriptionHint)) {
+      box.append(el('span', { class: 'comment-toggle', tabindex: '0', title: comment, 'aria-label': 'Comment: ' + comment, text: '☰' }));
+      if ($('show-comments').checked) td.append(el('div', { class: 'cell-comment', text: comment }));
+    }
+    if (actions.some(Boolean)) box.append(actionMenu('Actions for ' + label, actions));
     return td;
-  }
-
-  function commentButton(col, row, label) {
-    return btn('💬', 'Edit comment', () => startEdit(col, row, 'comment'), 'Edit comment of ' + label);
   }
 
   // optional comment field of the value editors (new variables / cells without an own value)
@@ -1683,7 +1600,23 @@
       nodes.push(el('h3', { class: 'msg-error', text: 'These changes introduce problems, saving is disabled' }), msgList(fresh, 'msg-error'));
     }
     if (!json.files.length) nodes.push(el('p', { text: 'No file would change.' }));
-    for (const f of json.files) nodes.push(el('div', { class: 'diff-file', text: f.file }), diffBlock(f.diff));
+    const tree = layoutTree();
+    const summaries = [];
+    for (const change of changes.filter((c) => c.edit)) {
+      const edit = change.edit;
+      const index = indexTree(tree);
+      const path = (node) => node && node !== tree ? [path(index.get(node.id)?.parent), node.name || node.group].filter(Boolean).join(' / ') : '';
+      const source = path(index.get(edit.target)?.parent) || 'Unassigned';
+      const destination = path(index.get(edit.to)?.node);
+      summaries.push(edit.kind === 'move' && edit.key ? edit.key + ': ' + source + ' → ' + destination : change.name);
+      applyLayout(tree, edit, false);
+    }
+    for (const f of json.files) {
+      nodes.push(el('div', { class: 'diff-file', text: f.file }));
+      if (f.file.split('/').pop() === 'layout.json') {
+        nodes.push(msgList(summaries), el('details', { class: 'layout-diff' }, [el('summary', { text: 'Show layout.json diff' }), diffBlock(f.diff)]));
+      } else nodes.push(diffBlock(f.diff));
+    }
     if (existing.length) {
       nodes.push(el('h3', { class: 'hint', text: 'Existing problems (not caused by these changes)' }), msgList(existing, 'hint'));
     }
@@ -1808,6 +1741,7 @@
     });
     $('export-btn').addEventListener('click', () => guarded(exportCsv));
     $('missing-filter').addEventListener('change', (e) => { state.missingIn = e.target.value; state.tab = ALL_SECTIONS; renderGrid(); });
+    $('show-comments').addEventListener('change', renderGrid);
     $('disabled-filter').addEventListener('change', renderGrid);
     $('sections-btn').addEventListener('click', () => state.matrix.layout.writable ? openLayout() : openSections());
     document.addEventListener('visibilitychange', () => { if (document.hidden) hideReveal(); });

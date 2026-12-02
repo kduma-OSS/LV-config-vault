@@ -106,7 +106,7 @@ it('edits variable comments through the comment op without inventing html', func
         ->and($js)->toContain("kind === 'comment'")
         ->and($js)->toContain("maxlength: '2000'")
         ->and($js)->toContain("'Edit comment'")
-        ->and($js)->toContain("'Comment from '")
+        ->and($js)->toContain("'Inherited from '")
         ->and($js)->toContain('cell-comment')
         ->and($js)->toContain('function normaliseComment(')
         ->and($js)->toContain('text === normaliseComment(baseComment(col, row))')
