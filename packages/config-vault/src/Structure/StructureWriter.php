@@ -16,6 +16,8 @@ use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 
 /**
+ * @phpstan-type Plan array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>, items: list<array{0: string, 1: ?string, 2: ?string}>}>, descriptions: array<string, ?string>, home: array<string, int>, order: list<string>}
+ *
  * Renders layer files in the canonical form of a structure document (see {@see VaultStructure::document()}): headers as
  * banners, notes under them, descriptions above the entries, entries in the canonical order.
  *
@@ -31,7 +33,10 @@ use KDuma\ConfigVault\VaultException;
  * becomes the layer note of the key if it is a single line and the key has no note, else {@see StructureConflict} is
  * thrown. A layer note identical to the description of its key is dropped (the description above the key says the same);
  * that is also how an inline comment is imported as a description: put its text into the document.
- * Keys the document does not list stay in the top zone, before the first header, in canonical order of first appearance.
+ * Headings and separators of a group are items between its keys, each with a blank line before it; a heading may have a note
+ * under it. A layer gets a heading (with its note) or a separator only when at least one key of its run (the keys after it up
+ * to the next heading, separator or the end of the group) is in that layer, active or parked with "#~"; default.env gets all of
+ * them. Keys the document does not list stay in the top zone, before the first header, in canonical order of first appearance.
  */
 final class StructureWriter
 {
@@ -117,7 +122,7 @@ final class StructureWriter
 
     /**
      * @param  array<string, mixed>  $document
-     * @return array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>, order: list<string>}
+     * @return Plan
      */
     private function plan(array $document, array $unassigned = []): array
     {
@@ -127,25 +132,32 @@ final class StructureWriter
             throw new VaultException('Vault: the structure document is invalid: '.$layout->reason);
         }
 
-        $groups = [['section' => null, 'subsection' => null, 'note' => null, 'keys' => []]];
+        $groups = [['section' => null, 'subsection' => null, 'note' => null, 'keys' => [], 'items' => []]];
         $descriptions = [];
         $home = [];
         $add = static function (int $group, array $item) use (&$groups, &$descriptions, &$home): void {
-            $groups[$group]['keys'][] = $item['key'];
-            $home[$item['key']] = $group;
-            $descriptions[$item['key']] = CommentText::description($item['description'] ?? null);
+            if (isset($item['key'])) {
+                $groups[$group]['keys'][] = $item['key'];
+                $groups[$group]['items'][] = ['k', $item['key'], null];
+                $home[$item['key']] = $group;
+                $descriptions[$item['key']] = CommentText::description($item['description'] ?? null);
+            } elseif (isset($item['heading'])) {
+                $groups[$group]['items'][] = ['h', $item['heading'], $item['note'] ?? null];
+            } else {
+                $groups[$group]['items'][] = ['s', null, null];
+            }
         };
 
         foreach ($layout->document['sections'] as $section) {
-            $groups[] = ['section' => $section['name'], 'subsection' => null, 'note' => $section['note'] ?? null, 'keys' => []];
+            $groups[] = ['section' => $section['name'], 'subsection' => null, 'note' => $section['note'] ?? null, 'keys' => [], 'items' => []];
             $index = array_key_last($groups);
 
-            foreach (array_filter($section['items'], static fn (array $item): bool => isset($item['key'])) as $item) {
+            foreach (array_filter($section['items'], static fn (array $item): bool => ! isset($item['group'])) as $item) {
                 $add($index, $item);
             }
 
             foreach (array_filter($section['items'], static fn (array $item): bool => isset($item['group'])) as $item) {
-                $groups[] = ['section' => $section['name'], 'subsection' => $item['group'], 'note' => $item['note'] ?? null, 'keys' => []];
+                $groups[] = ['section' => $section['name'], 'subsection' => $item['group'], 'note' => $item['note'] ?? null, 'keys' => [], 'items' => []];
 
                 foreach ($item['items'] as $child) {
                     $add(array_key_last($groups), $child);
@@ -157,11 +169,11 @@ final class StructureWriter
     }
 
     /**
-     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>, order: list<string>}  $plan
+     * @param  Plan  $plan
      * @param  ?array<string, string>  $current
-     * @param  list<array{0: ?string, 1: ?string, 2: ?string, 3: list<array{0: string, 1: ?string}>}>|null  $expected
+     * @param  list<array{0: ?string, 1: ?string, 2: ?string, 3: list<array<int, ?string>>}>|null  $expected
      *
-     * @param-out list<array{0: ?string, 1: ?string, 2: ?string, 3: list<array{0: string, 1: ?string}>}>  $expected
+     * @param-out list<array{0: ?string, 1: ?string, 2: ?string, 3: list<array<int, ?string>>}>  $expected
      */
     private function emit(LayerDocument $layer, array $plan, ?array $current, ?array &$expected): string
     {
@@ -251,7 +263,24 @@ final class StructureWriter
             $items = [];
             $firstRuns = $group['note'] === null && $number !== 0;
 
-            foreach ($keys as $key) {
+            foreach ($number === 0 ? array_map(static fn (string $key): array => ['k', $key, null], $keys) : $this->present($group['items'], $blocks, $isDefault) as $item) {
+                if ($item[0] === 'h' || $item[0] === 's') {
+                    $this->blank($out, $ending, 1);
+                    $out[] = ($item[0] === 'h' ? $this->heading((string) $item[1]) : $this->separator()).$ending;
+
+                    foreach ($item[2] === null ? [] : explode("\n", $item[2]) as $text) {
+                        $out[] = CommentText::render($text).$ending;
+                    }
+
+                    if ($item[2] !== null) {
+                        $out[] = $ending;
+                    }
+                    $firstRuns = $item[2] === null;
+                    $items[] = $item[0] === 'h' ? ['#h', $item[1], $item[2]] : ['#s'];
+
+                    continue;
+                }
+                $key = (string) $item[1];
                 $block = $blocks[$key];
                 [$description, $entryLine] = $this->resolve($layer, $block, array_key_exists($key, $plan['descriptions']) ? $plan['descriptions'][$key] : ($number === 0 ? CommentText::normalise($current[$key] ?? null) ?? CommentText::normalise($layer->description($block)) : null), $current);
 
@@ -305,6 +334,41 @@ final class StructureWriter
         }
 
         return implode('', $out);
+    }
+
+    /**
+     * The items of a group that a layer gets: its keys, and the headings and separators that have a key of their run in the layer
+     * (all of them in default.env).
+     *
+     * @param  list<array{0: string, 1: ?string, 2: ?string}>  $items
+     * @param  array<string, LayerBlock>  $blocks
+     * @return list<array{0: string, 1: ?string, 2: ?string}>
+     */
+    private function present(array $items, array $blocks, bool $isDefault): array
+    {
+        $result = [];
+
+        foreach ($items as $position => $item) {
+            if ($item[0] === 'k') {
+                if (isset($blocks[(string) $item[1]])) {
+                    $result[] = $item;
+                }
+
+                continue;
+            }
+
+            $run = false;
+
+            for ($next = $position + 1; isset($items[$next]) && $items[$next][0] === 'k'; $next++) {
+                $run = $run || isset($blocks[(string) $items[$next][1]]);
+            }
+
+            if ($isDefault || $run) {
+                $result[] = $item;
+            }
+        }
+
+        return $result;
     }
 
     /**
@@ -375,8 +439,8 @@ final class StructureWriter
     }
 
     /**
-     * @param  list<array{0: ?string, 1: ?string, 2: ?string, 3: list<array{0: string, 1: ?string}>}>  $expected
-     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>, order: list<string>}  $plan
+     * @param  list<array{0: ?string, 1: ?string, 2: ?string, 3: list<array<int, ?string>>}>  $expected
+     * @param  Plan  $plan
      */
     private function verify(LayerDocument $layer, string $output, array $expected, array $plan): void
     {
@@ -405,7 +469,7 @@ final class StructureWriter
         }
     }
 
-    /** @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, descriptions: array<string, ?string>, home: array<string, int>, order: list<string>}  $plan */
+    /** @param  Plan  $plan */
     private function emitAgain(LayerDocument $parsed, array $plan): string
     {
         return $this->emit($parsed, $plan, null, $unused);
@@ -449,13 +513,25 @@ final class StructureWriter
         return $kept;
     }
 
-    /** @return list<array{0: ?string, 1: ?string, 2: ?string, 3: list<array{0: string, 1: ?string}>}> */
+    /** @return list<array{0: ?string, 1: ?string, 2: ?string, 3: list<array<int, ?string>>}> */
     private function shape(LayerDocument $document): array
     {
         $shape = [];
 
         foreach ($document->groups() as $group) {
-            $items = array_map(static fn (LayerBlock $block): array => [$block->key, $document->description($block)], $group->blocks);
+            $items = [];
+
+            foreach ([...$group->blocks, null] as $at => $block) {
+                foreach ($group->marks as $mark) {
+                    if ($mark->before === $at) {
+                        $items[] = $mark->isHeading() ? ['#h', $mark->name, $document->headingNote($mark)] : ['#s'];
+                    }
+                }
+
+                if ($block !== null) {
+                    $items[] = [$block->key, $document->description($block)];
+                }
+            }
 
             if (! $group->isUnassigned() || $items !== []) {
                 $shape[] = [$group->section, $group->subsection, $group->isUnassigned() ? null : $document->note($group), $items];
@@ -463,6 +539,18 @@ final class StructureWriter
         }
 
         return $shape;
+    }
+
+    /** The line of a heading: the title centred between "#" (60 wide, at least 3 on each side), like the title line of a banner. */
+    public function heading(string $title): string
+    {
+        return $this->banner($title, false)[1];
+    }
+
+    /** The line of a separator: a full line of "#". */
+    public function separator(): string
+    {
+        return str_repeat('#', self::WIDTH);
     }
 
     private function identity(?string $section, ?string $subsection): string

@@ -12,6 +12,7 @@ final readonly class LayerGroup
      * @param  list<int>  $noteLines
      * @param  list<LayerBlock>  $blocks
      * @param  list<list<int>>  $trailingFree  free comment runs after the last entry
+     * @param  list<LayerMark>  $marks  the headings and separators inside the group, in file order
      */
     public function __construct(
         public ?string $section,
@@ -21,6 +22,7 @@ final readonly class LayerGroup
         public array $noteLines,
         public array $blocks,
         public array $trailingFree,
+        public array $marks = [],
     ) {}
 
     public function isUnassigned(): bool

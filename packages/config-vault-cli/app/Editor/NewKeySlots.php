@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Editor;
 
 use KDuma\ConfigVault\Layer\AddGroup;
+use KDuma\ConfigVault\Layer\AddHeading;
 use KDuma\ConfigVault\Layer\CommentText;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\LayerEdit;
@@ -15,6 +16,11 @@ use KDuma\ConfigVault\VaultException;
  * The canonical slot of a key that a save adds to a layer file: right after the nearest preceding key of its group that the file
  * has, else at the start of the group, whose header (and the header of its section) is created as a banner with the note when the
  * file lacks it. The shared description comes along. Keys that exist never move.
+ *
+ * Headings: a key goes after the nearest preceding key or heading of its group that the file has. When a heading of the group lies
+ * between that item and the key (the key is in the run of that heading) and the file lacks it, the heading is written first, with
+ * its note, and the key goes under it. A separator is never written for a new key (it is only a rule; the next structure save puts
+ * it where it belongs).
  */
 final class NewKeySlots
 {
@@ -24,11 +30,14 @@ final class NewKeySlots
     /** @var array<int, list<string>> canonical group index => keys the file has in that group */
     private array $present = [];
 
+    /** @var array<int, array<string, true>> canonical group index => headings the file has in that group */
+    private array $presentHeadings = [];
+
     /** @var array<string, true> every key the file has, active or parked */
     private array $all = [];
 
     /**
-     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, keys: array<string, array{group: int, description: ?string}>}  $canonical
+     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>, items: list<array{0: string, 1: ?string, 2: ?string}>}>, keys: array<string, array{group: int, description: ?string}>}  $canonical
      */
     public function __construct(LayerDocument $document, private readonly array $canonical)
     {
@@ -37,6 +46,12 @@ final class NewKeySlots
 
             if ($index !== null && $group->headerStart !== null) {
                 $this->headers[$index] = true;
+            }
+
+            foreach ($group->marks as $mark) {
+                if ($index !== null && $mark->name !== null) {
+                    $this->presentHeadings[$index][$mark->name] = true;
+                }
             }
 
             foreach ($group->blocks as $block) {
@@ -76,12 +91,42 @@ final class NewKeySlots
         $groups = $this->canonical['groups'];
         $index = $info['group'];
         $group = $groups[$index];
-        $before = array_slice($group['keys'], 0, (int) array_search($key, $group['keys'], true));
         $edits = [];
-        $previous = array_find(array_reverse($before), fn (string $other): bool => in_array($other, $this->present[$index] ?? [], true));
+        $previous = null; // the nearest preceding key the file has
+        $anchor = null; // the nearest preceding heading the file has, when it comes before any key
+        $missing = null; // the nearest preceding heading the file lacks, passed on the way
+        $slot = array_find_key($group['items'], static fn (array $item): bool => $item[0] === 'k' && $item[1] === $key);
 
-        if ($previous !== null) {
-            $position = Position::after($previous);
+        for ($i = (int) $slot - 1; $i >= 0; $i--) {
+            $item = $group['items'][$i];
+
+            if ($item[0] === 'k' && in_array($item[1], $this->present[$index] ?? [], true)) {
+                $previous = (string) $item[1];
+
+                break;
+            }
+
+            if ($item[0] === 'h') {
+                if (isset($this->presentHeadings[$index][(string) $item[1]])) {
+                    $anchor = $item;
+
+                    break;
+                }
+                $missing ??= $item;
+            }
+        }
+        $under = static fn (array $heading): Position => Position::afterHeading((string) $group['section'], $group['subsection'], (string) $heading[1]);
+
+        $at = $previous !== null ? Position::after($previous) : ($anchor !== null ? $under($anchor) : null);
+
+        if ($at !== null) {
+            if ($missing !== null) {
+                $edits[] = new AddHeading((string) $group['section'], $group['subsection'], (string) $missing[1], $missing[2], $at);
+                $this->presentHeadings[$index][(string) $missing[1]] = true;
+                $position = $under($missing);
+            } else {
+                $position = $at;
+            }
         } elseif ($index === 0) {
             $position = Position::start();
         } else {
@@ -108,6 +153,12 @@ final class NewKeySlots
                 $this->headers[$target] = true;
             }
             $position = Position::startOfGroup((string) $group['section'], $group['subsection']);
+
+            if ($missing !== null) {
+                $edits[] = new AddHeading((string) $group['section'], $group['subsection'], (string) $missing[1], $missing[2]);
+                $this->presentHeadings[$index][(string) $missing[1]] = true;
+                $position = $under($missing);
+            }
         }
 
         $this->present[$index][] = $key;

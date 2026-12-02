@@ -71,6 +71,7 @@ final readonly class Matrix
                 'name' => $row->name,
                 'section' => $row->section,
                 'subsection' => $row->subsection,
+                'heading' => $row->heading,
                 'description' => $row->description,
                 'disabledOnly' => $row->disabledOnly,
                 'cells' => array_map(static fn (MatrixCell $cell): array => $cell->toArray(), $this->cells[$row->name]),

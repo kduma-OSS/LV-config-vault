@@ -48,7 +48,10 @@ final class Navigation
      * The rows to display: variables grouped by section (the matrix's section order, then sections only the queue knows), with a
      * header row per group when there is more than one group or the only one is a named section.
      *
-     * @return list<array{header: bool, name: string, subsection?: bool, note?: string}> a header's name is the section, "" for variables without one
+     * Headings and separators of the stored structure show as header rows without a cursor stop ("heading": the title, "separator": a rule)
+     * above the first variable of their run, while the variable is still where the stored structure has it.
+     *
+     * @return list<array{header: bool, name: string, subsection?: bool, note?: string, heading?: bool, separator?: bool}> a header's name is the section, "" for variables without one
      */
     public function rows(Matrix $matrix, PendingChanges $queue): array
     {
@@ -56,6 +59,7 @@ final class Navigation
         $positions = $queue->positions($matrix);
         $subsections = [];
         $notes = self::notes($matrix);
+        $marks = self::marks($matrix);
 
         foreach ($matrix->rows() as $row) {
             $subsections[$row->name] = $row->subsection;
@@ -94,11 +98,52 @@ final class Navigation
                     $rows[] = ['header' => true, 'name' => $subsection, 'subsection' => true] + (isset($notes['U:'.$section."\0".$subsection]) ? ['note' => $notes['U:'.$section."\0".$subsection]] : []);
                 }
                 $previous = $subsection;
+
+                foreach ($marks[$name] ?? [] as $mark) {
+                    if ($mark['section'] === $section && $mark['subsection'] === $subsection) {
+                        $rows[] = ['header' => true, 'name' => (string) $mark['heading']] + ($mark['heading'] === null ? ['separator' => true] : ['heading' => true]);
+                    }
+                }
                 $rows[] = ['header' => false, 'name' => $name] + ($subsection === null ? [] : ['subsection' => true]);
             }
         }
 
         return $rows;
+    }
+
+    /**
+     * The headings and separators of the stored structure by the first variable after them.
+     *
+     * @return array<string, list<array{section: string, subsection: ?string, heading: ?string}>> key => marks in front of it (heading null = separator)
+     */
+    private static function marks(Matrix $matrix): array
+    {
+        $marks = [];
+
+        foreach ($matrix->layout()['document']['sections'] ?? [] as $section) {
+            $groups = [[null, $section['items']]];
+
+            foreach ($section['items'] as $item) {
+                if (isset($item['group'])) {
+                    $groups[] = [$item['group'], $item['items']];
+                }
+            }
+
+            foreach ($groups as [$subsection, $items]) {
+                $pending = [];
+
+                foreach ($items as $item) {
+                    if (isset($item['key'])) {
+                        $marks[$item['key']] = $pending;
+                        $pending = [];
+                    } elseif (isset($item['heading']) || isset($item['separator'])) {
+                        $pending[] = ['section' => $section['name'], 'subsection' => $subsection, 'heading' => $item['heading'] ?? null];
+                    }
+                }
+            }
+        }
+
+        return array_filter($marks);
     }
 
     /**

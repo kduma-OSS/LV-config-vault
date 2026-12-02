@@ -44,13 +44,15 @@ it('reads a banner of five lines as a section and a banner of three lines as a s
         ->and($doc->structureReason())->toBeNull();
 });
 
-it('keeps a banner with no full line or with a lone full line as ordinary comments', function (): void {
-    $doc = LayerDocument::parse('a.env', "######## Title ########\nA=1\n\n".FULL."\nB=2\n\n".FULL."\n######## Below ########\nC=3\n");
+it('keeps a title next to a full line, and a banner without a title, as ordinary comments', function (): void {
+    $doc = LayerDocument::parse('a.env', "A=1\n\n".FULL."\n######## Below ########\nC=3\n\n######## Above ########\n".FULL."\nD=4\n");
 
     expect($doc->groups())->toHaveCount(1)
         ->and(header_names($doc))->toBe([])
-        ->and($doc->lines()[0]->kind)->toBe(LineKind::Comment)
-        // a title with one full line above and none below has a minimum of 0
+        ->and($doc->lines()[3]->kind)->toBe(LineKind::Comment)
+        ->and($doc->lines()[2]->kind)->toBe(LineKind::Comment)
+        ->and($doc->lines()[6]->kind)->toBe(LineKind::Comment)
+        ->and($doc->lines()[7]->kind)->toBe(LineKind::Comment)
         ->and($doc->entry('C')->section)->toBeNull();
 });
 

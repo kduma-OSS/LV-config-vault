@@ -11,4 +11,5 @@ enum PositionKind
     case InSection;
     case After;
     case StartOfGroup;
+    case AfterHeading;
 }

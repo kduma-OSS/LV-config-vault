@@ -66,7 +66,7 @@ final class VaultMatrix
             if (! isset($placement[$key])) {
                 try {
                     Layout::validateDescription($text);
-                    $placement[$key] = [null, null, $text];
+                    $placement[$key] = [null, null, $text, null];
                 } catch (VaultException) {
                     // shown without it
                 }
@@ -84,8 +84,8 @@ final class VaultMatrix
         $rows = [];
 
         foreach ($names as $name) {
-            [$section, $subsection, $description] = $placement[$name] ?? [null, null, null];
-            $rows[$name] = new MatrixRow($name, $section, $subsection, $description);
+            [$section, $subsection, $description, $heading] = $placement[$name] ?? [null, null, null, null];
+            $rows[$name] = new MatrixRow($name, $section, $subsection, $description, false, $heading);
         }
 
         $disabled = [];
@@ -125,7 +125,7 @@ final class VaultMatrix
         }
 
         $rows = array_values(array_map(
-            static fn (MatrixRow $row): MatrixRow => new MatrixRow($row->name, $row->section, $row->subsection, $row->description, ! array_any($columns, static fn (MatrixColumn $column): bool => isset($values[$column->id][$row->name]))),
+            static fn (MatrixRow $row): MatrixRow => new MatrixRow($row->name, $row->section, $row->subsection, $row->description, ! array_any($columns, static fn (MatrixColumn $column): bool => isset($values[$column->id][$row->name])), $row->heading),
             $rows,
         ));
 
@@ -136,22 +136,30 @@ final class VaultMatrix
      * Where every key sits in the structure document.
      *
      * @param  array<string, mixed>  $document
-     * @return array<string, array{0: ?string, 1: ?string, 2: ?string}> key => [section, subsection, shared description]; section null = Unassigned
+     * @return array<string, array{0: ?string, 1: ?string, 2: ?string, 3: ?string}> key => [section, subsection, shared description, heading]; section null = Unassigned
      */
     private static function placement(array $document): array
     {
         $placement = [];
 
         foreach ($document['sections'] as $section) {
+            $heading = null;
+
             foreach ($section['items'] as $item) {
                 if (isset($item['key'])) {
-                    $placement[$item['key']] = [$section['name'], null, $item['description'] ?? null];
+                    $placement[$item['key']] = [$section['name'], null, $item['description'] ?? null, $heading];
+                } elseif (isset($item['heading']) || isset($item['separator'])) {
+                    $heading = $item['heading'] ?? null; // a separator ends the run of the heading above it
+                } else {
+                    $heading = null;
 
-                    continue;
-                }
-
-                foreach ($item['items'] as $child) {
-                    $placement[$child['key']] = [$section['name'], $item['group'], $child['description'] ?? null];
+                    foreach ($item['items'] as $child) {
+                        if (isset($child['key'])) {
+                            $placement[$child['key']] = [$section['name'], $item['group'], $child['description'] ?? null, $heading];
+                        } else {
+                            $heading = $child['heading'] ?? null;
+                        }
+                    }
                 }
             }
         }
@@ -230,6 +238,15 @@ final class VaultMatrix
             }
         };
         $cleanItem = static function (array $item) use ($clean): array {
+            if (isset($item['separator'])) {
+                return $item;
+            }
+
+            if (isset($item['heading'])) {
+                $note = $clean($item['note'] ?? null, false);
+
+                return $note === null ? ['heading' => $item['heading']] : ['heading' => $item['heading'], 'note' => $note];
+            }
             $text = $clean($item['description'] ?? null, true);
             unset($item['description']);
 

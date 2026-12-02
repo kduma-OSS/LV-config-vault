@@ -313,7 +313,9 @@ test('inline comments that every layer repeats are imported as descriptions with
 test('a key moved into a section lands among its own keys, before the first subsection', { skip }, async () => {
   await withEditor(largeVault, size, async ({ page, dir }) => {
     await setView(page, 'structure');
-    await page.click('#expand-all');
+    // Only the groups this test needs, so nothing scrolls: the edge autoscroll would move rows under the pointer.
+    for (const name of ['Billing', 'Gateway', 'Mail', 'Bounce']) await page.click(await groupSel(page, name));
+    assert.equal(await page.$eval('#structure-tree', (n) => n.scrollTop), 0);
     await dragItem(page, itemSel('key:BOUNCE_HOST'), await groupSel(page, 'Billing')); // on the section header
     let tree = await fullTree(page);
     const billing = tree.findIndex(([, text]) => text === 'Billing');

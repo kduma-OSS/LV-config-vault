@@ -9,6 +9,7 @@ use App\Tui\Frame;
 use App\Tui\MatrixLayout;
 use App\Tui\MatrixView;
 use App\Tui\Style;
+use KDuma\ConfigVault\Structure\StructureWriter;
 use Tests\Tui\Browser as B;
 use Tests\Tui\FakeTty;
 use Tests\Tui\TuiVault;
@@ -497,4 +498,17 @@ it('shows the first line of a section note read-only next to its header and the 
         ->and($browser->screen())->not->toContain('more')
         ->and($browser->screen())->toContain('└ FTP', 'Import server')
         ->and($browser->screen())->toContain('1 structure warning(s)');
+});
+
+it('shows the headings of a group as dim lines and its separators as a thin rule', function (): void {
+    $heading = (new StructureWriter)->heading('Dane logowania');
+    $dir = TuiVault::make(['default.env' => "# == Mail ==\nA=1\n\n".$heading."\nB=2\n\n".str_repeat('#', 60)."\nC=3\n"]);
+    $b = B::open($dir, 100);
+    $b->tty->type(B::END, 'q');
+    $b->run();
+    $screen = $b->screen();
+
+    expect($screen)->toContain('§ Mail', '· Dane logowania', '╌╌╌╌')
+        ->and(strpos($screen, '· Dane logowania'))->toBeGreaterThan((int) strpos($screen, 'A '))
+        ->and(strpos($screen, '· Dane logowania'))->toBeLessThan((int) strpos($screen, 'B '));
 });

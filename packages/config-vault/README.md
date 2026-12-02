@@ -95,13 +95,34 @@ IMAGES_HOST=media.example.test
 
 - **Banners** are what editors write: a section is a 5-line banner, a subsection a 3-line banner. Banner lines are 60 characters wide with the title centred
   and at least 3 `#` on each side; there are two blank lines before a section and one before a subsection. When reading, a run of full `#` lines (10 or more)
-  around one `### Title ###` line is a section when at least two full lines are on both sides of the title and a subsection when it is one. A banner with no full
-  line, a lone `#####` line or a run with two titles is an ordinary comment.
+  around one `### Title ###` line is a section when at least two full lines are on both sides of the title and a subsection when it is one. A run with two titles
+  or a title with a full line on only one side is an ordinary comment. A title line with no banner line next to it is a heading and a lone full line a separator
+  (see "Headings and separators").
 - **Compact markers** are read too: `# == Name ==` (section) and `# -- Name --` (subsection); the name must not start with `-`, `=` or a space, so
   `# -----` and `# =====` stay comments. The next structure write turns them into banners. Comment texts that look like a marker are refused.
 - **Notes**: a comment run directly under a header that ends in a blank line is the note of the group (Markdown text, repeated in every layer that has the
   header). A run that leads straight into an entry is that entry's description. Notes and descriptions share the limits of `CommentText`: valid UTF-8, 20 lines,
   500 characters per line, 2000 in total; a description line must not look like a commented-out `KEY=value`.
+- **Headings and separators** are the third level inside a group, lighter than a subsection: no collapsing, the keys still belong to the group.
+
+  ```
+  ######## Bank login ########                      <- heading: one title line (60 wide, centred, at least 3 "#" each side)
+  # Note in Markdown, ended by a blank line          <- optional note, like the note of a header
+                                                     <- the blank line
+  BANK_USER=me
+  BANK_PASS=secret
+
+  ############################################################   <- separator: a lone full line
+  BANK_ACCOUNT=1
+  ```
+
+  A heading or separator comes after a blank line. The keys after a heading up to the next heading, separator or the end of the group are its **run**; a separator
+  ends the run of the heading above it. Headings and separators live in the section's own keys (before its subsections) and in subsections, in any order with the
+  keys, and are part of the document (`{"heading": "Bank login", "note": "..."}`, `{"separator": true}`, see below). The same note limits as for a group note apply.
+  Before the first header a lone title or full line stays an ordinary comment (a decorative top-of-file header keeps working). A heading that is invalid (empty, over 200 bytes, a control character, `==`) or repeated in its group make
+  that layer's structure read-only (`structureReason()`). **Per layer**: the writer puts a heading (with its note) or a separator into a layer only when at least one
+  key of its run is in that layer (active or `#~`); `default.env` carries all of them, also those whose run has no key. A key a layer adds later goes under the heading
+  of its run; the editors write the heading with its note when the layer lacks it.
 - **Free comments** (a comment block before a commented-out `# KEY=value` line, or one that is neither a note nor a description) and the preamble are kept: a
   free block stays with the entry below it, or at the end of its group when there is none. Lines inside notes and descriptions are never offered as commented-out candidates.
 - **Order**: a section's own keys come before its subsections (the env format cannot express a section key after a subsection). The canonical order of
@@ -117,7 +138,8 @@ IMAGES_HOST=media.example.test
   (`LayerDocument::structureReason()`); its values can still be read and, apart from `reason()`, edited.
 - **Drift** is a warning, never a `check()` problem. `VaultStructure::drift()` returns stable strings without values or texts:
   `KEY is in "A" in default.env but in "B" in production.env`, `KEY has a different description in production.env`, `production.env: key order differs`,
-  `production.env: group order differs`, `note of "Storage" differs in production.env` and `production.env: structure is read-only (<reason>)`.
+  `production.env: group order differs`, `note of "Storage" differs in production.env`, `note of heading "Bank login" in "Mail / Smtp" differs in production.env`
+  and `production.env: structure is read-only (<reason>)`. The order of keys, headings and separators together is `key order differs`.
 
 `VaultStructure::document()` returns the merged structure as a document (only real groups; the keys that belong to no group are `VaultStructure::unassigned()`; keys that a document does not list stay in that zone when it is written):
 
@@ -128,15 +150,21 @@ IMAGES_HOST=media.example.test
     { "name": "Storage", "note": "Where files go", "items": [
       { "key": "FILESYSTEM_IMAGES", "description": "Image filesystem" },
       { "group": "FTP", "note": "Import server", "items": [
-        { "key": "FILESYSTEM_FTP_HOST", "description": "Import server" }
+        { "key": "FILESYSTEM_FTP_HOST", "description": "Import server" },
+        { "heading": "Login", "note": "Account of the import server" },
+        { "key": "FILESYSTEM_FTP_USER" },
+        { "separator": true },
+        { "key": "FILESYSTEM_FTP_PASSIVE" }
       ] }
     ] }
   ]
 }
 ```
 
-Each key can appear once; a section's own keys are listed before its groups; groups contain keys. `Layout::parse()` validates such a document (`note` on sections and
-groups, multi-line descriptions within the `CommentText` limits, unknown fields rejected, the section name `Unassigned` reserved).
+Each key can appear once; a section's own items (keys, headings, separators) are listed before its groups; groups contain keys, headings and separators. A heading name
+is unique within its group (not empty, at most 200 bytes, no control character, no `==`). `Layout::parse()` validates such a document (`note` on sections and
+groups, multi-line descriptions within the `CommentText` limits, unknown fields rejected, the section name `Unassigned` reserved; headings with an optional note and `{"separator": true}`). `LayoutDraft` moves keys relative to the other
+keys and leaves the headings and separators where they are. `VaultFileEditor` has `AddHeading` and `Position::afterHeading()` to put a new key under a heading.
 
 ## Disabled layer definitions
 

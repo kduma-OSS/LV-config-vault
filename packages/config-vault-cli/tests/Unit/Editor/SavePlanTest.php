@@ -9,6 +9,7 @@ use App\Editor\SaveRejected;
 use App\Matrix\CellState;
 use App\Matrix\VaultMatrix;
 use KDuma\ConfigVault\KeyPair;
+use KDuma\ConfigVault\Structure\StructureWriter;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 
@@ -579,4 +580,99 @@ it('keeps keys the document does not list unassigned and rejects a section named
     expect(file_get_contents($this->dir.'/production.env'))->toBe("B=2\n")
         ->and($this->vault->structure()->unassigned())->toBe(['B'])
         ->and(fn () => ($this->changes)([['op' => 'layout', 'document' => ['version' => 1, 'sections' => [['name' => 'Unassigned', 'items' => []]]]]]))->toThrow(VaultException::class, 'reserved');
+});
+
+/** The emSzmal example as a structure document (fictional values live in the layer files). */
+function headingDocument(): array
+{
+    return ['version' => 1, 'sections' => [['name' => 'Integrations', 'items' => [
+        ['group' => 'emSzmal API', 'items' => [
+            ['key' => 'EMSZMAL_API_ID'], ['key' => 'EMSZMAL_API_KEY'],
+            ['heading' => 'Dane logowania do banku', 'note' => 'Login of the **bank**'],
+            ['key' => 'EMSZMAL_BANK_PROVIDER_ID'], ['key' => 'EMSZMAL_BANK_LOGIN'], ['key' => 'EMSZMAL_BANK_PASSWORD'], ['key' => 'EMSZMAL_BANK_LOGIN2'], ['key' => 'EMSZMAL_BANK_PASSWORD2'],
+            ['separator' => true],
+            ['heading' => 'Numery Kont Bankowych'],
+            ['key' => 'EMSZMAL_MAIN_ACCOUNT'], ['key' => 'EMSZMAL_ADDITIONAL_ACCOUNT'],
+        ]],
+    ]]]];
+}
+
+it('writes headings and separators into every layer by the rule: a heading needs a key of its run in the layer', function (): void {
+    $keys = array_values(array_filter(array_column(array_merge(...array_column(headingDocument()['sections'][0]['items'], 'items')), 'key')));
+    file_put_contents($this->dir.'/default.env', implode('', array_map(static fn (string $key): string => $key."=1\n", $keys)));
+    file_put_contents($this->dir.'/production.env', "EMSZMAL_MAIN_ACCOUNT=9\nEMSZMAL_BANK_LOGIN=x\n");
+    $tags = fn (): array => ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
+
+    $this->plan->save($tags(), ($this->changes)([['op' => 'layout', 'document' => headingDocument()]]));
+    $default = (string) file_get_contents($this->dir.'/default.env');
+    $production = (string) file_get_contents($this->dir.'/production.env');
+    $rule = str_repeat('#', 60);
+    $head = fn (string $title): string => (new StructureWriter)->heading($title)."\n";
+
+    expect($default)->toContain("EMSZMAL_API_KEY=1\n\n".$head('Dane logowania do banku')."# Login of the **bank**\n\nEMSZMAL_BANK_PROVIDER_ID=1\n")
+        ->and($default)->toContain("EMSZMAL_BANK_PASSWORD2=1\n\n".$rule."\n\n".$head('Numery Kont Bankowych')."EMSZMAL_MAIN_ACCOUNT=1\n")
+        ->and($production)->toContain("\n".$head('Dane logowania do banku')."# Login of the **bank**\n\nEMSZMAL_BANK_LOGIN=x\n")
+        ->and($production)->toContain("EMSZMAL_BANK_LOGIN=x\n\n".$head('Numery Kont Bankowych')."EMSZMAL_MAIN_ACCOUNT=9\n") // its separator has no key of its own run: the heading comes next to it
+        ->and($this->vault->structure()->drift())->toBe([])
+        ->and($this->vault->structure()->document())->toBe(headingDocument());
+
+    expect($this->plan->save($tags(), ($this->changes)([['op' => 'layout', 'document' => headingDocument()]]))->saved)->toBe([]);
+
+    $rows = VaultMatrix::build($this->vault)->rows();
+    $headings = array_column(array_map(static fn ($row): array => ['name' => $row->name, 'heading' => $row->heading], $rows), 'heading', 'name');
+
+    expect($headings)->toBe([
+        'EMSZMAL_API_ID' => null, 'EMSZMAL_API_KEY' => null,
+        'EMSZMAL_BANK_PROVIDER_ID' => 'Dane logowania do banku', 'EMSZMAL_BANK_LOGIN' => 'Dane logowania do banku', 'EMSZMAL_BANK_PASSWORD' => 'Dane logowania do banku',
+        'EMSZMAL_BANK_LOGIN2' => 'Dane logowania do banku', 'EMSZMAL_BANK_PASSWORD2' => 'Dane logowania do banku',
+        'EMSZMAL_MAIN_ACCOUNT' => 'Numery Kont Bankowych', 'EMSZMAL_ADDITIONAL_ACCOUNT' => 'Numery Kont Bankowych',
+    ]);
+});
+
+it('writes the heading with its note when a new key lands in a layer that lacks the heading', function (): void {
+    $head = fn (string $title): string => (new StructureWriter)->heading($title)."\n";
+    $keys = array_values(array_filter(array_column(array_merge(...array_column(headingDocument()['sections'][0]['items'], 'items')), 'key')));
+    file_put_contents($this->dir.'/default.env', implode('', array_map(static fn (string $key): string => $key."=1\n", $keys)));
+    file_put_contents($this->dir.'/production.env', "EMSZMAL_API_ID=9\n");
+    $tags = fn (): array => ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
+    $this->plan->save($tags(), ($this->changes)([['op' => 'layout', 'document' => headingDocument()]]));
+
+    $this->plan->save($tags(), ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'EMSZMAL_BANK_LOGIN', 'value' => 'me']]));
+    $after = (string) file_get_contents($this->dir.'/production.env');
+
+    expect($after)->toContain("EMSZMAL_API_ID=9\n\n".$head('Dane logowania do banku')."# Login of the **bank**\n\nEMSZMAL_BANK_LOGIN=me\n")
+        ->and($this->vault->structure()->drift())->toBe([]);
+
+    // a second key of the same run goes after the first one, under the heading that exists now
+    $this->plan->save($tags(), ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'EMSZMAL_BANK_PROVIDER_ID', 'value' => 'p']]));
+    $again = (string) file_get_contents($this->dir.'/production.env');
+
+    expect($again)->toContain("# Login of the **bank**\n\nEMSZMAL_BANK_PROVIDER_ID=p\nEMSZMAL_BANK_LOGIN=me\n")
+        ->and(substr_count($again, 'Dane logowania'))->toBe(1);
+
+    // a key of the next run: its heading comes after the keys that are there
+    $this->plan->save($tags(), ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'EMSZMAL_MAIN_ACCOUNT', 'value' => 'acc']]));
+    $last = (string) file_get_contents($this->dir.'/production.env');
+
+    expect($last)->toContain("EMSZMAL_BANK_LOGIN=me\n\n".$head('Numery Kont Bankowych')."EMSZMAL_MAIN_ACCOUNT=acc\n")
+        ->and($this->vault->structure()->drift())->toBe([])
+        ->and(substr_count($last, '## Dane') + substr_count($last, '## Numery'))->toBe(2);
+});
+
+it('creates the group and then the heading for a new key in a layer without them', function (): void {
+    $head = fn (string $title): string => (new StructureWriter)->heading($title)."\n";
+    $keys = array_values(array_filter(array_column(array_merge(...array_column(headingDocument()['sections'][0]['items'], 'items')), 'key')));
+    file_put_contents($this->dir.'/default.env', implode('', array_map(static fn (string $key): string => $key."=1\n", $keys)));
+    file_put_contents($this->dir.'/production.env', "OTHER=1\n");
+    $tags = fn (): array => ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
+    $this->plan->save($tags(), ($this->changes)([['op' => 'layout', 'document' => headingDocument()]]));
+    file_put_contents($this->dir.'/production.env', "OTHER=1\n");
+
+    $this->plan->save($tags(), ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'EMSZMAL_ADDITIONAL_ACCOUNT', 'value' => 'acc']]));
+    $after = (string) file_get_contents($this->dir.'/production.env');
+
+    expect($after)->toContain('emSzmal API ')
+        ->and($after)->toContain("\n".$head('Numery Kont Bankowych')."EMSZMAL_ADDITIONAL_ACCOUNT=acc\n")
+        ->and($after)->not->toContain('Dane logowania')
+        ->and($this->vault->structure()->drift())->toBe([]);
 });

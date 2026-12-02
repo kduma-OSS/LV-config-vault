@@ -7,6 +7,7 @@ namespace KDuma\ConfigVault;
 use Dotenv\Exception\InvalidFileException;
 use Dotenv\Parser\Parser;
 use KDuma\ConfigVault\Layer\AddGroup;
+use KDuma\ConfigVault\Layer\AddHeading;
 use KDuma\ConfigVault\Layer\AddSection;
 use KDuma\ConfigVault\Layer\CommentText;
 use KDuma\ConfigVault\Layer\ConvertCommentedKey;
@@ -192,6 +193,7 @@ final class VaultFileEditor
                 $edit instanceof RemoveKey => $this->applyRemoveKey($current, $lines, $expected, $edit),
                 $edit instanceof AddSection => $this->applyAddSection($current, $lines, $edit, $ending),
                 $edit instanceof AddGroup => $this->applyAddGroup($current, $lines, $edit, $ending),
+                $edit instanceof AddHeading => $this->applyAddHeading($current, $lines, $edit, $ending),
                 $edit instanceof RemoveSection => $this->applyRemoveSection($current, $lines, $edit),
                 default => throw new VaultException(sprintf('Vault: unsupported edit %s.', $edit::class)),
             };
@@ -324,7 +326,7 @@ final class VaultFileEditor
             $after = LayerDocument::parse($file, implode('', $lines));
             $landed = $after->lines()[$index] ?? null;
 
-            if ($landed === null || $landed->kind !== LineKind::Entry || $landed->name !== $key || $landed->section !== $section || ($edit->position?->kind === PositionKind::InSection && $landed->subsection !== null) || ($edit->position?->kind === PositionKind::StartOfGroup && $landed->subsection !== $edit->position->subsection)) {
+            if ($landed === null || $landed->kind !== LineKind::Entry || $landed->name !== $key || $landed->section !== $section || ($edit->position?->kind === PositionKind::InSection && $landed->subsection !== null) || ($edit->position?->kind === PositionKind::StartOfGroup && $landed->subsection !== $edit->position->subsection) || ($edit->position?->kind === PositionKind::AfterHeading && $landed->subsection !== $edit->position->subsection)) {
                 throw VaultException::invalidFile($file, sprintf('%s did not land in the requested place', $key));
             }
         }
@@ -633,6 +635,58 @@ final class VaultFileEditor
         }
     }
 
+    /**
+     * @param  array<int, string>  $lines
+     *
+     * @param-out array<int, string>  $lines
+     */
+    private function applyAddHeading(LayerDocument $doc, array &$lines, AddHeading $edit, string $ending): void
+    {
+        $file = $doc->file();
+        $name = trim($edit->heading);
+
+        if (! LayerDocument::isValidTitle($name)) {
+            throw VaultException::invalidName('heading', $name);
+        }
+
+        $group = $this->groupOf($doc, $edit->section, $edit->subsection);
+
+        if (array_any($group->marks, static fn ($mark): bool => $mark->name === $name)) {
+            throw VaultException::invalidFile($file, sprintf('the heading "%s" already exists', $name));
+        }
+
+        $note = CommentText::note($edit->note);
+
+        [$index] = $this->insertionPoint($doc, $edit->at ?? Position::startOfGroup($edit->section, $edit->subsection));
+
+        $new = [];
+
+        for ($i = $index - 1, $have = 0; $i >= 0 && $doc->lines()[$i]->kind === LineKind::Blank; $i--) {
+            $have++;
+        }
+
+        if ($index > 0 && $have === 0) {
+            $new[] = $ending;
+        }
+        $new[] = (new StructureWriter)->heading($name).$ending;
+
+        foreach ($note === null ? [] : explode("\n", $note) as $text) {
+            $new[] = CommentText::render($text).$ending;
+        }
+
+        if ($note !== null) {
+            $new[] = $ending;
+        }
+        $this->insertLines($lines, $index, $new, $ending);
+        $parsed = LayerDocument::parse($file, implode('', $lines));
+        $made = array_find($parsed->groups(), static fn ($candidate): bool => $candidate->headerStart !== null && $candidate->section === $edit->section && $candidate->subsection === $edit->subsection);
+        $mark = $made === null ? null : array_find($made->marks, static fn ($candidate): bool => $candidate->name === $name);
+
+        if ($mark === null || $parsed->headingNote($mark) !== $note) {
+            throw VaultException::invalidFile($file, sprintf('the heading "%s" did not land in the requested place', $name));
+        }
+    }
+
     private function groupOf(LayerDocument $doc, string $section, ?string $subsection): LayerGroup
     {
         $group = array_find($doc->groups(), static fn (LayerGroup $group): bool => $group->headerStart !== null && $group->section === $section && $group->subsection === $subsection);
@@ -651,6 +705,10 @@ final class VaultFileEditor
 
         foreach ($group->trailingFree as $run) {
             $last = max($last, ...$run);
+        }
+
+        foreach ($group->marks as $mark) {
+            $last = max($last, $mark->line, ...$mark->noteLines);
         }
 
         return $last;
@@ -678,6 +736,20 @@ final class VaultFileEditor
 
         for ($at = $index; $at <= $last; $at++) {
             unset($lines[$at]);
+        }
+
+        foreach ($group->marks ?? [] as $mark) { // headings and separators of the group go with it
+            foreach ([$mark->line, ...$mark->noteLines] as $at) {
+                unset($lines[$at]);
+            }
+
+            if ($mark->noteLines !== [] && ($doc->lines()[array_last($mark->noteLines) + 1]->kind ?? null) === LineKind::Blank) {
+                unset($lines[array_last($mark->noteLines) + 1]);
+            }
+
+            if (($doc->lines()[$mark->line - 1]->kind ?? null) === LineKind::Blank) {
+                unset($lines[$mark->line - 1]);
+            }
         }
 
         if ($index > 0 && $doc->lines()[$index - 1]->kind === LineKind::Blank) {
@@ -811,6 +883,21 @@ final class VaultFileEditor
 
                 if ($group->noteLines !== []) {
                     $index = array_last($group->noteLines);
+
+                    if (($lines[$index + 1]->kind ?? null) === LineKind::Blank) {
+                        $index++;
+                    }
+                }
+
+                return [$index + 1, (string) $position->target];
+            case PositionKind::AfterHeading:
+                $group = $this->groupOf($doc, (string) $position->target, $position->subsection);
+                $mark = array_find($group->marks, static fn ($mark): bool => $mark->name === $position->heading)
+                    ?? throw VaultException::invalidFile($doc->file(), sprintf('the heading "%s" does not exist', (string) $position->heading));
+                $index = $mark->line;
+
+                if ($mark->noteLines !== []) {
+                    $index = array_last($mark->noteLines);
 
                     if (($lines[$index + 1]->kind ?? null) === LineKind::Blank) {
                         $index++;

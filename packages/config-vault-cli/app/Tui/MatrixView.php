@@ -127,7 +127,7 @@ final class MatrixView implements FooterButtons
     /**
      * Geometry of the last draw, for hit-testing clicks.
      *
-     * @var ?array{layout: MatrixLayout, lines: list<array{header: bool, name: string, subsection?: bool}>, ids: list<string>, last: int, width: int}
+     * @var ?array{layout: MatrixLayout, lines: list<array{header: bool, name: string, subsection?: bool, heading?: bool, separator?: bool}>, ids: list<string>, last: int, width: int}
      */
     private ?array $drawn = null;
 
@@ -212,6 +212,18 @@ final class MatrixView implements FooterButtons
 
         foreach (array_slice($lines, $layout->top, $layout->rows) as $offset => $line) {
             $y = 2 + $offset;
+
+            if (isset($line['separator'])) { // a thin rule between the variables of a group
+                $frame->put($y, 0, str_repeat('╌', min(40, max(1, $layout->nameWidth - 2))), Style::DIM);
+
+                continue;
+            }
+
+            if (isset($line['heading'])) { // a heading inside a group: a dim line, no cursor stop
+                $frame->put($y, 0, Text::clip('  · '.OutputSafe::clean(mb_scrub($line['name'], 'UTF-8'), ' ', false), max(1, $frame->width - 1)), Style::DIM | Style::BOLD);
+
+                continue;
+            }
 
             if ($line['header']) {
                 $title = (isset($line['subsection']) ? '  └ ' : '§ ').($line['name'] === '' ? 'Unassigned' : $line['name']);
@@ -618,7 +630,7 @@ final class MatrixView implements FooterButtons
         }
     }
 
-    /** @param  list<array{header: bool, name: string, subsection?: bool}>  $lines */
+    /** @param  list<array{header: bool, name: string, subsection?: bool, heading?: bool, separator?: bool}>  $lines */
     private function position(array $lines, ?string $name): int
     {
         foreach ($lines as $i => $line) {

@@ -12,6 +12,10 @@ use KDuma\ConfigVault\VaultException;
  * Structural model of one layer file: lines (kept byte for byte), headers (sections and subsections), entries with their
  * descriptions and notes.
  *
+ * Inside a group a heading ("######### Title #########", a title line with no banner line next to it) and a separator (a lone line
+ * of "#") are items between the entries; a heading may have a note like a header. The entries after one up to the next
+ * heading, separator or the end of the group are its run.
+ *
  * Headers: a banner (a run of "#####..." lines of 10 or more with one "### Title ###" line; two or more full lines on
  * both sides of the title make a section, one makes a subsection) or a compact marker ("# == Name ==" section,
  * "# -- Name --" subsection). A comment run directly under a header that ends in a blank line is the note of the header.
@@ -86,7 +90,13 @@ final readonly class LayerDocument
             }
         }
 
-        $headers = self::headers($physicalLines, $kinds);
+        [$headers, $marks] = self::headers($physicalLines, $kinds);
+
+        foreach ($marks as $index => $mark) {
+            $kinds[$index] = $mark['kind'];
+            $names[$index] = $mark['name'];
+        }
+
         [$groups, $preamble, $roles, $scopes] = self::cut($physicalLines, $kinds, $names, $continuations, $headers);
 
         $lines = [];
@@ -155,15 +165,17 @@ final readonly class LayerDocument
     }
 
     /**
-     * Header blocks by the index of their first line.
+     * Header blocks by the index of their first line, and the headings and separators (a title line or a full line that is
+     * not next to another banner line) by their line index; only after the first header, before it they stay ordinary comments.
      *
      * @param  list<string>  $lines
      * @param  array<int, LineKind>  $kinds
-     * @return array<int, array{kind: LineKind, name: string, start: int, end: int}>
+     * @return array{0: array<int, array{kind: LineKind, name: string, start: int, end: int}>, 1: array<int, array{kind: LineKind, name: ?string}>}
      */
     private static function headers(array $lines, array $kinds): array
     {
         $headers = [];
+        $marks = [];
         $count = count($lines);
         $index = 0;
 
@@ -179,14 +191,19 @@ final readonly class LayerDocument
             if (preg_match(self::BANNER_FULL, $trimmed) === 1 || preg_match(self::BANNER_TITLE, $trimmed) === 1) {
                 $start = $index;
                 $titles = [];
+                $shape = [];
+                $covered = [];
 
                 while ($index < $count && $kinds[$index] === LineKind::Comment) {
                     $line = trim($lines[$index]);
 
                     if (preg_match(self::BANNER_TITLE, $line, $m) === 1) {
                         $titles[] = [$index, $m[1]];
+                        $shape[$index] = $m[1];
                     } elseif (preg_match(self::BANNER_FULL, $line) !== 1) {
                         break;
+                    } else {
+                        $shape[$index] = true;
                     }
                     $index++;
                 }
@@ -202,8 +219,24 @@ final readonly class LayerDocument
 
                     if ($beside >= 1) {
                         $headers[$at - $above] = ['kind' => $beside >= 2 ? LineKind::Section : LineKind::Subsection, 'name' => $name, 'start' => $at - $above, 'end' => $at + $below];
+                        array_push($covered, ...range($at - $above, $at + $below));
                     }
                     $above = $available - $below;
+                }
+
+                // a title or a full line that no banner claims and that has no banner line next to it stands alone
+                foreach ($shape as $at => $what) {
+                    if (in_array($at, $covered, true) || $headers === [] || $at < min(array_keys($headers))) { // before the first header: an ordinary comment
+                        continue;
+                    }
+
+                    $beside = [$shape[$at - 1] ?? null, $shape[$at + 1] ?? null];
+
+                    if ($what === true && $beside === [null, null]) {
+                        $marks[$at] = ['kind' => LineKind::Separator, 'name' => null];
+                    } elseif (is_string($what) && ! in_array(true, $beside, true)) {
+                        $marks[$at] = ['kind' => LineKind::Heading, 'name' => $what];
+                    }
                 }
 
                 continue;
@@ -217,7 +250,7 @@ final readonly class LayerDocument
             $index++;
         }
 
-        return $headers;
+        return [$headers, $marks];
     }
 
     /**
@@ -281,6 +314,7 @@ final readonly class LayerDocument
             $note = [];
             $blocks = [];
             $pending = [];
+            $marks = [];
             $at = $index;
 
             if ($at < $end && $kinds[$at] === LineKind::Comment) {
@@ -306,6 +340,29 @@ final readonly class LayerDocument
             }
 
             while ($at < $end) {
+                if ($kinds[$at] === LineKind::Heading || $kinds[$at] === LineKind::Separator) {
+                    $noteLines = [];
+                    $next = $at + 1;
+
+                    if ($kinds[$at] === LineKind::Heading) { // like the note of a header: comments directly under it, ended by a blank line
+                        $run = $next;
+
+                        while ($run < $end && $kinds[$run] === LineKind::Comment) {
+                            $run++;
+                        }
+
+                        if ($run > $next && $run < $end && $kinds[$run] === LineKind::Blank && ! array_any(range($next, $run - 1), static fn (int $k): bool => self::isBannerLike($lines[$k]))) {
+                            $noteLines = range($next, $run - 1);
+                            self::mark($roles, $noteLines, LayerLine::ROLE_NOTE);
+                            $next = $run;
+                        }
+                    }
+                    $marks[] = new LayerMark($kinds[$at], $at, $names[$at], $noteLines, count($blocks));
+                    $at = $next;
+
+                    continue;
+                }
+
                 if ($commentLike($at)) {
                     $run = $at;
 
@@ -369,7 +426,7 @@ final readonly class LayerDocument
                 $at++;
             }
 
-            $groups[] = new LayerGroup($header === null ? null : $section, $header === null ? null : ($header['kind'] === LineKind::Subsection ? $subsection : null), $headerStart, $headerEnd, $note, $blocks, $pending);
+            $groups[] = new LayerGroup($header === null ? null : $section, $header === null ? null : ($header['kind'] === LineKind::Subsection ? $subsection : null), $headerStart, $headerEnd, $note, $blocks, $pending, $marks);
 
             if ($end >= $count) {
                 break;
@@ -422,6 +479,23 @@ final readonly class LayerDocument
                 }
             }
 
+            $headings = [];
+
+            foreach ($group->marks as $mark) {
+                if ($mark->name === null) {
+                    continue;
+                }
+
+                if (! self::isValidTitle($mark->name)) {
+                    return sprintf('the heading "%s" has an invalid name', $mark->name);
+                }
+
+                if (isset($headings[$mark->name])) {
+                    return sprintf('heading "%s" appears more than once in "%s"', $mark->name, (string) $group->name());
+                }
+                $headings[$mark->name] = true;
+            }
+
             foreach ($group->blocks as $block) {
                 $list = $block->active ? 'active' : 'disabled';
 
@@ -439,6 +513,12 @@ final readonly class LayerDocument
         }
 
         return null;
+    }
+
+    /** Whether a name of a group or a heading can be written: not empty, at most 200 bytes, UTF-8, no control characters, no "==". */
+    public static function isValidTitle(string $name): bool
+    {
+        return trim($name) !== '' && strlen($name) <= 200 && mb_check_encoding($name, 'UTF-8') && preg_match('/[\x00-\x1F\x7F]/', $name) !== 1 && ! str_contains($name, '==');
     }
 
     /**
@@ -621,6 +701,12 @@ final readonly class LayerDocument
     public function note(LayerGroup $group): ?string
     {
         return $this->commentText($group->noteLines);
+    }
+
+    /** The note of a heading (the comment lines under it, joined by "\n"), null when it has none. */
+    public function headingNote(LayerMark $mark): ?string
+    {
+        return $this->commentText($mark->noteLines);
     }
 
     /** The shared description above an entry line, null when it has none. */

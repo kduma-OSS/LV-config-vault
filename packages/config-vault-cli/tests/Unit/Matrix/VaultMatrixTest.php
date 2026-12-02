@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Matrix\CellState;
 use App\Matrix\VaultMatrix;
 use KDuma\ConfigVault\KeyPair;
+use KDuma\ConfigVault\Structure\StructureWriter;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 
@@ -328,4 +329,22 @@ it('offers ordinary commented assignments for conversion without counting them a
 
     expect($matrix->columns()[0]->commentedCandidates)->toBe(['OLD', 'CANDIDATE'])
         ->and(array_column($matrix->rows(), 'name'))->toBe(['PARKED']);
+});
+
+it('gives every row the heading it is under: a separator ends the run of a heading, a subsection starts anew', function (): void {
+    $rule = str_repeat('#', 60);
+    $heading = fn (string $title): string => (new StructureWriter)->heading($title)."\n";
+    ($this->write)('default.env', "# == Mail ==\nA=1\n\n".$heading('Login')."# Bank login\n\nB=2\nC=3\n\n".$rule."\nD=4\n\n".$heading('Other')."E=5\n# -- Smtp --\nF=6\n\n".$heading('Login')."G=7\n");
+
+    $matrix = VaultMatrix::build($this->vault);
+    $headings = [];
+
+    foreach ($matrix->rows() as $row) {
+        $headings[$row->name] = $row->heading;
+    }
+
+    expect($headings)->toBe(['A' => null, 'B' => 'Login', 'C' => 'Login', 'D' => null, 'E' => 'Other', 'F' => null, 'G' => 'Login'])
+        ->and(array_column($matrix->toArray()['rows'], 'heading', 'name'))->toBe($headings)
+        ->and($matrix->layout()['document']['sections'][0]['items'][1])->toBe(['heading' => 'Login', 'note' => 'Bank login'])
+        ->and($matrix->layout()['writable'])->toBeTrue();
 });

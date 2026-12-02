@@ -246,27 +246,34 @@ final readonly class SavePlan
      * its keys are.
      *
      * @param  array<string, mixed>  $document
-     * @return array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, keys: array<string, array{group: int, description: ?string}>}
+     * @return array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>, items: list<array{0: string, 1: ?string, 2: ?string}>}>, keys: array<string, array{group: int, description: ?string}>}
      */
     private static function canonical(array $document): array
     {
-        $groups = [['section' => null, 'subsection' => null, 'note' => null, 'keys' => []]];
+        $groups = [['section' => null, 'subsection' => null, 'note' => null, 'keys' => [], 'items' => []]];
         $keys = [];
         $add = static function (int $group, array $item) use (&$groups, &$keys): void {
-            $groups[$group]['keys'][] = $item['key'];
-            $keys[$item['key']] = ['group' => $group, 'description' => $item['description'] ?? null];
+            if (isset($item['key'])) {
+                $groups[$group]['keys'][] = $item['key'];
+                $groups[$group]['items'][] = ['k', $item['key'], null];
+                $keys[$item['key']] = ['group' => $group, 'description' => $item['description'] ?? null];
+            } elseif (isset($item['heading'])) {
+                $groups[$group]['items'][] = ['h', $item['heading'], $item['note'] ?? null];
+            } else {
+                $groups[$group]['items'][] = ['s', null, null];
+            }
         };
 
         foreach ($document['sections'] ?? [] as $section) {
-            $groups[] = ['section' => $section['name'], 'subsection' => null, 'note' => $section['note'] ?? null, 'keys' => []];
+            $groups[] = ['section' => $section['name'], 'subsection' => null, 'note' => $section['note'] ?? null, 'keys' => [], 'items' => []];
             $index = array_key_last($groups);
 
-            foreach (array_filter($section['items'], static fn (array $item): bool => isset($item['key'])) as $item) {
+            foreach (array_filter($section['items'], static fn (array $item): bool => ! isset($item['group'])) as $item) {
                 $add($index, $item);
             }
 
             foreach (array_filter($section['items'], static fn (array $item): bool => isset($item['group'])) as $item) {
-                $groups[] = ['section' => $section['name'], 'subsection' => $item['group'], 'note' => $item['note'] ?? null, 'keys' => []];
+                $groups[] = ['section' => $section['name'], 'subsection' => $item['group'], 'note' => $item['note'] ?? null, 'keys' => [], 'items' => []];
 
                 foreach ($item['items'] as $child) {
                     $add(array_key_last($groups), $child);
@@ -310,7 +317,7 @@ final readonly class SavePlan
 
     /**
      * @param  list<Change>  $group  changes of one file, in order
-     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, keys: array<string, array{group: int, description: ?string}>}  $canonical
+     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>, items: list<array{0: string, 1: ?string, 2: ?string}>}>, keys: array<string, array{group: int, description: ?string}>}  $canonical
      * @return list<LayerEdit>
      */
     private function edits(string $path, array $group, array $canonical): array
@@ -435,7 +442,7 @@ final readonly class SavePlan
     /**
      * Where the keys a save adds to one layer file go: their canonical slot, see {@see NewKeySlots}.
      *
-     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>}>, keys: array<string, array{group: int, description: ?string}>}  $canonical
+     * @param  array{groups: list<array{section: ?string, subsection: ?string, note: ?string, keys: list<string>, items: list<array{0: string, 1: ?string, 2: ?string}>}>, keys: array<string, array{group: int, description: ?string}>}  $canonical
      */
     private function slots(LayerDocument $document, array $canonical): NewKeySlots
     {

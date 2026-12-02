@@ -6,7 +6,10 @@ namespace KDuma\ConfigVault\Layout;
 
 use KDuma\ConfigVault\VaultException;
 
-/** A layout draft preserves local group identities across renames and reorderings. */
+/**
+ * A layout draft preserves local group identities across renames and reorderings. Headings and separators stay where they are
+ * when keys move: a key lands relative to the other keys (before a key, or after the last key of the group).
+ */
 final class LayoutDraft
 {
     /** @var array<string, mixed> */
@@ -18,8 +21,13 @@ final class LayoutDraft
         foreach ($document['sections'] ?? [] as $section) {
             $id = 'section:'.$section['name'];
             $items = [];
-            foreach ($section['items'] as $item) {
-                $items[isset($item['key']) ? 'key:'.$item['key'] : 'group:'.strlen($id).':'.$id.$item['group']] = $item;
+            foreach ($section['items'] as $number => $item) {
+                $items[match (true) {
+                    isset($item['key']) => 'key:'.$item['key'],
+                    isset($item['heading']) => 'heading:'.$item['heading'],
+                    isset($item['separator']) => 'separator:'.$number,
+                    default => 'group:'.strlen($id).':'.$id.$item['group'],
+                }] = $item;
             }
             $this->sections[$id] = ['name' => $section['name'], 'items' => $items] + (isset($section['note']) ? ['note' => $section['note']] : []);
         }
@@ -41,7 +49,7 @@ final class LayoutDraft
         return $groups;
     }
 
-    /** @return list<string> Direct variable keys in the destination group. */
+    /** @return list<string> Direct variable keys in the destination group (headings and separators are not listed). */
     public function keysIn(string $id): array
     {
         $parent = $this->parent($id);
@@ -160,7 +168,7 @@ final class LayoutDraft
                     $found = true;
                 } elseif (isset($item['group'])) {
                     foreach ($item['items'] as $index => &$child) {
-                        if ($child['key'] === $name) {
+                        if (($child['key'] ?? null) === $name) {
                             $entry = $child;
                             if ($op === 'layout-description') {
                                 $this->describe($child, $label);
@@ -203,11 +211,11 @@ final class LayoutDraft
                 }
                 $items = array_slice($items, 0, $index, true) + ['key:'.$name => $entry] + array_slice($items, $index, null, true);
             } else {
-                $items['key:'.$name] = $entry;
+                $items = $this->atEnd($items, 'key:'.$name, $entry);
             }
         } elseif (isset($items[$id]['group'])) {
             $children = &$items[$id]['items'];
-            $index = $before === null ? count($children) : array_search($before, array_column($children, 'key'), true);
+            $index = $before === null ? $this->afterLastKey($children) : array_search($before, array_map(static fn (array $child): ?string => $child['key'] ?? null, $children), true);
             if ($index === false) {
                 throw new VaultException('The target position no longer exists.');
             }
@@ -215,6 +223,48 @@ final class LayoutDraft
         } else {
             throw new VaultException('The target subsection no longer exists.');
         }
+    }
+
+    /**
+     * The index after the last key of a list of items, the end when it has none.
+     *
+     * @param  array<int, array<string, mixed>>  $children
+     */
+    private function afterLastKey(array $children): int
+    {
+        $after = null;
+
+        foreach (array_values($children) as $index => $child) {
+            if (isset($child['key'])) {
+                $after = $index + 1;
+            }
+        }
+
+        return $after ?? count($children);
+    }
+
+    /**
+     * Adds a key to the items of a section after its last own key, else before its first subsection (own items come first).
+     *
+     * @param  array<string, mixed>  $items
+     * @param  array<string, mixed>  $entry
+     * @return array<string, mixed>
+     */
+    private function atEnd(array $items, string $id, array $entry): array
+    {
+        $after = null;
+        $first = count($items);
+
+        foreach (array_values($items) as $index => $item) {
+            if (isset($item['key'])) {
+                $after = $index + 1;
+            } elseif (isset($item['group']) && $first === count($items)) {
+                $first = $index;
+            }
+        }
+        $at = $after ?? $first;
+
+        return array_slice($items, 0, $at, true) + [$id => $entry] + array_slice($items, $at, null, true);
     }
 
     /** @param array<string, mixed> $entry */

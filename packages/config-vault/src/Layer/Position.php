@@ -11,6 +11,7 @@ final readonly class Position
         public PositionKind $kind,
         public ?string $target = null,
         public ?string $subsection = null,
+        public ?string $heading = null,
     ) {}
 
     /** The end of the file (in the last section, if there is one). */
@@ -41,5 +42,11 @@ final readonly class Position
     public static function startOfGroup(string $section, ?string $subsection = null): self
     {
         return new self(PositionKind::StartOfGroup, $section, $subsection);
+    }
+
+    /** Right after a heading of a group, its note and the blank line that ends the note, before the first entry of its run. */
+    public static function afterHeading(string $section, ?string $subsection, string $heading): self
+    {
+        return new self(PositionKind::AfterHeading, $section, $subsection, $heading);
     }
 }

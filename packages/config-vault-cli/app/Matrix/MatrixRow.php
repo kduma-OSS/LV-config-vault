@@ -11,6 +11,7 @@ final readonly class MatrixRow
      * @param  ?string  $subsection  null outside a subsection
      * @param  ?string  $description  the shared description (the comment above the key, may span lines), the same in every layer
      * @param  bool  $disabledOnly  no layer defines it, it is only parked (#~) somewhere
+     * @param  ?string  $heading  the heading of its group the key is under (null before the first heading and after a separator)
      */
     public function __construct(
         public string $name,
@@ -18,5 +19,6 @@ final readonly class MatrixRow
         public ?string $subsection = null,
         public ?string $description = null,
         public bool $disabledOnly = false,
+        public ?string $heading = null,
     ) {}
 }

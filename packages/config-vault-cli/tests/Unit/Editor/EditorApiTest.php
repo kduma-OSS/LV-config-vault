@@ -436,9 +436,9 @@ it('exports the matrix as csv without secret values', function (): void {
     expect($status)->toBe(200)
         ->and($response->header('Content-Type'))->toBe('text/csv; charset=utf-8')
         ->and($response->header('Content-Disposition'))->toBe('attachment; filename="vault.csv"')
-        ->and($response->body)->toStartWith("section,name,default,default note,production,production note,subsection,description,default disabled,production disabled\r\n")
-        ->and($response->body)->toContain("Core,APP,base,,prod,,,,,\r\n")
-        ->and($response->body)->toMatch('/TOKEN,,,encrypted kid=[0-9a-f]{8} fp=[0-9a-f]{8},,,,,\r\n/')
+        ->and($response->body)->toStartWith("section,name,default,default note,production,production note,subsection,heading,description,default disabled,production disabled\r\n")
+        ->and($response->body)->toContain("Core,APP,base,,prod,,,,,,\r\n")
+        ->and($response->body)->toMatch('/TOKEN,,,encrypted kid=[0-9a-f]{8} fp=[0-9a-f]{8},,,,,,\r\n/')
         ->and($response->body)->not->toContain($this->secret);
 });
 

@@ -181,9 +181,13 @@
   // new groups use the creating edit's ID, so later edits survive local renames.
   function layoutTree() {
     const tree = { id: 'root', items: structuredClone(state.matrix.layout?.document?.sections || []) };
-    function identify(node, parent) {
-      node.id = node.key ? 'key:' + node.key : JSON.stringify([parent.id, node.name ?? node.group]);
-      for (const child of node.items || []) identify(child, node);
+    // headings and separators (kept as they are; the Structure view does not show them yet) get ids from their place in the group
+    function identify(node, parent, at = 0) {
+      if (node.key) node.id = 'key:' + node.key;
+      else if (node.heading !== undefined) node.id = JSON.stringify([parent.id, 'heading', node.heading]);
+      else if (node.separator) node.id = JSON.stringify([parent.id, 'separator', at]);
+      else node.id = JSON.stringify([parent.id, node.name ?? node.group]);
+      (node.items || []).forEach((child, position) => identify(child, node, position));
     }
     tree.items.forEach((node) => identify(node, tree));
     return tree;
@@ -748,8 +752,8 @@
     if (parents.size === 1 && [...parents][0]) destination.value = [...parents][0];
     const before = el('select', { 'aria-label': 'Position in group' });
     const refresh = () => before.replaceChildren(el('option', { value: '', text: 'At the end' }),
-      ...(index.get(destination.value)?.node.items || []).filter((n) => !ids.includes(n.id)).map((n) =>
-        el('option', { value: n.id, text: 'Before ' + (n.key ?? n.group) })));
+      ...(index.get(destination.value)?.node.items || []).filter((n) => !ids.includes(n.id) && (n.key ?? n.group) !== undefined).map((n) =>
+        el('option', { value: n.id, text: 'Before ' + (n.key ?? n.group) }))); // headings and separators are no positions
     refresh();
     destination.addEventListener('change', refresh);
     const single = names.length === 1 ? names[0] : null;
@@ -2203,7 +2207,7 @@
         if (item.key) {
           const row = rows.get(item.key);
           if (row) add({ id: item.id, kind: 'key', label: item.key, row, description: row.description || '' }, parent);
-        } else walk(item.items, add({ id: item.id, kind: 'group', label: item.name ?? item.group, note: item.note || '' }, parent));
+        } else if (item.items) walk(item.items, add({ id: item.id, kind: 'group', label: item.name ?? item.group, note: item.note || '' }, parent));
       }
     };
     walk(projectedLayout().items, null);

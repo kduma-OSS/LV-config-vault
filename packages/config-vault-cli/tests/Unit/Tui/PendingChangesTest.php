@@ -3,10 +3,13 @@
 declare(strict_types=1);
 
 use App\Editor\ChangeSet;
+use App\Editor\SavePlan;
 use App\Matrix\Matrix;
 use App\Matrix\VaultMatrix;
+use App\Tui\Navigation;
 use App\Tui\PendingChanges;
 use KDuma\ConfigVault\KeyPair;
+use KDuma\ConfigVault\Structure\StructureWriter;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use Tests\Tui\TuiVault;
@@ -489,4 +492,40 @@ it('anchors a later addition to a pending definition and skips a pending removal
     $queue->enqueue(removeChange('default', 'GONE'));
 
     expect(array_column($queue->payload($matrix), 'after', 'name'))->toBe(['FIRST' => 'BASE', 'SECOND' => 'FIRST']);
+});
+
+it('keeps headings and separators in the payload when a variable is moved, and the saved layers keep them', function (): void {
+    [$dir] = pendingFixture();
+    $rule = str_repeat('#', 60);
+    $heading = fn (string $title): string => (new StructureWriter)->heading($title)."\n";
+    file_put_contents($dir.'/default.env', "# == Mail ==\nA=1\n\n".$heading('Login')."B=2\nC=3\n\n".$rule."\nD=4\n# == App ==\nE=5\n");
+    file_put_contents($dir.'/staging.env', "# == Mail ==\n".$heading('Login')."B=2\n");
+    unlink($dir.'/staging.web.env');
+    $matrix = TuiVault::matrix($dir);
+    $queue = new PendingChanges;
+    $queue->enqueue(['op' => 'layout-move', 'name' => 'C', 'id' => 'section:App', 'parent' => '', 'text' => '', 'before' => null, 'label' => 'Move C']);
+    $payload = $queue->payload($matrix);
+    $document = end($payload)['document'];
+
+    expect($document['sections'][0]['items'])->toBe([['key' => 'A'], ['heading' => 'Login'], ['key' => 'B'], ['separator' => true], ['key' => 'D']])
+        ->and($document['sections'][1]['items'])->toBe([['key' => 'E'], ['key' => 'C']]);
+
+    $vault = new Vault($dir);
+    $etags = $matrix->layout()['etags'];
+    (new SavePlan($vault))->save($etags, ChangeSet::parse($payload, $vault));
+
+    expect(file_get_contents($dir.'/default.env'))->toContain("A=1\n\n".$heading('Login')."B=2\n\n".$rule."\nD=4\n")
+        ->and(file_get_contents($dir.'/staging.env'))->toContain($heading('Login')."B=2\n")
+        ->and($vault->structure()->drift())->toBe([])
+        ->and($vault->structure()->document()['sections'][0]['items'])->toBe($document['sections'][0]['items']);
+});
+
+it('lists headings and separators as rows without a cursor stop, in front of the first variable of their run', function (): void {
+    $dir = TuiVault::make(['default.env' => "# == Mail ==\nA=1\n\n".(new StructureWriter)->heading('Login')."\nB=2\n\n".str_repeat('#', 60)."\nC=3\n"]);
+    $matrix = TuiVault::matrix($dir);
+    $navigation = new Navigation;
+    $rows = $navigation->rows($matrix, new PendingChanges);
+
+    expect(array_map(static fn (array $row): string => ($row['header'] ? (isset($row['heading']) ? '·' : (isset($row['separator']) ? '-' : '§')) : '').$row['name'], $rows))->toBe(['§Mail', 'A', '·Login', 'B', '-', 'C'])
+        ->and($navigation->names($matrix, new PendingChanges))->toBe(['A', 'B', 'C']);
 });

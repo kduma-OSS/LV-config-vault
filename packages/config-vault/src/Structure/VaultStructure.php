@@ -15,6 +15,12 @@ use KDuma\ConfigVault\Vault;
  * Layers in order: default.env, then each environment file sorted by name, each variant after its environment. The
  * canonical order of sections, subsections and keys is the first layer's order; an item first seen in a later layer goes
  * right after the nearest preceding item of that layer that is canonical already (at the start if there is none).
+ *
+ * The items of a group are its keys, headings and separators in one canonical order (the same insertion rule). A key is
+ * identified by its name, a heading by (group, name), a separator by (group, the key that follows it in its layer, and a counter
+ * when several separators and headings precede the same key); a separator that no key follows is identified by the end of the
+ * group. The counter of separators by position was refused on purpose: layers hold different subsets of the keys, so the
+ * n-th separator of one layer is not the n-th of another.
  */
 final readonly class VaultStructure
 {
@@ -26,7 +32,8 @@ final readonly class VaultStructure
      * @param  array<string, string>  $etags
      * @param  list<string>  $sections
      * @param  array<string, list<string>>  $subsections  section => subsections
-     * @param  array<string, list<string>>  $keys  group id => keys
+     * @param  array<string, list<string>>  $items  group id => item tokens (see token())
+     * @param  array<string, string>  $headingNotes  group id and heading name => note
      * @param  array<string, string>  $descriptions  key => description
      * @param  array<string, string>  $notes  group id => note
      * @param  list<string>  $drift
@@ -37,9 +44,10 @@ final readonly class VaultStructure
         private array $etags,
         private array $sections,
         private array $subsections,
-        private array $keys,
+        private array $items,
         private array $descriptions,
         private array $notes,
+        private array $headingNotes,
         private array $drift,
         private ?string $reason,
         private array $inlineCandidates = [],
@@ -100,7 +108,7 @@ final readonly class VaultStructure
 
         $sections = [];
         $subsections = [];
-        $keys = [];
+        $items = [];
         $keyGroup = [];
         $keyFile = [];
         $meta = ['' => [null, null]];
@@ -126,20 +134,15 @@ final readonly class VaultStructure
         }
 
         foreach ($views as $view) {
-            $bySeq = [];
-
-            foreach ($view['keys'] as $key => $item) {
-                $bySeq[$keyGroup[$key]][] = $key;
-            }
-
-            foreach ($bySeq as $id => $seq) {
-                $keys[$id] ??= [];
-                self::merge($keys[$id], $seq);
+            foreach (self::sequences($view, $keyGroup) as $id => $seq) {
+                $items[$id] ??= [];
+                self::merge($items[$id], $seq);
             }
         }
 
         $descriptions = [];
         $notes = [];
+        $headingNotes = [];
         $inline = [];
 
         foreach ($views as $view) {
@@ -155,6 +158,14 @@ final readonly class VaultStructure
 
             foreach ($view['notes'] as $id => $note) {
                 $notes[$id] ??= $note;
+            }
+
+            foreach ($view['headings'] as $id => $headings) {
+                foreach ($headings as $name => $note) {
+                    if ($note !== null) {
+                        $headingNotes[$id."\0".$name] ??= $note;
+                    }
+                }
             }
         }
 
@@ -185,11 +196,11 @@ final readonly class VaultStructure
             }
         }
 
-        array_push($drift, ...self::differences($views, $sections, $subsections, $keys, $keyGroup, $keyFile, $descriptions, $notes, $labels));
+        array_push($drift, ...self::differences($views, $sections, $subsections, $items, $keyGroup, $keyFile, $descriptions, $notes, $headingNotes, $labels));
 
         $etags = array_map(static fn (LayerDocument $document): string => $document->etag(), $documents);
 
-        return new self(array_keys($documents), $etags, $sections, $subsections, $keys, $descriptions, $notes, $drift, $reason, $candidates);
+        return new self(array_keys($documents), $etags, $sections, $subsections, $items, $descriptions, $notes, $headingNotes, $drift, $reason, $candidates);
     }
 
     /** @return list<string> layer file names in layer order */
@@ -245,7 +256,7 @@ final readonly class VaultStructure
      */
     public function unassigned(): array
     {
-        return $this->keys[''] ?? [];
+        return $this->keysOf('');
     }
 
     /** @return array<string, string> key => description, for the keys that have one */
@@ -254,18 +265,45 @@ final readonly class VaultStructure
         return $this->descriptions;
     }
 
+    /** @return list<string> the keys of a group in canonical order */
+    private function keysOf(string $id): array
+    {
+        $keys = [];
+
+        foreach ($this->items[$id] ?? [] as $token) {
+            if (str_starts_with($token, 'k:')) {
+                $keys[] = substr($token, 2);
+            }
+        }
+
+        return $keys;
+    }
+
     /**
-     * The structure as a layout document: the sections with their own keys before their subsections. Keys that belong to no group
-     * are not listed (see unassigned()).
+     * The structure as a layout document: the sections with their own items (keys, headings, separators) before their subsections.
+     * Keys that belong to no group are not listed (see unassigned()).
      *
      * @return array{version: int, sections: list<array<string, mixed>>}
      */
     public function document(): array
     {
-        $items = fn (string $id): array => array_map(
-            fn (string $key): array => isset($this->descriptions[$key]) ? ['key' => $key, 'description' => $this->descriptions[$key]] : ['key' => $key],
-            $this->keys[$id] ?? [],
-        );
+        $items = function (string $id): array {
+            $list = [];
+
+            foreach ($this->items[$id] ?? [] as $token) {
+                $name = substr($token, 2);
+
+                if (str_starts_with($token, 'k:')) {
+                    $list[] = isset($this->descriptions[$name]) ? ['key' => $name, 'description' => $this->descriptions[$name]] : ['key' => $name];
+                } elseif (str_starts_with($token, 'h:')) {
+                    $list[] = ['heading' => $name] + (isset($this->headingNotes[$id."\0".$name]) ? ['note' => $this->headingNotes[$id."\0".$name]] : []);
+                } elseif ($id !== '') {
+                    $list[] = ['separator' => true];
+                }
+            }
+
+            return $list;
+        };
         $sections = [];
 
         foreach ($this->sections as $section) {
@@ -305,11 +343,11 @@ final readonly class VaultStructure
     /**
      * One layer as plain lists.
      *
-     * @return array{sections: list<string>, subsections: array<string, list<string>>, meta: array<string, array{0: ?string, 1: ?string}>, notes: array<string, string>, keys: array<string, array{group: string, description: ?string, note: ?string}>}
+     * @return array{sections: list<string>, subsections: array<string, list<string>>, meta: array<string, array{0: ?string, 1: ?string}>, notes: array<string, string>, keys: array<string, array{group: string, description: ?string, note: ?string}>, headings: array<string, array<string, ?string>>, order: list<array{group: string, token: string, key: ?string}>}
      */
     private static function view(LayerDocument $document): array
     {
-        $view = ['sections' => [], 'subsections' => [], 'meta' => [], 'notes' => [], 'keys' => []];
+        $view = ['sections' => [], 'subsections' => [], 'meta' => [], 'notes' => [], 'keys' => [], 'headings' => [], 'order' => []];
 
         foreach ($document->groups() as $group) {
             $id = self::groupId($group);
@@ -330,12 +368,51 @@ final readonly class VaultStructure
                 }
             }
 
-            foreach ($group->blocks as $block) {
-                $view['keys'][$block->key] ??= ['group' => $id, 'description' => $document->description($block), 'note' => $document->inlineNote($block)];
+            $counters = [];
+            $marks = $id === '' ? [] : $group->marks; // a heading before the first section makes the layer read-only, it is not merged
+
+            foreach ([...$group->blocks, null] as $at => $block) {
+                foreach ($marks as $mark) {
+                    if ($mark->before !== $at) {
+                        continue;
+                    }
+                    $follows = isset($group->blocks[$mark->before]) ? $group->blocks[$mark->before]->key : null;
+
+                    if ($mark->name !== null) {
+                        $view['headings'][$id][$mark->name] = $document->headingNote($mark);
+                        $view['order'][] = ['group' => $id, 'token' => 'h:'.$mark->name, 'key' => null];
+                    } else {
+                        $counter = $counters[(string) $follows] = ($counters[(string) $follows] ?? -1) + 1;
+                        $view['order'][] = ['group' => $id, 'token' => 's:'.$follows.':'.$counter, 'key' => null];
+                    }
+                }
+
+                if ($block !== null && ! isset($view['keys'][$block->key])) { // a repeated key counts once, at its first place
+                    $view['keys'][$block->key] = ['group' => $id, 'description' => $document->description($block), 'note' => $document->inlineNote($block)];
+                    $view['order'][] = ['group' => $id, 'token' => 'k:'.$block->key, 'key' => $block->key];
+                }
             }
         }
 
         return $view;
+    }
+
+    /**
+     * The items of a layer by canonical group (a key goes to the group it belongs to in the merged structure), in layer order.
+     *
+     * @param  array<string, mixed>  $view
+     * @param  array<string, string>  $keyGroup
+     * @return array<string, list<string>>
+     */
+    private static function sequences(array $view, array $keyGroup): array
+    {
+        $sequences = [];
+
+        foreach ($view['order'] as $item) {
+            $sequences[$item['key'] === null ? $item['group'] : $keyGroup[$item['key']]][] = $item['token'];
+        }
+
+        return $sequences;
     }
 
     private static function groupId(LayerGroup $group): string
@@ -372,15 +449,16 @@ final readonly class VaultStructure
      * @param  array<string, array<string, mixed>>  $views
      * @param  list<string>  $sections
      * @param  array<string, list<string>>  $subsections
-     * @param  array<string, list<string>>  $keys
+     * @param  array<string, list<string>>  $items
      * @param  array<string, string>  $keyGroup
      * @param  array<string, string>  $keyFile
      * @param  array<string, string>  $descriptions
      * @param  array<string, string>  $notes
+     * @param  array<string, string>  $headingNotes
      * @param  array<string, string>  $labels
      * @return list<string>
      */
-    private static function differences(array $views, array $sections, array $subsections, array $keys, array $keyGroup, array $keyFile, array $descriptions, array $notes, array $labels): array
+    private static function differences(array $views, array $sections, array $subsections, array $items, array $keyGroup, array $keyFile, array $descriptions, array $notes, array $headingNotes, array $labels): array
     {
         $drift = [];
         $filtered = static fn (array $canonical, array $present): array => array_values(array_filter($canonical, static fn (string $item): bool => in_array($item, $present, true)));
@@ -398,16 +476,24 @@ final readonly class VaultStructure
                 }
             }
 
+            foreach ($view['headings'] as $id => $headings) {
+                foreach ($headings as $name => $note) {
+                    if ($note !== ($headingNotes[$id."\0".$name] ?? null)) {
+                        $drift[] = sprintf('note of heading "%s" in "%s" differs in %s', $name, $labels[$id], $file);
+                    }
+                }
+            }
+
             $own = [];
 
-            foreach ($view['keys'] as $key => $item) {
-                if ($item['group'] === $keyGroup[$key]) {
-                    $own[$item['group']][] = $key;
+            foreach ($view['order'] as $item) {
+                if ($item['key'] === null || $view['keys'][$item['key']]['group'] === $keyGroup[$item['key']]) {
+                    $own[$item['key'] === null ? $item['group'] : $keyGroup[$item['key']]][] = $item['token'];
                 }
             }
 
             foreach ($own as $id => $sequence) {
-                if ($filtered($keys[$id] ?? [], $sequence) !== $sequence) {
+                if ($filtered($items[$id] ?? [], $sequence) !== $sequence) {
                     $drift[] = sprintf('%s: key order differs', $file);
 
                     break;

@@ -8,7 +8,11 @@ use KDuma\ConfigVault\Layer\CommentText;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\VaultException;
 
-/** The validator of a structure document (see VaultStructure::document()): sections, groups, notes, keys and descriptions. Nothing is stored. */
+/**
+ * The validator of a structure document (see VaultStructure::document()): sections, groups, notes, keys, descriptions, and the
+ * headings ({heading, note?}) and separators ({separator: true}) between the keys of a group (names unique within their group).
+ * Nothing is stored.
+ */
 final readonly class Layout
 {
     /**
@@ -63,15 +67,48 @@ final readonly class Layout
         }
 
         $names = [];
+        $headings = [];
         $result = [];
         foreach ($items as $item) {
             if (! is_array($item)) {
                 throw new VaultException('Layout entries must be objects.');
             }
 
-            $discriminators = array_intersect(['name', 'group', 'key'], array_keys($item));
+            $discriminators = array_intersect(['name', 'group', 'key', 'heading', 'separator'], array_keys($item));
             if (count($discriminators) > 1) {
-                throw new VaultException('Layout entries must have only one of name, group or key.');
+                throw new VaultException('Layout entries must have only one of name, group, key, heading or separator.');
+            }
+
+            if ($field !== 'name' && array_key_exists('heading', $item)) {
+                $heading = $item['heading'];
+                if (! is_string($heading) || ! LayerDocument::isValidTitle($heading) || isset($headings[trim($heading)])) {
+                    throw new VaultException('Layout contains an invalid or duplicate heading.');
+                }
+                $heading = trim($heading);
+                $headings[$heading] = true;
+                $unknown = $unknown || array_diff(array_keys($item), ['heading', 'note']) !== [];
+                $entry = ['heading' => $heading];
+
+                if (array_key_exists('note', $item)) {
+                    $note = self::validateNote($item['note']);
+
+                    if ($note !== null) {
+                        $entry['note'] = $note;
+                    }
+                }
+                $result[] = $entry;
+
+                continue;
+            }
+
+            if ($field !== 'name' && array_key_exists('separator', $item)) {
+                if ($item['separator'] !== true) {
+                    throw new VaultException('Layout contains an invalid separator.');
+                }
+                $unknown = $unknown || array_diff(array_keys($item), ['separator']) !== [];
+                $result[] = ['separator' => true];
+
+                continue;
             }
 
             if ($field !== 'name' && array_key_exists('key', $item)) {
@@ -153,9 +190,11 @@ final readonly class Layout
             foreach ($section['items'] as $item) {
                 if (isset($item['key'])) {
                     $positions[$item['key']] = ['section' => $section['name'], 'subsection' => null, 'description' => $item['description'] ?? null];
-                } else {
+                } elseif (isset($item['group'])) {
                     foreach ($item['items'] as $entry) {
-                        $positions[$entry['key']] = ['section' => $section['name'], 'subsection' => $item['group'], 'description' => $entry['description'] ?? null];
+                        if (isset($entry['key'])) {
+                            $positions[$entry['key']] = ['section' => $section['name'], 'subsection' => $item['group'], 'description' => $entry['description'] ?? null];
+                        }
                     }
                 }
             }
