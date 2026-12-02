@@ -337,65 +337,271 @@
     layoutEdit('Describe ' + row.name, { kind: 'describe', target: 'key:' + row.name, was: row.description || '', value: raw }, !batch, batch || projectedLayout());
   }
 
-  function openLayout(row = null) {
-    const tree = projectedLayout();
-    const index = indexTree(tree);
-    const entry = row && index.get('key:' + row.name);
-    const groups = [...index.values()].filter(({ node }) => node.items && node !== tree);
-    const destination = el('select', { 'aria-label': 'Destination' }, groups.map(({ node, parent }) =>
-      el('option', { value: node.id, text: node.name ?? (parent.name + ' / ' + node.group) })));
-    if (entry) destination.value = entry.parent.id;
-    const current = () => index.get(destination.value)?.node;
-    const before = el('select', { 'aria-label': 'Position' });
-    const refresh = () => before.replaceChildren(el('option', { value: '', text: 'At the end' }),
-      ...(current()?.items || []).filter((n) => n !== entry?.node).map((n) => el('option', { value: n.id, text: 'Before ' + (n.key ?? n.group) })));
-    refresh();
-    destination.addEventListener('change', refresh);
-    const again = () => openLayout(row && allRows().find((r) => r.name === row.name));
-    const action = (label, fn) => el('button', { type: 'button', text: label, on: { click: () => { fn(); again(); } } });
-    const controls = [action('New section', () => createGroup(tree, groupName(window.prompt('Section name'))))];
-    if (groups.length) {
-      controls.push(destination);
-      if (row) {
-        controls.push(before, action('Move here', () => moveItem(entry?.node || { id: 'key:' + row.name, key: row.name }, entry?.parent, current(), before.value || null)));
-        if (entry) controls.push(action('Unassign', () => removeItem(entry.node, entry.parent)));
+  let layoutField = null;
+  let layoutDrag = null;
+
+  function inlineLayoutField(id, initial, label, commit, className = '') {
+    const input = el('input', { type: 'text', value: initial, 'aria-label': label, autocomplete: 'off', class: 'layout-input' });
+    const cancel = () => finishLayoutField(id);
+    const form = el('form', { class: 'layout-inline ' + className, on: {
+      submit: (event) => {
+        event.preventDefault();
+        if (event.isComposing) return;
+        if (commit(input.value) !== false) finishLayoutField(id);
+      },
+      keydown: (event) => {
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel(); }
+        if (event.key === 'Enter' && (event.isComposing || event.keyCode === 229)) event.preventDefault();
+      },
+    } }, [input, el('button', { type: 'submit', text: 'Save', 'aria-label': 'Save ' + label }), el('button', { type: 'button', text: 'Cancel', on: { click: cancel } })]);
+    if (document.querySelector('#modal').open) queueMicrotask(() => input.focus());
+    else focusTarget = input;
+    return form;
+  }
+
+  function finishLayoutField(id) {
+    layoutField = null;
+    render();
+    for (const control of document.querySelectorAll('[data-layout-field]')) {
+      if (control.dataset.layoutField === id && control.getClientRects().length) { control.focus(); break; }
+    }
+  }
+
+  function startLayoutField(id) {
+    layoutField = id;
+    state.editing = null;
+    render();
+  }
+
+  function layoutGroups(tree) {
+    return [...indexTree(tree).values()].filter(({ node }) => node.items && node !== tree);
+  }
+
+  function destinationLabel(node, parent) {
+    return node.name ?? (parent.name + ' / ' + node.group);
+  }
+
+  function descriptionControl(row, text, hint, compact) {
+    const className = compact ? 'compact-description' : 'description-text';
+    if (!state.matrix.layout?.writable) return el('span', { class: className, text, title: text });
+    const id = 'description:' + row.name;
+    const compactView = matchMedia('(max-width: 1099px)').matches;
+    if (layoutField === id && compact === compactView) {
+      return inlineLayoutField(id, row.description || '', 'Description of ' + row.name, (raw) => {
+        if (!validDescription(raw)) {
+          toast('Enter a valid single-line description of up to 500 characters.', true);
+          return false;
+        }
+        const tree = projectedLayout();
+        if (!indexTree(tree).has('key:' + row.name)) {
+          if (!raw) return true;
+          const selector = document.querySelector('[data-description-destination]');
+          let target = selector?.value;
+          if (!target) {
+            const section = groupName(document.querySelector('[data-description-section]')?.value ?? '');
+            if (!section) return false;
+            target = createGroup(tree, section, row.isNew ? row.name : null);
+          }
+          if (!target || !layoutEdit('Assign ' + row.name, { kind: 'move', target: 'key:' + row.name, key: row.name, to: target }, false)) return false;
+        }
+        describeRow(row, raw);
+        return true;
+      }, className + ' description-editor');
+    }
+    return el('button', {
+      type: 'button', class: className + ' layout-edit-text' + (hint ? ' hint' : ''),
+      'data-layout-field': id, 'aria-label': 'Edit description of ' + row.name, title: text || 'Edit description', text: text || '+ Description',
+      on: { click: () => startLayoutField(id) },
+    });
+  }
+
+  function appendDescriptionDestination(control, row) {
+    if (!control.classList.contains('description-editor') || row.section) return;
+    const groups = layoutGroups(projectedLayout());
+    const nodes = groups.length
+      ? [el('select', { 'data-description-destination': '', 'aria-label': 'Assign to group' }, groups.map(({ node, parent }) =>
+          el('option', { value: node.id, text: destinationLabel(node, parent) }))) ]
+      : [el('input', { type: 'text', 'data-description-section': '', placeholder: 'New section name', 'aria-label': 'Section name' })];
+    control.insertBefore(nodes[0], control.children[1]);
+  }
+
+  function groupHeadingLabel(title, target) {
+    if (!state.matrix.layout?.writable || !target) return el('span', { text: title });
+    const id = 'rename:' + target;
+    if (layoutField !== id) return el('button', { type: 'button', class: 'layout-edit-text layout-heading-label',
+      'data-layout-field': id, text: title, title: 'Rename ' + title, 'aria-label': 'Rename ' + title,
+      on: { click: () => startLayoutField(id) } });
+    return inlineLayoutField(id, title, 'Name of ' + title, (raw) => renameGroup(target, raw));
+  }
+
+  function renameGroup(target, raw) {
+    const value = groupName(raw);
+    const entry = indexTree(projectedLayout()).get(target);
+    if (!value || !entry) return false;
+    const was = entry.node.name ?? entry.node.group;
+    if (value === was) return true;
+    const selected = state.tab === was && !!entry.node.name;
+    if (!layoutEdit('Rename ' + was, { kind: 'rename', target, value }, false)) return false;
+    if (selected) state.tab = value;
+    return true;
+  }
+
+  function shiftGroup(target, delta) {
+    const entry = indexTree(projectedLayout()).get(target);
+    if (!entry?.parent) return;
+    const { node, parent } = entry;
+    const at = parent.items.indexOf(node);
+    const other = at + delta;
+    if (other < 0 || other >= parent.items.length) return;
+    moveItem(node, parent, parent, parent.items[delta < 0 ? other : other + 1]?.id ?? null);
+  }
+
+  function groupHeadingActions(title, target, depth) {
+    if (!state.matrix.layout?.writable || !target) return [];
+    const entry = indexTree(projectedLayout()).get(target);
+    if (!entry) return [];
+    const actions = [];
+    if (depth === 1) {
+      const id = 'subsection:' + target;
+      if (layoutField === id) {
+        actions.push(inlineLayoutField(id, '', 'New subsection of ' + title, (raw) => !!createGroup(entry.node, groupName(raw))));
       } else {
-        controls.push(action('New subsection', () => {
-          const node = current();
-          createGroup(node.name ? node : index.get(node.id).parent, groupName(window.prompt('Subsection name')));
-        }), action('Rename', () => {
-          const node = current(), was = node.name ?? node.group;
-          const value = groupName(window.prompt('Group name', was));
-          if (value && value !== was) layoutEdit('Rename ' + was, { kind: 'rename', target: node.id, was, value });
-        }));
-        for (const [label, delta] of [['Move earlier', -1], ['Move later', 1]]) controls.push(action(label, () => {
-          const node = current(), parent = index.get(node.id).parent;
-          const pos = parent.items.indexOf(node), target = pos + delta;
-          if (target >= 0 && target < parent.items.length) moveItem(node, parent, parent, parent.items[delta < 0 ? target : target + 1]?.id ?? null);
-        }));
-        controls.push(action('Remove empty group', () => removeItem(current(), index.get(current().id).parent)));
+        actions.push(btn('+ Subsection', 'Add subsection to ' + title, () => startLayoutField(id)));
       }
     }
-    if (row && entry) {
-      controls.push(action('Edit description', () => describeRow(row, window.prompt('Variable description', row.description || ''))));
-      if (row.descriptionHint) controls.push(action('Copy cell comment to description', () => describeRow(row, row.descriptionHint)));
+    if (!entry.node.items.length) actions.push(btn('Remove empty group', 'Remove empty group ' + title, () => removeItem(entry.node, entry.parent)));
+    if (entry.parent.items.length > 1) {
+      const earlier = btn('←', 'Move ' + title + ' earlier', () => shiftGroup(target, -1));
+      const later = btn('→', 'Move ' + title + ' later', () => shiftGroup(target, 1));
+      earlier.disabled = entry.parent.items[0] === entry.node;
+      later.disabled = entry.parent.items.at(-1) === entry.node;
+      actions.push(earlier, later);
     }
-    if (!row) {
-      controls.push(action('Copy comments to empty descriptions', () => {
+    return actions;
+  }
+
+  function dragSource(element, kind, id) {
+    if (!state.matrix.layout?.writable || !id) return;
+    element.draggable = true;
+    element.classList.add('layout-drag');
+    element.addEventListener('dragstart', (event) => {
+      layoutDrag = { kind, id };
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', id);
+    });
+    element.addEventListener('dragend', () => { layoutDrag = null; });
+  }
+
+  function dropLayoutTarget(element, target, before = null, sectionTab = false) {
+    if (!state.matrix.layout?.writable || !target) return;
+    const compatible = () => layoutDrag && layoutDrag.id !== target && layoutDrag.id !== before &&
+      (layoutDrag.kind === 'key' || sectionTab && layoutDrag.kind === 'section');
+    element.addEventListener('dragover', (event) => {
+      if (!compatible()) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      element.classList.add('layout-drop');
+    });
+    element.addEventListener('dragleave', (event) => {
+      if (!element.contains(event.relatedTarget)) element.classList.remove('layout-drop');
+    });
+    element.addEventListener('drop', (event) => {
+      element.classList.remove('layout-drop');
+      if (!compatible()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const { kind, id } = layoutDrag;
+      layoutDrag = null;
+      const tree = projectedLayout();
+      const index = indexTree(tree);
+      const entry = index.get(id);
+      if (kind === 'section') {
+        const bounds = element.getBoundingClientRect();
+        const targetIndex = tree.items.findIndex((item) => item.id === target);
+        const after = event.clientX > bounds.left + bounds.width / 2;
+        const anchor = after ? tree.items[targetIndex + 1]?.id ?? null : target;
+        if (entry && anchor !== id) moveItem(entry.node, entry.parent, tree, anchor);
+      } else {
+        const destination = index.get(target)?.node;
+        if (destination) moveItem(entry?.node || { id, key: id.slice(4) }, entry?.parent, destination, before);
+      }
+    });
+  }
+
+  function openMove(row) {
+    const tree = projectedLayout();
+    const index = indexTree(tree);
+    const entry = index.get('key:' + row.name);
+    const groups = layoutGroups(tree);
+    const destination = el('select', { 'aria-label': 'Destination group' }, groups.map(({ node, parent }) =>
+      el('option', { value: node.id, text: destinationLabel(node, parent) })));
+    if (entry) destination.value = entry.parent.id;
+    const before = el('select', { 'aria-label': 'Position in group' });
+    const refresh = () => before.replaceChildren(el('option', { value: '', text: 'At the end' }),
+      ...(index.get(destination.value)?.node.items || []).filter((n) => n !== entry?.node).map((n) =>
+        el('option', { value: n.id, text: 'Before ' + (n.key ?? n.group) })));
+    refresh();
+    destination.addEventListener('change', refresh);
+    function finish() {
+      $('modal').close();
+      for (const node of document.querySelectorAll('th.name')) {
+        if (node.title === row.name) { node.querySelector('.menu-trigger')?.focus(); break; }
+      }
+    }
+    const nodes = [];
+    if (groups.length) {
+      const form = el('form', { class: 'sec-form', on: { submit: (event) => {
+        event.preventDefault();
+        const group = index.get(destination.value)?.node;
+        if (group && moveItem(entry?.node || { id: 'key:' + row.name, key: row.name }, entry?.parent, group, before.value || null)) finish();
+      } } }, [el('label', {}, ['Destination', destination]), el('label', {}, ['Position', before]),
+        el('button', { type: 'submit', text: 'Queue move' })]);
+      nodes.push(form);
+    } else {
+      nodes.push(el('p', { text: 'Create a section before moving this variable.' }),
+        btn('Manage layout', 'Open layout management', () => openLayout()));
+    }
+    if (entry) nodes.push(btn('Unassign variable', 'Remove ' + row.name + ' from its group', () => {
+      removeItem(entry.node, entry.parent);
+      finish();
+    }));
+    setModal('Move ' + row.name, nodes);
+    if (groups.length) destination.focus();
+  }
+
+  function openLayout() {
+    if (!state.matrix.layout?.writable) {
+      openSections();
+      return;
+    }
+    const title = el('input', { type: 'text', autocomplete: 'off', 'aria-label': 'New section name' });
+    const add = el('form', { class: 'sec-form', on: { submit: (event) => {
+      event.preventDefault();
+      const value = groupName(title.value);
+      if (createGroup(projectedLayout(), value)) {
+        state.tab = value;
+        $('modal').close();
+        render();
+      }
+    } } }, [el('label', {}, ['Section name', title]), el('button', { type: 'submit', text: 'Add section' })]);
+    const nodes = [
+      add,
+      btn('Copy comments to empty descriptions', 'Copy comments that fit on one line', () => {
         const draft = projectedLayout();
         let skipped = 0;
-        for (const r of allRows()) {
-          if (!r.section || r.description || !r.descriptionHint) continue;
-          if (validDescription(r.descriptionHint)) describeRow(r, r.descriptionHint, draft);
+        for (const row of allRows()) {
+          if (!row.section || row.description || !row.descriptionHint) continue;
+          if (validDescription(row.descriptionHint)) describeRow(row, row.descriptionHint, draft);
           else skipped++;
         }
         if (skipped) toast('Skipped ' + skipped + ' comment(s) that are invalid as descriptions.', true);
         render();
-      }));
-      controls.push(el('button', { text: 'Advanced: layer file headers', on: { click: openSections } }));
-      if (hasCommentedCandidates()) controls.push(commentedCandidatesButton());
-    }
-    setModal(row ? 'Layout · ' + row.name : 'Vault layout', [el('div', { class: 'layout-controls' }, controls)]);
+      }),
+      btn('Advanced: layer file headers', 'Manage physical headers per layer', openSections),
+    ];
+    if (hasCommentedCandidates()) nodes.push(commentedCandidatesButton());
+    setModal('Vault layout', nodes);
+    title.focus();
   }
 
   function allRows(changes = state.queue) {
@@ -1160,9 +1366,14 @@
     if (unassigned) tabGroups.push({ title: 'Unassigned', section: null });
     tabs.replaceChildren(...tabGroups.map((group) => {
       const count = group.section === ALL_SECTIONS ? rows.length : matching(group.section).length;
-      return el('button', { type: 'button', text: group.title + ' (' + count + ')', 'aria-pressed': String(tab === group.section),
+      const button = el('button', { type: 'button', text: group.title + ' (' + count + ')', 'aria-pressed': String(tab === group.section),
         title: filtering ? 'Clear filters to choose a section' : undefined, disabled: filtering,
         on: { click: () => { state.tab = group.section; renderGrid(); } } });
+      if (!filtering && group.target) {
+        dragSource(button, 'section', group.target);
+        dropLayoutTarget(button, group.target, null, true);
+      }
+      return button;
     }));
 
     const colspan = cols.length + 2;
@@ -1206,7 +1417,10 @@
 
   function renderGroupHeader(title, depth, target, colspan) {
     return el('tr', { class: depth === 1 ? 'section' : 'subsection' },
-      [el('th', { colspan, scope: 'colgroup' }, [el('span', { class: 'group-label', text: title })])]);
+      [el('th', { colspan, scope: 'colgroup' }, [el('span', { class: 'group-label' }, [
+        groupHeadingLabel(title, target),
+        el('span', { class: 'layout-heading-actions' }, groupHeadingActions(title, target, depth)),
+      ])])]);
   }
 
   function appendGroupAction(row, target, label) {
@@ -1217,8 +1431,14 @@
       cell.append(controls);
     }
     const title = 'Add variable to ' + label;
-    controls.append(el('button', { type: 'button', class: 'link group-add', title, 'aria-label': title, text: '+',
-      on: { click: () => openAddVariable(target) } }));
+    const add = el('button', { type: 'button', class: 'link group-add', title, 'aria-label': title, text: '+',
+      on: { click: () => openAddVariable(target) } });
+    if (target && state.matrix.layout?.writable) {
+      add.classList.add('layout-end-target');
+      add.title = title + ' or drop a variable at the end';
+      dropLayoutTarget(add, target);
+    }
+    controls.append(add);
   }
 
   function parkingOp(col, row) {
@@ -1292,15 +1512,28 @@
         for (const col of targets) layerAction(op, col, row);
       }));
     }
-    if (state.matrix.layout?.writable) options.push(btn('Layout…', 'Move variable or edit description', () => openLayout(row)));
-    const line = el('div', { class: 'name-line' }, [el('span', { class: 'key-name', text: row.name })]);
+    if (state.matrix.layout?.writable) {
+      options.push(btn('Move to…', 'Move ' + row.name + ' to another group or position', () => openMove(row)));
+      options.push(btn('Edit description', 'Edit description of ' + row.name, () => startLayoutField('description:' + row.name)));
+      if (row.section && row.descriptionHint) options.push(btn('Copy cell comment', 'Copy cell comment to description', () => describeRow(row, row.descriptionHint)));
+    }
+    const key = el('span', { class: 'key-name', text: row.name });
+    const keyId = 'key:' + row.name;
+    dragSource(key, 'key', keyId);
+    const target = indexTree(projectedLayout()).get(keyId)?.parent?.id;
+    if (target) dropLayoutTarget(tr, target, keyId);
+    const line = el('div', { class: 'name-line' }, [key]);
     if (options.length) line.append(actionMenu('Actions for ' + row.name, options));
     name.append(line);
     if (state.matrix.columns.some((col) => projectedOwn(col, row).disabled) && !state.matrix.columns.some((col) => projectedOwn(col, row).active)) tr.classList.add('all-disabled');
     const hint = row.descriptionHint && !row.description ? row.descriptionHint + ' (from ' + (columnById(row.descriptionHintColumn)?.file || row.descriptionHintColumn) + ')' : '';
     const description = row.description || hint || '';
-    name.append(el('span', { class: 'compact-description' + (hint ? ' hint' : ''), text: description, title: description }));
-    tr.append(el('td', { class: 'description' + (hint ? ' hint' : ''), title: description }, [el('span', { class: 'description-text', text: description })]), name);
+    const compact = descriptionControl(row, description, hint, true);
+    const full = descriptionControl(row, description, hint, false);
+    appendDescriptionDestination(compact, row);
+    appendDescriptionDestination(full, row);
+    name.append(compact);
+    tr.append(el('td', { class: 'description' + (hint ? ' hint' : ''), title: description }, [full]), name);
     for (const col of state.matrix.columns) tr.append(renderCell(col, row));
     return tr;
   }
