@@ -104,13 +104,13 @@ it('edits variable comments through the comment op without inventing html', func
     expect($js)->toContain("op: 'comment'")
         ->and($js)->toContain('out.comment = c.comment')
         ->and($js)->toContain("kind === 'comment'")
-        ->and($js)->toContain("maxlength: '2000'")
-        ->and($js)->toContain("'Edit comment'")
+        ->and($js)->toContain("maxlength: '500'")
+        ->and($js)->toContain("'Edit layer note'")
         ->and($js)->toContain("'Inherited from '")
         ->and($js)->toContain('cell-comment')
         ->and($js)->toContain('function normaliseComment(')
         ->and($js)->toContain('text === normaliseComment(baseComment(col, row))')
-        ->and($js)->toContain('e.ctrlKey || e.metaKey')
+        ->and($js)->toContain('event.ctrlKey || event.metaKey')
         // value ops collapse among themselves, comments do not
         ->and($js)->toContain('activeChange(first) && activeChange(second)')
         // the old name tooltip built from row.comments is gone

@@ -131,7 +131,7 @@ dialog h2 { margin: 0; padding: 10px 14px; font-size: 15px; border-bottom: 1px s
 .cell-row-comment, .cell-comment-row .cell-comment { margin-top: 0; }
 .cell-comment.inherited-comment { color: var(--inherit); font-style: italic; opacity: .85; }
 .cell-comment.removed { text-decoration: line-through; color: var(--danger); }
-textarea.comment-input { flex: 1 1 100%; min-width: 160px; font: 12px var(--mono); resize: vertical; }
+textarea.comment-input, input.comment-input { flex: 1 1 100%; min-width: 160px; font: 12px var(--mono); resize: vertical; }
 .key-dialog { width: min(560px, 94vw); }
 .key-status { margin: 0 0 6px; }
 .key-input:empty { display: none; }
@@ -272,7 +272,7 @@ td:hover .menu-trigger, th:hover .menu-trigger, .grid :focus-within > .action-me
 .tree-chevron { width: 1em; color: var(--muted); flex: none; }
 .tree-count { font-weight: normal; font-size: 11px; color: var(--muted); }
 .tree-label.key-name { font: 600 12px var(--mono); flex: none; max-width: 40%; }
-.tree-description { flex: 1; min-width: 0; display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font: 12px system-ui; }
+.tree-description { flex: 1; min-width: 0; display: block; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--muted); font: 12px system-ui; }
 .tree .compact-description { display: block; }
 .tree .layout-inline { flex: 1; }
 .tree-item mark { background: #ffe58a; color: #1d2330; border-radius: 2px; }
@@ -299,3 +299,29 @@ td:hover .menu-trigger, th:hover .menu-trigger, .grid :focus-within > .action-me
 .selection-status { min-width: 70px; }
 .skipped-notice { display: grid; gap: 4px; justify-items: start; padding: 6px 12px 8px; }
 .skipped-notice p, .skipped-notice ul { margin: 0; }
+
+/* notes (rendered Markdown), multi-line fields, the drift panel */
+.md p { margin: 2px 0; }
+.md ul, .md ol { margin: 2px 0; padding-left: 20px; }
+.md code, .note-line code { font: 11px var(--mono); background: var(--bg); padding: 0 3px; border-radius: 3px; }
+.md a, .note-line a { color: var(--accent); }
+.note-line { min-width: 0; max-width: 70ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 12px/1.4 system-ui; text-transform: none; letter-spacing: 0; font-weight: normal; }
+.note-toggle, .note-edit { flex: none; font: 11px/1.4 system-ui; text-transform: none; letter-spacing: 0; font-weight: normal; }
+.grid tr.section th .group-head { max-width: min(100ch, 90vw); }
+.group-note-block { position: sticky; left: 8px; max-width: min(80ch, 90vw); padding: 2px 0 4px; font: 12px/1.4 system-ui; text-transform: none; letter-spacing: 0; font-weight: normal; color: var(--text); }
+.tree-item { flex-wrap: wrap; }
+.tree-item .note-line { flex: 0 1 auto; }
+.tree-note-block { flex: 1 0 100%; padding: 0 0 2px 1.6em; font: 12px/1.4 system-ui; font-weight: normal; cursor: auto; color: var(--text); }
+.layout-textarea { resize: vertical; font: 12px/1.4 var(--mono); min-height: 1lh; }
+.layout-textarea-form { align-items: flex-start; }
+.layout-textarea-form .layout-textarea { flex: 1 1 24ch; }
+.layout-textarea-form .field-error, .layout-textarea-form .field-hint { flex: 1 0 100%; margin: 0; font-size: 11px; }
+.note-editor .layout-textarea { font-size: 12px; }
+.grid .layout-textarea-form button { align-self: flex-start; }
+.drift-panel { border-bottom: 1px solid var(--line); background: var(--bg); padding: 4px 10px; font-size: 12px; }
+.drift-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.drift-toggle { border: 0; background: transparent; padding: 0; color: var(--text); font-weight: 600; }
+.drift-details { padding: 2px 0 2px 14px; }
+.drift-list { margin: 2px 0; padding-left: 18px; max-height: 8em; overflow: auto; }
+.drift-import-list ul { margin: 2px 0; padding-left: 18px; max-height: 8em; overflow: auto; }
+.files-summary { margin: 4px 0; font: 12px var(--mono); overflow-wrap: anywhere; }

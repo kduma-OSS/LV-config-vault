@@ -240,6 +240,11 @@ export async function beginDrag(page, fromSelector) {
       await page.mouse.up();
     },
     async cancel() {
+      // End the intercepted drag in Chrome too (dragCancel, as after Escape): otherwise its native edge autoscroll
+      // keeps running. Then fire the dragend the page would get.
+      const client = await page.createCDPSession();
+      await client.send('Input.dispatchDragEvent', { type: 'dragCancel', x: start.x, y: start.y, data }).catch(() => {});
+      await client.detach();
       await page.evaluate((from) => document.querySelector(from)?.dispatchEvent(new DragEvent('dragend', { bubbles: true })), fromSelector);
       await page.mouse.up();
     },

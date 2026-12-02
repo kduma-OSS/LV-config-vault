@@ -49,13 +49,13 @@ test('a header Add variable names its group and opens the field at the end of th
     assert.equal(rows[at + 1], 'H Bounce');
     assert.equal(await active(page), 'New variable in Mail / Delivery');
 
-    // a section: after its last subsection
+    // a section: at the end of its own keys, before its first subsection (Mail has none of its own)
     await page.keyboard.press('Escape');
     await openField(page, 'Mail');
     rows = await sequence(page);
     const end = rows.indexOf('FIELD');
-    assert.match(rows[end - 1], /^R DIGEST_/);
-    assert.equal(rows[end + 1], 'H Storage');
+    assert.equal(rows[end - 1], 'H Mail');
+    assert.equal(rows[end + 1], 'H Delivery');
   });
 });
 
@@ -76,16 +76,18 @@ test('Enter creates the draft where the field was and focuses its first editable
   });
 });
 
-test('a section field ends after the last subsection and the first visible layer is used', { skip }, async () => {
+test('a section field ends its own keys, before the first subsection, and the first visible layer is used', { skip }, async () => {
   await withEditor(largeVault, size, async ({ page }) => {
     await hideLayer(page, 'default.env');
     await tab(page, 'Billing');
     await openField(page, 'Billing');
     const rows = await sequence(page);
-    assert.equal(rows[rows.indexOf('FIELD') - 1], 'R REFUNDS_REGION'); // the last variable of the last subsection
+    assert.equal(rows[rows.indexOf('FIELD') - 1], 'R BILLING_TAX_MODE'); // the last of the section's own keys
+    assert.equal(rows[rows.indexOf('FIELD') + 1], 'H Gateway');
     await typeAndEnter(page, 'Billing', 'BILLING_NEW');
     const rowsAfter = await sequence(page);
-    assert.equal(rowsAfter.at(rowsAfter.indexOf('R REFUNDS_REGION') + 1), 'R BILLING_NEW');
+    assert.equal(rowsAfter.at(rowsAfter.indexOf('R BILLING_TAX_MODE') + 1), 'R BILLING_NEW');
+    assert.equal(rowsAfter.at(rowsAfter.indexOf('R BILLING_NEW') + 1), 'H Gateway');
     const cell = await activeCell(page);
     assert.equal(cell.name, 'BILLING_NEW');
     assert.notEqual(cell.col, 'default');

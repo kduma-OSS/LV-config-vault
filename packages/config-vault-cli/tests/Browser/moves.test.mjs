@@ -300,6 +300,13 @@ test('Move to… from a row menu moves the selection or just that row', { skip }
   });
 });
 
+/** Saves a multi-line field (Enter adds a line, Ctrl+Enter saves). */
+async function saveField(page) {
+  await page.keyboard.down('Control');
+  await page.keyboard.press('Enter');
+  await page.keyboard.up('Control');
+}
+
 // ---------- undo ----------
 test('Undo after a later description edit of a moved key keeps the description', { skip }, async () => {
   await withEditor(largeVault, size, async ({ page }) => {
@@ -309,9 +316,9 @@ test('Undo after a later description edit of a moved key keeps the description',
     await moveSelected(page, 'Mail / Digest', 'DIGEST_PORT');
     await expand(page, 'Digest');
     await page.click(itemSel('key:GATEWAY_PORT') + ' button[aria-label="Edit description of GATEWAY_PORT"]');
-    await page.$eval('input[aria-label="Description of GATEWAY_PORT"]', (n) => n.select());
-    await page.type('input[aria-label="Description of GATEWAY_PORT"]', 'Port of the payment gateway');
-    await page.keyboard.press('Enter');
+    await page.$eval('textarea[aria-label="Description of GATEWAY_PORT"]', (n) => n.select());
+    await page.type('textarea[aria-label="Description of GATEWAY_PORT"]', 'Port of the payment gateway');
+    await saveField(page);
     assert.deepEqual(await queueNames(page), ['Move 3 variables to Mail / Digest', 'Describe GATEWAY_PORT']);
 
     await undoEntry(page, 0);
@@ -676,21 +683,28 @@ test('the tree scrolls while a drag rests near its edge', { skip }, async () => 
   await withEditor(largeVault, size, async ({ page }) => {
     await setView(page, 'structure');
     await page.click('#expand-all');
+    // Count the page's own scrollTop writes: headless Chrome also autoscrolls natively during an intercepted drag,
+    // so the scroll position alone cannot tell whether the editor scrolls and stops.
+    await page.evaluate(() => {
+      const tree = document.querySelector('#structure-tree');
+      const native = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+      window.__treeWrites = { down: 0, up: 0 };
+      Object.defineProperty(tree, 'scrollTop', { configurable: true, get() { return native.get.call(this); },
+        set(value) { window.__treeWrites[value > native.get.call(this) ? 'down' : 'up']++; native.set.call(this, value); } });
+    });
+    const writes = () => page.evaluate(() => ({ ...window.__treeWrites }));
     const drag = await beginDrag(page, itemSel('key:BILLING_CURRENCY'));
     const box = await page.$eval('#structure-tree', (n) => { const r = n.getBoundingClientRect(); return { x: r.x + 200, bottom: r.bottom, top: r.top }; });
-    const scroll = () => page.$eval('#structure-tree', (n) => n.scrollTop);
-    assert.equal(await scroll(), 0);
     await drag.moveTo({ x: box.x, y: box.bottom - 10 });
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    const down = await scroll();
-    assert.ok(down > 100, 'scrolled down: ' + down);
+    await page.waitForFunction(() => window.__treeWrites.down > 5, { timeout: 5000 }).catch(() => {});
+    assert.ok((await writes()).down > 5, 'the editor scrolls down near the bottom edge');
     await drag.moveTo({ x: box.x, y: box.top + 10 });
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    assert.ok(await scroll() < down, 'scrolled back up');
+    await page.waitForFunction(() => window.__treeWrites.up > 5, { timeout: 5000 }).catch(() => {});
+    assert.ok((await writes()).up > 5, 'the editor scrolls up near the top edge');
     await drag.cancel();
-    const rest = await scroll();
+    const rest = await writes();
     await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.equal(await scroll(), rest, 'the scrolling stops with the drag');
+    assert.deepEqual(await writes(), rest, 'the editor stops scrolling with the drag');
   });
 });
 
@@ -814,9 +828,9 @@ test('the Variables view no longer edits groups, but still edits descriptions an
     assert.equal(await page.$$eval('button.group-add', (n) => n.filter((b) => b.textContent === '+').length), 0);
     // descriptions stay editable
     await page.evaluate(() => document.querySelector('td.description button[aria-label="Edit description of GATEWAY_PORT"]').click());
-    await page.$eval('input[aria-label="Description of GATEWAY_PORT"]', (n) => n.select());
-    await page.type('input[aria-label="Description of GATEWAY_PORT"]', 'Port');
-    await page.keyboard.press('Enter');
+    await page.$eval('textarea[aria-label="Description of GATEWAY_PORT"]', (n) => n.select());
+    await page.type('textarea[aria-label="Description of GATEWAY_PORT"]', 'Port');
+    await saveField(page);
     assert.deepEqual(await queueNames(page), ['Describe GATEWAY_PORT']);
     // Move to… for one variable
     await rowMenu(page, 'GATEWAY_HOST', 'Move to…');

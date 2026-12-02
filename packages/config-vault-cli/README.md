@@ -327,9 +327,18 @@ private key is sent to the browser.
   restart `config-vault edit` and open the new URL.
 
 Each cell can carry a **layer note**: the inline comment of its entry line (`KEY=value # note`), one line of public text that belongs to that layer only. Notes are shown
-under the value of each cell (inherited cells show the note of the layer they come from). The comment button of a cell edits its note; a new variable or a cell without its own
-value can take a note with its value. A note is public text: it is never encrypted. The **description** of a variable (the comment block directly above its entry, several lines
-allowed) is shared and kept identical in every layer; it is edited in the Structure view and the Variables row actions.
+under the value of each cell (inherited cells show the note of the layer they come from). The **Edit layer note** action of a cell edits it (one line of up to 500 characters; the ☰ marker and **Show comments** display it); a new variable or a cell without its
+own value can take a layer note with its value. A layer note is public text: it is never encrypted. The **description** of a variable (the comment block directly above its entry,
+up to 20 lines) is shared and kept identical in every layer. It is edited in a textarea (Enter adds a line, Ctrl/Cmd+Enter saves, Escape cancels) in the Structure view and the Variables
+row actions; the matrix shows its first line with an ellipsis and the whole text as a tooltip, Structure shows it whole as plain text. The limits are those of the server (`CommentText`: 20 lines,
+500 characters per line, 2000 in total; no banner-like or header-like lines, no `KEY=value` line in a description); a text over a limit is refused in the field with a message.
+
+**Notes of sections and subsections** are Markdown text of up to 20 lines, written under the header (banner) in every layer file that has that header and in `default.env`.
+In **Structure** every section and subsection row shows its note (rendered; collapsed to its first line with **more** / **less** when longer) and offers **Edit note** (the button and the row menu).
+The textarea saves with Ctrl/Cmd+Enter, Escape cancels, and the edit is queued as one change (`Note of Storage / Images changed`). In **Variables** the note appears in the group heading, collapsed to
+one muted line (the rows of the matrix do not move), with **more** to read it whole and **Edit note** to continue in Structure. The Markdown subset is: paragraphs separated by a blank line (line breaks inside a
+paragraph are spaces), `**bold**`, `*italic*` or `_italic_`, `` `code` ``, `-` / `*` bullet lists, `1.` numbered lists and `[text](link)` for web (`http`, `https`) and `mailto` links only (opened in a new tab with
+`rel="noreferrer noopener"`). Everything else, including HTML and links with another scheme such as `javascript:`, is shown as the plain text it is: the page builds the note from DOM nodes and never from markup.
 
 **The structure lives in the layer files.** There is no separate layout file: sections, subsections, their notes, the order of the keys and the descriptions are read from the
 headers (banners) and comments of `default.env` and the environment files, merged as described in the core package ("Structure in layer files"). Saving a structure change (a
@@ -351,7 +360,16 @@ The **Variables | Structure** switch in the toolbar changes the view of the same
 - **Groups.** **Add section** is in the toolbar; a group's `⋯` menu has **Rename**, **Add subsection** (sections only), **Remove empty group**, **Move up** and **Move down**. A read-only structure shows no checkboxes, drag handles or edit actions, only the tree, find and the reason.
 - **After a conflict.** Reloading replays the queued structure changes on the structure now on disk. A batch is replayed whole or skipped whole; a skipped batch is listed under the toolbar (and in the next preview) with the variable or group that no longer matches, until you dismiss it.
 
-A structure edit is saved into every layer file and the preview lists each file that changes. Value edits alone never move an existing key. After a conflict, reload and review the queued changes again. The editor reports edits whose targets or original fields changed. Physical layer headers remain available through the advanced file-header menu.
+**Ordering rule.** A section's own variables come before its subsections (the env format cannot express anything else). A variable moved or added into a section lands among those variables, before its first subsection:
+dropping on the section header means the end of the section's own variables, a drop line after the last row of a subsection means the end of that subsection, and the **Add variable** field of a section heading is shown after the section's own variables.
+
+**Drift and import panel.** When the layers disagree (`matrix.layout.drift`) or some legacy inline comments could become descriptions (`matrix.layout.inlineCandidates`), Structure shows a compact collapsible panel above the tree
+(hidden when there is nothing to report). It lists the warnings and offers **Synchronise all layers**, which queues a structure save of the structure shown (even with no other edit) so that every layer file is rewritten in the same
+order, with the same headers, notes and descriptions; the values do not change. If a key has the same inline comment (`KEY=value # text`) in every layer that has one and no description yet, **Import N inline comments as descriptions**
+queues one change (`Import 12 descriptions`, one Undo) that moves each comment above its key as the shared description in every layer and drops the identical inline copies; a different inline comment in some layer stays a layer note. The list
+of keys is in the panel. Variables that belong to no group cannot take a description: put them in a group first.
+
+A structure edit is saved into every layer file and the preview lists each file that changes (a line above the diffs names them). Value edits alone never move an existing key. After a conflict, reload and review the queued changes again. The editor reports edits whose targets or original fields changed. Physical layer headers remain available through the advanced file-header menu.
 
 A parked value appears alongside the effective inherited, missing or active value. Use the selected layer’s conversion action for a regular `# KEY=value` comment. Conversion candidates appear in the layer picker and become matrix and CSV rows after conversion if the key has no other definition. Layer actions enable, disable or remove the parked assignment, convert a commented assignment, or set a literal `null`. The disabled filter includes rows whose only definitions are parked.
 

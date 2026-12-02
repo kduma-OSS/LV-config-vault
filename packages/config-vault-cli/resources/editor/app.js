@@ -245,6 +245,21 @@
         if (check && (node.description || '') !== edit.was) return failure('changed', 'the description of ' + label(edit.target) + ' changed', { key: node.key, target: edit.target });
         if (edit.value) node.description = edit.value; else delete node.description;
         return SUCCESS;
+      case 'note':
+        if (!node?.items || node === tree) return gone(edit.target);
+        if (check && (node.note || '') !== edit.was) return failure('changed', 'the note of ' + label(edit.target) + ' changed', { target: edit.target });
+        if (edit.value) node.note = edit.value; else delete node.note;
+        return SUCCESS;
+      case 'sync': // changes nothing in the tree: it only makes the save write the structure into every layer
+        return SUCCESS;
+      case 'import': // legacy inline comments become shared descriptions: one entry, many keys
+        for (const item of edit.items) {
+          const key = index.get(item.target)?.node;
+          if (!key) return failure('missing', label(item.target) + ' no longer exists', { target: item.target });
+          if (check && (key.description || '') !== item.was) return failure('changed', 'the description of ' + label(item.target) + ' changed', { key: key.key, target: item.target });
+        }
+        for (const item of edit.items) index.get(item.target).node.description = item.value;
+        return SUCCESS;
       case 'remove':
         if (!node) return gone(edit.target);
         if (check && parent.id !== edit.from) return failure('moved', label(edit.target) + ' is no longer in "' + label(edit.from) + '"', { target: edit.target });
@@ -288,7 +303,12 @@
         found.forEach((item, at) => {
           if (item) index.get(edit.moves[at].target).parent.items.splice(index.get(edit.moves[at].target).parent.items.indexOf(item), 1);
         });
-        const offset = anchor ? destination.items.findIndex((n) => n.id === anchor) : destination.items.length;
+        let offset = anchor ? destination.items.findIndex((n) => n.id === anchor) : destination.items.length;
+        // a key lands among the section's own keys: never behind a subsection
+        if (destination.name !== undefined && destination !== tree && edit.moves.every((move) => move.key)) {
+          const first = destination.items.findIndex((n) => n.group !== undefined);
+          if (first >= 0 && offset > first) offset = first;
+        }
         destination.items.splice(offset, 0, ...edit.moves.map((move, at) => found[at] ?? { id: move.target, key: move.key }));
         return SUCCESS;
       }
@@ -316,7 +336,9 @@
     const ids = [edit.to, edit.before, edit.target, edit.from, ...(edit.moves || []).flatMap((move) => [move.target, move.from])];
     const labels = { ...edit.labels };
     for (const id of ids) if (id && !id.startsWith('key:') && index.has(id)) labels[id] = groupPath(index, id);
-    const expected = { ...edit, labels, was: edit.kind === 'rename' ? node?.name ?? node?.group : node?.description || '' };
+    const was = edit.kind === 'rename' ? node?.name ?? node?.group : edit.kind === 'note' ? node?.note || '' : node?.description || '';
+    const expected = { ...edit, labels, was };
+    if (edit.kind === 'import') expected.items = edit.items.map((item) => ({ ...item, was: index.get(item.target)?.node.description || '' }));
     if (edit.kind !== 'move') return expected;
     delete expected.was;
     expected.moves = edit.moves.map((move) => {
@@ -418,6 +440,11 @@
       const at = destination.items.findIndex((n) => n.id === anchor);
       anchor = destination.items.slice(at + 1).find((n) => !moved.has(n.id))?.id ?? null;
     }
+    // a key lands among the section's own keys, before its first subsection; a drop on the section header is the end of those keys
+    if (destination !== tree && destination.name !== undefined && unique.every((id) => id.startsWith('key:'))) {
+      const first = rest.find((n) => n.group !== undefined);
+      if (first && (anchor === null || destination.items.find((n) => n.id === anchor)?.group !== undefined)) anchor = first.id;
+    }
     const chain = anchor ? rest.slice(rest.findIndex((n) => n.id === anchor) + 1).map((n) => n.id).slice(0, 8) : [];
     const moves = unique.map((id) => ({ target: id, ...(index.has(id) && !index.get(id).node.key ? {} : { key: id.slice(4) }), from: index.get(id)?.parent?.id ?? null, position: null }));
     const labelOf = (id) => nodeLabel(index, id);
@@ -437,18 +464,128 @@
     });
   }
 
-  function validDescription(value) {
-    return Array.from(value).length <= 500 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value) && !/^ *== *.+? *== *$/.test(value);
+  // ---- texts: the limits of CommentText on the server (the server stays the judge, this only saves a round trip) ----
+  const BANNER_TITLE = /^#{3,}\s+(.+?)\s+#{3,}$/;
+  const inlineText = (suffix) => {
+    const text = suffix.trimStart().slice(1);
+    return (text.startsWith(' ') ? text.slice(1) : text).trimEnd();
+  };
+  const bannerLike = (line) => [line.trim(), inlineText(line.trim())].some((text) => /^#{3,}$/.test(text) || BANNER_TITLE.test(text));
+
+  // kind: 'note' | 'description' | 'layer note'. Returns a message (never the text itself) or null when the text is fine.
+  function textError(raw, kind) {
+    const text = normaliseComment(raw);
+    if (!text) return null;
+    const what = 'A ' + kind;
+    if (/[\x00-\x09\x0B-\x1F\x7F]/.test(text)) return what + ' must not contain control characters.';
+    if (/[\p{Cf}\u2028\u2029]/u.test(text)) return what + ' must not contain invisible formatting characters.';
+    const lines = text.split('\n');
+    if (kind === 'layer note' && lines.length > 1) return 'A layer note must fit on one line.';
+    if (lines.length > 20) return what + ' can have at most 20 lines.';
+    if (Array.from(text).length > 2000) return what + ' can have at most 2000 characters.';
+    for (const line of lines) {
+      if (Array.from(line).length > 500) return 'A line of a ' + kind + ' can have at most 500 characters.';
+      const shown = ('# ' + line).trimEnd();
+      if (/^#\s*==\s*([^\s=\-].*?)\s*==\s*$/.test(shown)) return 'A ' + kind + ' line must not look like a section header.';
+      if (bannerLike(shown) || bannerLike(line)) return 'A ' + kind + ' line must not look like a banner.';
+      if (/^#\s*--\s*([^\s=\-].*?)\s*--\s*$/.test(shown)) return 'A ' + kind + ' line must not look like a subsection header.';
+      if (kind === 'description') {
+        const assignment = /^\s*# ?(.*)$/s.exec(shown)?.[1];
+        const name = assignment === undefined ? null : /^\s*(?:export\s+)?([A-Za-z0-9_.]+)\s*=/.exec(assignment)?.[1];
+        if (name && NAME_RE.test(name)) return 'A description line must not look like a commented-out variable (KEY=value).';
+      }
+    }
+    return null;
   }
 
   function describeRow(row, raw, batch = null) {
     if (raw === null) return;
-    if (!validDescription(raw)) {
-      toast('Descriptions must fit on one line of up to 500 characters.', true);
-      return;
+    const error = textError(raw, 'description');
+    if (error) { toast(error, true); return; }
+    const text = normaliseComment(raw);
+    if (text === (row.description || '')) return;
+    layoutEdit('Describe ' + row.name, { kind: 'describe', target: 'key:' + row.name, was: row.description || '', value: text }, !batch, batch || projectedLayout());
+  }
+
+  // ---- Markdown subset: paragraphs, **bold**, *italic* / _italic_, `code`, - and 1. lists, [text](url) for web and mail links ----
+  // Built from el() and text nodes only: the text of a note can never become markup.
+  const LINK_SCHEME = new RegExp('^(https?|mailto):', 'i');
+  const INLINE_MD = /\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|(?<![\w*])\*(?![\s*])([^*]+?)\*(?![\w*])|(?<!\w)_([^_]+?)_(?!\w)/g;
+
+  function inlineMarkdown(text) {
+    const nodes = [];
+    let at = 0;
+    for (const match of text.matchAll(INLINE_MD)) {
+      if (match.index > at) nodes.push(text.slice(at, match.index));
+      at = match.index + match[0].length;
+      if (match[1] !== undefined) nodes.push(el('strong', {}, inlineMarkdown(match[1])));
+      else if (match[2] !== undefined) nodes.push(el('code', { text: match[2] }));
+      else if (match[3] !== undefined) {
+        nodes.push(LINK_SCHEME.test(match[4])
+          ? el('a', { href: match[4], rel: 'noreferrer noopener', target: '_blank' }, inlineMarkdown(match[3]))
+          : match[0]); // any other scheme stays plain text, as written
+      } else nodes.push(el('em', {}, inlineMarkdown(match[5] ?? match[6])));
     }
-    if (raw === (row.description || '')) return;
-    layoutEdit('Describe ' + row.name, { kind: 'describe', target: 'key:' + row.name, was: row.description || '', value: raw }, !batch, batch || projectedLayout());
+    if (at < text.length) nodes.push(text.slice(at));
+    return nodes;
+  }
+
+  function markdown(text) {
+    const root = el('div', { class: 'md' });
+    let paragraph = [];
+    let list = null;
+    const endParagraph = () => {
+      if (paragraph.length) root.append(el('p', {}, inlineMarkdown(paragraph.join(' '))));
+      paragraph = [];
+    };
+    for (const raw of String(text).split('\n')) {
+      const line = raw.trimEnd();
+      if (!line.trim()) { endParagraph(); list = null; continue; }
+      const bullet = /^\s*[-*]\s+(.*)$/.exec(line);
+      const numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+      if (bullet || numbered) {
+        endParagraph();
+        const tag = bullet ? 'ul' : 'ol';
+        if (list?.tagName.toLowerCase() !== tag) { list = el(tag); root.append(list); }
+        list.append(el('li', {}, inlineMarkdown((bullet ?? numbered)[1])));
+      } else if (list && /^\s+\S/.test(line)) {
+        list.lastChild.append(' ', ...inlineMarkdown(line.trim()));
+      } else {
+        list = null;
+        paragraph.push(line.trim());
+      }
+    }
+    endParagraph();
+    return root;
+  }
+
+  // The first line of a note without its list marker, as inline Markdown; `more` when the note goes on.
+  function noteSummary(note) {
+    const lines = note.split('\n').filter((line) => line.trim());
+    const first = (lines[0] ?? '').trim().replace(/^([-*]|\d+[.)])\s+/, '');
+    return { nodes: inlineMarkdown(first), more: lines.length > 1 };
+  }
+
+  const openNotes = new Set(); // ids of the groups whose note is shown whole (Variables and Structure)
+
+  function toggleNote(id) {
+    if (openNotes.has(id)) openNotes.delete(id); else openNotes.add(id);
+    render();
+    for (const control of document.querySelectorAll('[data-note-toggle]')) {
+      if (control.dataset.noteToggle === id && control.getClientRects().length) { control.focus(); return; }
+    }
+  }
+
+  function noteToggle(id, label) {
+    const open = openNotes.has(id);
+    return el('button', { type: 'button', class: 'link note-toggle', text: open ? 'less' : 'more', 'data-note-toggle': id,
+      'aria-expanded': String(open), 'aria-label': (open ? 'Show less of the note of ' : 'Show more of the note of ') + label, on: { click: () => toggleNote(id) } });
+  }
+
+  // The note of a group on one line: muted, with the toggle when there is more.
+  function noteLine(id, note, label) {
+    const summary = noteSummary(note);
+    return [openNotes.has(id) ? null : el('span', { class: 'note-line', title: note }, summary.nodes), summary.more ? noteToggle(id, label) : null];
   }
 
   let layoutField = null;
@@ -470,6 +607,40 @@
     } }, [input, el('button', { type: 'submit', text: 'Save', 'aria-label': 'Save ' + label }), el('button', { type: 'button', text: 'Cancel', on: { click: cancel } })]);
     if (document.querySelector('#modal').open) queueMicrotask(() => input.focus());
     else focusTarget = input;
+    return form;
+  }
+
+  // A multi-line field (notes, descriptions): Enter adds a line, Ctrl/Cmd+Enter saves, Escape cancels.
+  // commit(text) returns a message to show (the field stays open), false (stays open, already reported), 'done' or anything else to finish.
+  function textareaLayoutField(id, initial, label, commit, className = '', { minRows = 1, maxRows = 6, hint = '' } = {}) {
+    const area = el('textarea', { class: 'layout-input layout-textarea', rows: String(minRows), 'aria-label': label, autocomplete: 'off', spellcheck: 'false' });
+    area.value = initial;
+    const error = el('p', { class: 'field-error msg-error', role: 'alert', hidden: true });
+    const fit = () => { area.rows = Math.min(maxRows, Math.max(minRows, area.value.split('\n').length)); };
+    area.addEventListener('input', () => { fit(); error.hidden = true; area.removeAttribute('aria-invalid'); });
+    fit();
+    const cancel = () => finishLayoutField(id);
+    const form = el('form', { class: 'layout-inline layout-textarea-form ' + className, on: {
+      submit: (event) => {
+        event.preventDefault();
+        const result = commit(area.value);
+        if (typeof result === 'string' && result !== 'done') {
+          error.textContent = result;
+          error.hidden = false;
+          area.setAttribute('aria-invalid', 'true');
+          toast(result, true);
+          return;
+        }
+        if (result !== false && result !== 'done') finishLayoutField(id);
+      },
+      keydown: (event) => {
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel(); }
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); form.requestSubmit(); }
+      },
+    } }, [area, el('button', { type: 'submit', text: 'Save', title: 'Save (Ctrl/Cmd+Enter)', 'aria-label': 'Save ' + label }),
+      el('button', { type: 'button', text: 'Cancel', title: 'Cancel (Escape)', on: { click: cancel } }), error, hint ? el('p', { class: 'hint field-hint', text: hint }) : null]);
+    if (document.querySelector('#modal').open) queueMicrotask(() => area.focus());
+    else focusTarget = area;
     return form;
   }
 
@@ -496,20 +667,22 @@
     return node.name ?? (parent.name + ' / ' + node.group);
   }
 
+  const firstLine = (text) => text.includes('\n') ? text.split('\n')[0] + ' …' : text;
+
   function descriptionControl(row, text, hint, compact) {
     const className = compact ? 'compact-description' : 'description-text';
-    if (!state.matrix.layout?.writable) return el('span', { class: className, text, title: text });
+    const shown = firstLine(text); // the matrix shows the first line, the tooltip the whole text
+    if (!state.matrix.layout?.writable) return el('span', { class: className, text: shown, title: text });
     const id = 'description:' + row.name;
     const compactView = matchMedia('(max-width: 1099px)').matches;
     if (layoutField === id && compact === compactView) {
-      return inlineLayoutField(id, row.description || '', 'Description of ' + row.name, (raw) => {
-        if (!validDescription(raw)) {
-          toast('Enter a valid single-line description of up to 500 characters.', true);
-          return false;
-        }
+      return textareaLayoutField(id, row.description || '', 'Description of ' + row.name, (raw) => {
+        const error = textError(raw, 'description');
+        if (error) return error;
+        const value = normaliseComment(raw);
         const tree = projectedLayout();
         if (!indexTree(tree).has('key:' + row.name)) {
-          if (!raw) return true;
+          if (!value) return true;
           const selector = document.querySelector('[data-description-destination]');
           let target = selector?.value;
           if (!target) {
@@ -519,13 +692,13 @@
           }
           if (!target || !moveItems(['key:' + row.name], target, null, { name: 'Assign ' + row.name, redraw: false })) return false;
         }
-        describeRow(row, raw);
+        describeRow(row, value);
         return true;
       }, className + ' description-editor');
     }
     return el('button', {
       type: 'button', class: className + ' layout-edit-text' + (hint ? ' hint' : ''),
-      'data-layout-field': id, 'aria-label': 'Edit description of ' + row.name, title: text || 'Edit description', text: text || '+ Description',
+      'data-layout-field': id, 'aria-label': 'Edit description of ' + row.name, title: text || 'Edit description', text: shown || '+ Description',
       on: { click: () => startLayoutField(id) },
     });
   }
@@ -743,6 +916,8 @@
 
   function queueComment(col, row, raw) {
     const text = normaliseComment(raw);
+    const error = textError(text, 'layer note');
+    if (error) { toast(error, true); return; }
     const pc = pendingCommentFor(col.id, row.name);
     if (text === normaliseComment(baseComment(col, row))) {
       state.editing = null;
@@ -752,7 +927,10 @@
     enqueue({ id: ++seq, op: 'comment', column: col.id, name: row.name, comment: text });
   }
 
-  function queueSet(col, row, value, mode, comment) {
+  function queueSet(col, row, value, mode, raw) {
+    const comment = normaliseComment(raw);
+    const error = textError(comment, 'layer note');
+    if (error) { toast(error, true); return; }
     enqueue({ id: ++seq, op: 'set', column: col.id, name: row.name, value, mode });
     if (comment) enqueue({ id: ++seq, op: 'comment', column: col.id, name: row.name, comment });
   }
@@ -1504,19 +1682,21 @@
       if (tab !== ALL_SECTIONS && tab !== group.name) continue;
       const inGroup = matching(group.name);
       if (filtering && !inGroup.length) continue;
-      body.append(renderGroupHeader(group.name, 1, colspan, group.id, group.name, filtering));
+      body.append(renderGroupHeader(group.name, 1, colspan, group.id, group.name, filtering, group.note));
       const byKey = new Map(inGroup.map((row) => [row.name, row]));
+      let ownKeysEnded = false; // the Add variable field of the section sits after its own keys, before the first subsection
       for (const item of group.items) {
         if (item.key) {
           if (byKey.has(item.key)) { body.append(renderRow(byKey.get(item.key), cols)); shown++; }
         } else if (item.group) {
+          if (!ownKeysEnded) { appendAddField(body, group.id, group.name, colspan); ownKeysEnded = true; }
           const members = item.items.map((entry) => byKey.get(entry.key)).filter(Boolean);
-          if (!filtering || members.length) body.append(renderGroupHeader(item.group, 2, colspan, item.id, group.name + ' / ' + item.group, filtering));
+          if (!filtering || members.length) body.append(renderGroupHeader(item.group, 2, colspan, item.id, group.name + ' / ' + item.group, filtering, item.note));
           for (const row of members) { body.append(renderRow(row, cols)); shown++; }
           appendAddField(body, item.id, group.name + ' / ' + item.group, colspan);
         }
       }
-      appendAddField(body, group.id, group.name, colspan);
+      if (!ownKeysEnded) appendAddField(body, group.id, group.name, colspan);
     }
     if (unassigned && (tab === ALL_SECTIONS || tab === null)) {
       const free = matching(null);
@@ -1538,14 +1718,30 @@
   }
 
   // Groups are arranged in the Structure view: here a heading is a label plus Add variable (when the layout is writable).
-  function renderGroupHeader(title, depth, colspan, id, path, filtering) {
+  function renderGroupHeader(title, depth, colspan, id, path, filtering, note = '') {
     const head = el('span', { class: 'group-head' }, [el('span', { class: 'group-label', text: title })]);
     if (!filtering && !state.dead && state.matrix.layout?.writable) {
       const label = 'Add variable to ' + path;
       head.append(el('button', { type: 'button', class: 'link group-add', title: label, 'aria-label': label, text: 'Add variable',
         'data-layout-field': 'add:' + id, on: { click: () => startLayoutField('add:' + id) } }));
     }
-    return el('tr', { class: depth === 1 ? 'section' : 'subsection' }, [el('th', { colspan, scope: 'colgroup' }, [head])]);
+    if (note) head.append(...noteLine(id, note, path).filter(Boolean));
+    const cell = el('th', { colspan, scope: 'colgroup' }, [head]);
+    if (note && openNotes.has(id)) {
+      const block = el('div', { class: 'group-note-block' }, [markdown(note)]);
+      if (!state.dead && state.matrix.layout?.writable) {
+        block.append(btn('Edit note', 'Edit the note of ' + path + ' in the Structure view', () => editNoteInStructure(id), 'Edit note of ' + path));
+      }
+      cell.append(block);
+    }
+    return el('tr', { class: depth === 1 ? 'section' : 'subsection' }, [cell]);
+  }
+
+  function editNoteInStructure(id) {
+    for (let up = structureModel().byId.get(id)?.parent; up; up = up.parent) structure.expanded.add(up.id);
+    structure.focus = id;
+    setView('structure');
+    startLayoutField('note:' + id);
   }
 
   // The one-line field of a header's Add variable: a row at the end of the group, where the new key will appear.
@@ -1776,7 +1972,7 @@
     if (canEdit) {
       if (!binary) action(override, editValue);
       if (col.id !== 'default' && !binary) action(own.active ? 'Replace with a secret' : 'Add secret', () => startEdit(col, row, 'secret'));
-      if (own.active && !binary) action('Edit comment', () => startEdit(col, row, 'comment'));
+      if (own.active && !binary) action('Edit layer note', () => startEdit(col, row, 'comment'));
       if (!binary) action('Set null', () => queueSet(col, row, 'null', 'literal'));
       for (const op of [parkingOp(col, row), own.disabled && pend?.op !== 'disable' && 'remove-disabled', own.baseActive && pend?.op !== 'remove' && !cell.binary && 'remove'].filter(Boolean)) {
         action(({ enable: 'Enable definition', disable: 'Disable definition', 'remove-disabled': 'Remove disabled definition', remove: 'Remove from layer' })[op], () => layerAction(op, col, row));
@@ -1789,40 +1985,41 @@
     if (td.classList.contains('pending')) box.append(el('span', { class: 'badge pend', text: 'Δ', title: 'Pending change' }));
     const comment = pc ? pc.comment : own.active && !inherited ? commentOf(cell) : '';
     if (comment && comment !== row.description) {
-      box.append(el('span', { class: 'comment-toggle', tabindex: '0', title: comment, 'aria-label': 'Comment: ' + comment, text: '☰' }));
+      box.append(el('span', { class: 'comment-toggle', tabindex: '0', title: comment, 'aria-label': 'Layer note: ' + comment, text: '☰' }));
       if ($('show-comments').checked) td.append(el('div', { class: 'cell-comment', text: comment }));
     }
     if (actions.some(Boolean)) box.append(actionMenu('Actions for ' + label, actions));
     return td;
   }
 
-  // optional comment field of the value editors (new variables / cells without an own value)
+  // optional layer note of the value editors (new variables / cells without an own value): one line
   function commentField(label, onCommit, onCancel) {
-    const area = el('textarea', { class: 'comment-input', rows: '2', maxlength: '2000', placeholder: 'comment (optional)', 'aria-label': 'Comment for ' + label, spellcheck: 'false' });
-    area.addEventListener('keydown', (e) => {
+    const input = el('input', { type: 'text', class: 'comment-input', maxlength: '500', placeholder: 'layer note (optional)', 'aria-label': 'Layer note for ' + label, autocomplete: 'off', spellcheck: 'false' });
+    input.addEventListener('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); onCommit(); }
+      if (e.key === 'Enter') { e.preventDefault(); onCommit(); }
       else if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
     });
-    return area;
+    return input;
   }
 
+  // The layer note: the inline comment of the entry line, one line that belongs to this layer only.
   function commentEditor(col, row, label) {
     const pc = pendingCommentFor(col.id, row.name);
-    const area = el('textarea', { class: 'comment-input', rows: '3', maxlength: '2000', placeholder: 'comment (empty removes it)', 'aria-label': 'Comment of ' + label, spellcheck: 'false' });
-    area.value = pc ? pc.comment : baseComment(col, row);
-    const save = () => queueComment(col, row, area.value);
+    const input = el('input', { type: 'text', class: 'comment-input', maxlength: '500', placeholder: 'layer note (empty removes it)', 'aria-label': 'Layer note of ' + label, autocomplete: 'off', spellcheck: 'false' });
+    input.value = pc ? pc.comment : baseComment(col, row);
+    const save = () => queueComment(col, row, input.value);
     const cancel = () => { state.editing = null; render(); };
-    area.addEventListener('keydown', (e) => {
+    input.addEventListener('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }
+      if (e.key === 'Enter') { e.preventDefault(); save(); }
       else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
     });
-    focusTarget = area;
-    return el('div', { class: 'editor', role: 'group', 'aria-label': 'Comment of ' + label }, [
-      area,
-      btn('OK', 'Save comment (Ctrl/Cmd+Enter)', save, 'Save comment of ' + label),
-      btn('cancel', 'Cancel (Escape)', cancel, 'Cancel editing comment of ' + label),
+    focusTarget = input;
+    return el('div', { class: 'editor', role: 'group', 'aria-label': 'Layer note of ' + label }, [
+      input,
+      btn('OK', 'Save layer note (Enter)', save, 'Save layer note of ' + label),
+      btn('cancel', 'Cancel (Escape)', cancel, 'Cancel editing layer note of ' + label),
     ]);
   }
 
@@ -1918,6 +2115,8 @@
     const save = () => {
       const value = input.value.replace(/[\r\n]+/g, '');
       if (value === '') { toast('A secret cannot be empty.', true); return; }
+      const noteError = area ? textError(area.value, 'layer note') : null;
+      if (noteError) { toast(noteError, true); return; }
       input.value = '';
       queueSet(col, row, value, 'secret', area ? area.value : '');
     };
@@ -1936,7 +2135,7 @@
     if (['disable', 'enable', 'remove-disabled', 'convert-commented'].includes(change.op)) return change.op;
     if (change.op === 'remove') return 'remove';
     if (change.op === 'layout') return 'edit layout';
-    if (change.op === 'comment') return 'comment';
+    if (change.op === 'comment') return 'layer note';
     if (change.op === 'add-section') return 'add section';
     if (change.op === 'remove-section') return 'remove section';
     if (change.mode === 'secret') return 'set secret';
@@ -1957,18 +2156,18 @@
     }
     list.replaceChildren(...state.queue.map((c) => {
       const what = el('div', { class: 'what' }, [
-        el('div', {}, [el('span', { class: 'q-name', text: c.name }), ' ', el('span', { class: 'q-col', text: '· ' + c.column + ' · ' + describe(c) })]),
+        el('div', {}, [el('span', { class: 'q-name', text: c.name }), ' ', el('span', { class: 'q-col', text: c.op === 'layout' ? '· structure' : '· ' + c.column + ' · ' + describe(c) })]),
       ]);
       if (c.op === 'add-section' || c.op === 'remove-section') what.firstChild.firstChild.textContent = 'section ' + c.name;
       if (c.op === 'comment') {
-        what.firstChild.firstChild.textContent = 'comment on ' + c.name;
+        what.firstChild.firstChild.textContent = 'layer note of ' + c.name;
         what.firstChild.lastChild.textContent = 'in ' + c.column;
-        what.append(el('div', { class: 'q-val', text: c.comment === '' ? '(comment removed)' : '(comment changed)' }));
+        what.append(el('div', { class: 'q-val', text: c.comment === '' ? '(layer note removed)' : '(layer note changed)' }));
       }
       if (c.op === 'set') {
         what.append(el('div', { class: 'q-val', text: c.mode === 'secret' ? '•••• (new secret)' : (c.value === '' ? '(empty)' : c.value) }));
       }
-      return el('li', {}, [what, el('button', { type: 'button', text: 'Undo', 'aria-label': 'Undo ' + (c.op === 'comment' ? 'comment on ' : describe(c) + ' ') + c.name + ' in ' + c.column, on: { click: () => undo(c.id) } })]);
+      return el('li', {}, [what, el('button', { type: 'button', text: 'Undo', 'aria-label': c.op === 'layout' ? 'Undo ' + c.name : 'Undo ' + (c.op === 'comment' ? 'layer note of ' : describe(c) + ' ') + c.name + ' in ' + c.column, on: { click: () => undo(c.id) } })]);
     }));
   }
 
@@ -1982,6 +2181,7 @@
     shown: [], // the visible nodes of the last render, in order
     find: { open: false, query: '', current: null },
     selection: new Set(), // names of the selected variables: survives find, view switches and re-renders
+    drift: { open: false }, // the drift / import panel above the tree
   };
   let dnd = null; // the drag in progress
   let lastMatrixFocus = null; // {name, col}: the matrix cell that had the focus last
@@ -1992,7 +2192,7 @@
     const nodes = [];
     const byId = new Map();
     const add = (node, parent) => {
-      Object.assign(node, { parent, level: parent ? parent.level + 1 : 1, count: 0 });
+      Object.assign(node, { parent, level: parent ? parent.level + 1 : 1, count: 0, path: parent ? parent.path + ' / ' + node.label : node.label });
       nodes.push(node);
       byId.set(node.id, node);
       if (node.kind === 'key') for (let up = parent; up; up = up.parent) up.count++;
@@ -2003,7 +2203,7 @@
         if (item.key) {
           const row = rows.get(item.key);
           if (row) add({ id: item.id, kind: 'key', label: item.key, row, description: row.description || '' }, parent);
-        } else walk(item.items, add({ id: item.id, kind: 'group', label: item.name ?? item.group }, parent));
+        } else walk(item.items, add({ id: item.id, kind: 'group', label: item.name ?? item.group, note: item.note || '' }, parent));
       }
     };
     walk(projectedLayout().items, null);
@@ -2064,7 +2264,7 @@
     return true;
   };
   const findNeedle = () => structure.find.open ? structure.find.query.trim().toLowerCase() : '';
-  const matchesFind = (node, needle) => node.label.toLowerCase().includes(needle) || (node.description || '').toLowerCase().includes(needle);
+  const matchesFind = (node, needle) => [node.label, node.description, node.note].some((text) => (text || '').toLowerCase().includes(needle));
 
   function marked(text, needle) {
     if (!needle) return [text];
@@ -2123,7 +2323,10 @@
           ? inlineLayoutField(layoutField, node.label, 'Name of ' + node.label, (raw) => renameGroup(node.id, raw))
           : el('span', { class: 'tree-label' }, marked(node.label, needle)),
         el('span', { class: 'tree-count', text: node.count + (node.count === 1 ? ' variable' : ' variables') }),
+        ...(node.note ? noteLine(node.id, node.note, node.path) : []),
+        writable && node.id !== UNASSIGNED ? noteButton(node) : null,
         writable && node.id !== UNASSIGNED ? groupMenu(node, index) : null,
+        node.note && openNotes.has(node.id) ? el('div', { class: 'tree-note-block' }, [markdown(node.note)]) : null,
       ] : [
         writable ? el('input', { type: 'checkbox', class: 'tree-check', 'aria-label': 'Select ' + node.label, checked: structure.selection.has(node.label),
           on: { change: (event) => toggleSelection(node.label, event.target.checked) } }) : null,
@@ -2139,7 +2342,8 @@
         class: 'tree-item ' + node.kind + ' level-' + node.level + (current ? ' find-current' : '') + (selected ? ' selected' : ''),
       }, children);
       const extra = group && layoutField === 'subsection:' + node.id
-        ? el('div', { class: 'tree-form level-' + (node.level + 1) }, [inlineLayoutField(layoutField, '', 'New subsection of ' + node.label, (raw) => !!createGroup(index.get(node.id).node, groupName(raw)))]) : null;
+        ? el('div', { class: 'tree-form level-' + (node.level + 1) }, [inlineLayoutField(layoutField, '', 'New subsection of ' + node.label, (raw) => !!createGroup(index.get(node.id).node, groupName(raw)))])
+        : group && layoutField === 'note:' + node.id && writable ? el('div', { class: 'tree-form level-' + (node.level + 1) }, [noteField(node)]) : null;
       return [dnd?.source && dnd.sourceId === node.id ? dnd.source : row, extra];
     };
     tree.replaceChildren(...(shown.length ? shown.flatMap(item).filter(Boolean) : [el('p', { class: 'hint tree-empty', text: 'No variables yet. Use Add variable to create one.' })]));
@@ -2147,6 +2351,7 @@
     tree.scrollTop = top;
     syncSelection();
 
+    renderDriftPanel();
     const layout = state.matrix.layout;
     $('structure-reason').textContent = layout?.writable ? '' : layout?.reason || 'The layout is read-only.';
     const at = matches.findIndex((node) => node.id === find.current);
@@ -2161,6 +2366,70 @@
         return !!id;
       })] : []));
     if (hadFocus && !focusTarget) focusItem(structure.focus);
+  }
+
+  // ----- drift between layers and legacy inline comments -----
+  // The inline comments that every layer repeats identically and that have no description yet: keys of the layout can take them.
+  function importCandidates() {
+    const index = indexTree(projectedLayout());
+    const all = Object.entries(state.matrix.layout?.inlineCandidates || {});
+    return {
+      all,
+      ready: all.filter(([key]) => index.has('key:' + key) && !index.get('key:' + key).node.description),
+      loose: all.filter(([key]) => !index.has('key:' + key)),
+    };
+  }
+
+  function queueSync() {
+    if (state.queue.some((change) => change.edit?.kind === 'sync')) return;
+    layoutEdit('Synchronise all layers', { kind: 'sync', target: 'root' });
+  }
+
+  function queueImport() {
+    const { ready } = importCandidates();
+    if (!ready.length) return;
+    layoutEdit('Import ' + ready.length + (ready.length === 1 ? ' description' : ' descriptions'), {
+      kind: 'import', target: 'root', items: ready.map(([key, text]) => ({ target: 'key:' + key, was: '', value: text })),
+    });
+  }
+
+  function renderDriftPanel() {
+    const panel = $('drift-panel');
+    const layout = state.matrix.layout;
+    const drift = layout?.drift || [];
+    const imports = importCandidates();
+    panel.hidden = !drift.length && !imports.all.length;
+    panel.replaceChildren();
+    if (panel.hidden) return;
+    const writable = layout?.writable === true;
+    const open = structure.drift.open;
+    const summary = [];
+    if (drift.length) summary.push(drift.length + (drift.length === 1 ? ' difference between layers' : ' differences between layers'));
+    if (imports.all.length) summary.push(imports.all.length + ' inline ' + (imports.all.length === 1 ? 'comment' : 'comments') + ' to import');
+    const head = el('div', { class: 'drift-head' }, [
+      el('button', { type: 'button', class: 'drift-toggle', 'aria-expanded': String(open), 'aria-controls': 'drift-details', text: (open ? '▾ ' : '▸ ') + summary.join(', '),
+        on: { click: () => { structure.drift.open = !structure.drift.open; renderDriftPanel(); } } }),
+    ]);
+    if (writable && drift.length) {
+      const queued = state.queue.some((change) => change.edit?.kind === 'sync');
+      head.append(el('button', { type: 'button', class: 'drift-sync', text: queued ? 'Synchronisation queued' : 'Synchronise all layers', disabled: queued,
+        title: 'Write the structure shown here into every layer file; values stay as they are', on: { click: queueSync } }));
+    }
+    if (writable && imports.ready.length) {
+      const n = imports.ready.length;
+      head.append(el('button', { type: 'button', class: 'drift-import', text: n === 1 ? 'Import 1 inline comment as a description' : 'Import ' + n + ' inline comments as descriptions',
+        title: 'Move the comment that every layer repeats above its variable and drop the inline copies', on: { click: queueImport } }));
+    }
+    const details = el('div', { id: 'drift-details', class: 'drift-details', hidden: !open });
+    if (drift.length) details.append(el('ul', { class: 'drift-list' }, drift.map((warning) => el('li', { text: warning }))));
+    if (imports.all.length) {
+      details.append(el('details', { class: 'drift-import-list' }, [
+        el('summary', { text: 'Inline comments that every layer repeats (' + imports.all.length + ')' }),
+        el('ul', {}, imports.all.map(([key, text]) => el('li', {}, [el('code', { text: key }), ' ' + text]))),
+      ]));
+      if (imports.loose.length) details.append(el('p', { class: 'hint', text: imports.loose.length + ' of them belong to no group: add those variables to a group first.' }));
+    }
+    panel.append(head, details);
   }
 
   const treeItem = (id) => [...$('structure-tree').children].find((child) => child.dataset.id === id);
@@ -2287,13 +2556,38 @@
     ]);
   }
 
+  // ----- notes -----
+  function queueNote(id, raw) {
+    const error = textError(raw, 'note');
+    if (error) return error;
+    const value = normaliseComment(raw);
+    const index = indexTree(projectedLayout());
+    const entry = index.get(id);
+    if (!entry) return 'The group no longer exists.';
+    if (value === (entry.node.note || '')) return true;
+    return layoutEdit('Note of ' + groupPath(index, id) + ' changed', { kind: 'note', target: id, was: entry.node.note || '', value }, false) ? true : false;
+  }
+
+  function noteField(node) {
+    return textareaLayoutField('note:' + node.id, node.note || '', 'Note of ' + node.path, (raw) => queueNote(node.id, raw), 'note-editor', {
+      minRows: 3, maxRows: 12,
+      hint: 'Markdown: **bold**, *italic*, `code`, - lists, 1. lists, [text](link). Enter adds a line, Ctrl/Cmd+Enter saves, Escape cancels. Written under the header in every layer file that has it.',
+    });
+  }
+
+  function noteButton(node) {
+    return el('button', { type: 'button', class: 'link note-edit', text: node.note ? 'Edit note' : 'Add note', 'data-layout-field': 'note:' + node.id,
+      title: 'Edit the note of ' + node.path, 'aria-label': 'Edit note of ' + node.path, on: { click: () => { structure.focus = node.id; startLayoutField('note:' + node.id); } } });
+  }
+
   function groupMenu(node, index) {
     const entry = index.get(node.id);
     if (!entry) return null;
     const siblings = entry.parent.items;
     const at = siblings.indexOf(entry.node);
     const here = () => { structure.focus = node.id; };
-    const items = [btn('Rename', 'Rename ' + node.label, () => { here(); startLayoutField('rename:' + node.id); })];
+    const items = [btn('Rename', 'Rename ' + node.label, () => { here(); startLayoutField('rename:' + node.id); }),
+      btn('Edit note', 'Edit the note of ' + node.path, () => { here(); startLayoutField('note:' + node.id); })];
     if (node.level === 1) {
       items.push(btn('Add subsection', 'Add subsection to ' + node.label, () => {
         here();
@@ -2331,7 +2625,7 @@
     event.dataTransfer.setDragImage(image, 10, 10);
     const index = indexTree(projectedLayout());
     dnd = { group, ids: group ? [node.id] : names.map((name) => 'key:' + name), parent: node.parent?.id ?? 'root', index, image,
-      source: item, sourceId: node.id, y: event.clientY, marked: null, hover: null, timer: null, raf: 0 };
+      source: item, sourceId: node.id, y: event.clientY, marked: null, hover: null, timer: null, raf: 0, seen: performance.now() };
     item.addEventListener('dragend', endDrag, { once: true });
     for (const id of dnd.ids) treeItem(id)?.classList.add('dragging');
     dnd.raf = requestAnimationFrame(autoScroll);
@@ -2395,8 +2689,11 @@
     if (dnd && !$('structure-tree').contains(event.relatedTarget)) { clearMark(); clearHover(); }
   }
 
+  // The browser repeats dragover every few hundred milliseconds while a drag lasts; without any for a while the drag
+  // ended without a dragend reaching us (e.g. its source row was re-rendered), so stop instead of scrolling forever.
   function autoScroll() {
     if (!dnd) return;
+    if (performance.now() - dnd.seen > 3000) { endDrag(); return; }
     const tree = $('structure-tree');
     const box = tree.getBoundingClientRect();
     const zone = 56;
@@ -2551,7 +2848,7 @@
     });
     tree.addEventListener('click', (event) => {
       const item = event.target.closest('[role="treeitem"]');
-      if (!item || event.target.closest('button, input, select, form')) return;
+      if (!item || event.target.closest('button, input, select, form, textarea, a, .tree-note-block')) return;
       const node = structure.shown.find((candidate) => candidate.id === item.dataset.id);
       if (node?.kind === 'group') setExpanded(node.id, !structure.expanded.has(node.id));
       else if (node) focusItem(node.id);
@@ -2560,6 +2857,9 @@
     tree.addEventListener('dragstart', startDrag);
     tree.addEventListener('dragleave', leaveDrag);
     $('structure-wrap').addEventListener('dragover', overDrag);
+    // dragend fires on the source row, which a re-render may have replaced: listen on the document as well
+    document.addEventListener('dragend', endDrag, true);
+    document.addEventListener('dragover', () => { if (dnd) dnd.seen = performance.now(); }, true);
     $('structure-wrap').addEventListener('drop', dropDrag);
     $('clear-selection').addEventListener('click', () => { clearSelection(); focusItem(structure.focus); });
     $('move-selected').addEventListener('click', () => moveInStructure(selectionNames()));
@@ -2658,6 +2958,9 @@
     }
     if (state.skipped.length) nodes.unshift(skippedNotice());
     if (summaries.length) nodes.push(msgList(summaries));
+    if (json.files.length) {
+      nodes.push(el('p', { class: 'files-summary', text: (json.files.length === 1 ? '1 file changes: ' : json.files.length + ' files change: ') + json.files.map((f) => f.file).join(', ') }));
+    }
     for (const f of json.files) {
       nodes.push(el('div', { class: 'diff-file', text: f.file }));
       nodes.push(diffBlock(f.diff));
