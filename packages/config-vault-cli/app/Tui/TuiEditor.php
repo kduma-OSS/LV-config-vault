@@ -1089,9 +1089,12 @@ final class TuiEditor
 
     private function conflict(SaveConflict $e): void
     {
-        $previousEtag = $this->model->matrix->layout()['etag'] ?? null;
+        $previous = $this->model->matrix->layout();
         $this->model->replace(VaultMatrix::build($this->vault));
-        $rejected = $this->model->queue->pruneLayout($this->model->matrix, compareExpected: $previousEtag !== ($this->model->matrix->layout()['etag'] ?? null));
+        $current = $this->model->matrix->layout();
+        $changed = ($previous['etag'] ?? null) !== ($current['etag'] ?? null)
+            || ($previous['document'] ?? null) !== ($current['document'] ?? null);
+        $rejected = $this->model->queue->pruneLayout($this->model->matrix, compareExpected: $changed);
         $this->model->queue->rebaselineLayout($this->model->matrix);
         if ($rejected !== []) {
             $this->problems($rejected);

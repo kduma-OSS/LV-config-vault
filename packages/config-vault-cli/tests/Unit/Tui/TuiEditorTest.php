@@ -1030,3 +1030,20 @@ it('discards the unsaved layout placement when the only queued definition is und
         ->and($after)->not->toContain('Draft group', 'NEW_DRAFT')
         ->and(is_file($s->dir.'/layout.json'))->toBeFalse();
 });
+
+it('detects a competing move in a derived layout when the layout etag remains null', function (): void {
+    $s = editor();
+    $s->keys($s->at('APP_NAME', 'default'), 'v', S::choose('Mail'), S::choose('End of group'));
+    $s->keys(typeValue($s, 'APP_NAME', 'default', 'updated'));
+    $s->keys($s->step(static function (S $session): void {
+        $path = $session->dir.'/default.env';
+        $raw = (string) file_get_contents($path);
+        file_put_contents($path, str_replace('# == App ==', '# == External ==', $raw));
+    }));
+    $s->keys(S::SAVE, $s->snap($conflict), B::ENTER, S::SAVE, B::ENTER, S::YES, S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($conflict)->toContain('This field changed on disk.')
+        ->and($s->file('default.env'))->toContain('# == External ==', 'APP_NAME=updated')
+        ->and(is_file($s->dir.'/layout.json'))->toBeFalse();
+});

@@ -540,7 +540,22 @@
 
   function includedChanges(queue = state.queue) {
     const drafted = new Set(queue.filter((c) => c.op === 'set').map((c) => c.name));
-    const selected = new Set(queue.filter((c) => !c.draft || drafted.has(c.draft)));
+    return withDraftDependencies(queue, (c) => !c.draft || drafted.has(c.draft));
+  }
+
+  function discardDraft(name) {
+    touched();
+    state.newRows = state.newRows.filter((row) => row.name !== name);
+    const remaining = new Set(state.newRows.map((row) => row.name));
+    const kept = withDraftDependencies(state.queue, (c) => !c.draft || remaining.has(c.draft));
+    for (const c of state.queue) if (!kept.includes(c)) wipe(c);
+    state.queue = kept;
+    replayLayoutAfterChange();
+    render();
+  }
+
+  function withDraftDependencies(queue, shouldKeep) {
+    const selected = new Set(queue.filter(shouldKeep));
     const creators = new Map(queue.filter((c) => c.op === 'layout' && c.edit.kind === 'create').map((c) => [c.edit.target, c]));
     for (const c of selected) {
       if (c.op !== 'layout') continue;
@@ -1198,15 +1213,7 @@
     if (row.isNew && !state.queue.some((c) => c.op === 'set' && c.name === row.name)) {
       name.append(el('button', {
         class: 'link rm-new', type: 'button', text: '✕', title: 'Remove this new row', 'aria-label': 'Remove new row ' + row.name,
-        on: { click: () => {
-          touched();
-          const related = new Set(state.queue.filter((c) => c.draft === row.name).map((c) => c.id));
-          const needed = includedChanges(state.queue.filter((c) => !related.has(c.id) || c.edit.kind === 'create'));
-          state.queue = state.queue.filter((c) => !related.has(c.id) || needed.includes(c));
-          state.newRows = state.newRows.filter((r) => r.name !== row.name);
-          replayLayoutAfterChange();
-          render();
-        } },
+        on: { click: () => discardDraft(row.name) },
       }));
     }
     if (!row.isNew) {
