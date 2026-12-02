@@ -752,10 +752,10 @@ test('group headers are dragged within their parent only', { skip }, async () =>
     // a section can be dropped after another section
     await dragItem(page, await groupSel(page, 'Billing'), await groupSel(page, 'Mail'), 0.75);
     assert.deepEqual((await treeItems(page)).filter((i) => i.level === 1).map((i) => i.text).slice(0, 2), ['Mail', 'Billing']);
-    // but a subsection is no drop target for a section, and a section is none for a subsection
+    // a subsection over the middle of a section header goes into that section (a move across, see regroup.test.mjs), over its edges it becomes a section
     const drag = await beginDrag(page, await groupSel(page, 'Invoices'));
     await drag.over(await groupSel(page, 'Mail'));
-    assert.equal(await page.$$eval('.drop-line, .drop-into', (n) => n.length), 0);
+    assert.equal(await page.$$eval('.drop-into', (n) => n.length), 1);
     await drag.over(await groupSel(page, 'Refunds'), 0.75);
     assert.equal(await page.$$eval('.drop-line.drop-after', (n) => n.length), 1);
     await drag.cancel();

@@ -225,10 +225,107 @@
   // A readable label of a node id: keys by name, groups by path ("Section / Subsection"), null as Unassigned.
   function nodeLabel(index, id, labels = null) {
     if (id === null || id === undefined || id === UNASSIGNED) return 'Unassigned';
+    if (id === 'root') return 'the top level';
     if (id.startsWith('key:')) return id.slice(4);
     const mark = markLabel(index.get(id)?.node);
     if (mark) return mark;
     return (index.has(id) ? groupPath(index, id) : labels?.[id]) || 'a group that was removed';
+  }
+
+  // ---- regroup: a group or heading changes its level ----
+  // {kind:'regroup', target, to, before, chain, level, was:{kind, parent, name, note}}: `level` is what the target becomes ('section' at the
+  // top level, 'subsection' of the section `to`, 'heading' among the items of `to`), `before` the sibling it lands before (null: at the end).
+  const kindOf = (node, tree) => node === tree ? 'root' : node?.name !== undefined ? 'section' : node?.group !== undefined ? 'subsection'
+    : node?.heading !== undefined ? 'heading' : node?.separator ? 'separator' : node?.key !== undefined ? 'key' : null;
+  const titleOf = (node) => node.name ?? node.group ?? node.heading;
+  // true when `node` is `ancestor` or lies inside it
+  function within(index, node, ancestor) {
+    for (let at = index.get(node.id); at; at = index.get(at.parent?.id)) if (at.node === ancestor) return true;
+    return false;
+  }
+  // a change inside one level (a reorder, a heading moved as it is) is a plain move, every other one a regroup
+  const plainMove = (kind, level, parentId, to) => kind === 'separator' || kind === 'key' || (kind === 'section' && level === 'section')
+    || (kind === 'subsection' && level === 'subsection' && parentId === to) || (kind === 'heading' && level === 'heading');
+  const headingFor = (owner, group) => ({ id: JSON.stringify([owner.id, 'heading', titleOf(group)]), heading: titleOf(group), ...(group.note ? { note: group.note } : {}) });
+  // a group's items as one flat run: its own items, then each former subsection as a heading followed by its items
+  const flatten = (group, owner) => [...group.items.filter((n) => !n.items), ...group.items.filter((n) => n.items).flatMap((sub) => [headingFor(owner, sub), ...sub.items])];
+  const repeatedHeading = (items) => {
+    const seen = new Set();
+    for (const item of items) {
+      if (item.heading === undefined) continue;
+      if (seen.has(item.heading)) return item.heading;
+      seen.add(item.heading);
+    }
+    return null;
+  };
+
+  function applyRegroup(tree, index, edit, check, label) {
+    const { node, parent } = index.get(edit.target) || {};
+    if (!node || node === tree) return failure('missing', label(edit.target) + ' no longer exists', { target: edit.target });
+    const kind = kindOf(node, tree);
+    const title = titleOf(node);
+    const extra = { target: edit.target };
+    if (!['section', 'subsection', 'heading'].includes(kind)) return failure('invalid', title + ' cannot change its level', extra);
+    const was = edit.was;
+    if (check && was) {
+      if (title !== was.name) return failure('changed', was.name + ' is now named ' + title, extra);
+      if (kind !== was.kind) return failure('changed', title + ' is no longer a ' + was.kind, extra);
+      if (parent.id !== was.parent) return failure('moved', title + ' is no longer in "' + label(was.parent) + '"', extra);
+      if ((node.note || '') !== (was.note || '')) return failure('changed', 'the note of ' + title + ' changed', extra);
+    }
+    const dest = index.get(edit.to)?.node;
+    if (!dest?.items) return failure('destination-missing', 'destination "' + label(edit.to) + '" no longer exists', { target: edit.to });
+    if (within(index, dest, node)) return failure('invalid', title + ' cannot be moved into itself', extra);
+    const to = kindOf(dest, tree);
+    const level = edit.level;
+    const fits = level === 'section' ? to === 'root' && kind !== 'section'
+      : level === 'subsection' ? to === 'section'
+      : level === 'heading' && (to === 'section' || to === 'subsection') && kind !== 'heading';
+    if (!fits) return failure('invalid', title + ' can no longer be placed in "' + label(edit.to) + '"', extra);
+
+    // the new shape of the target (nothing is changed yet)
+    const run = [];
+    if (kind === 'heading') for (let at = parent.items.indexOf(node) + 1; parent.items[at]?.key !== undefined; at++) run.push(parent.items[at]);
+    const { name, group, heading, items, ...rest } = node;
+    let made = null;
+    let flat = null;
+    if (level === 'section') made = { ...rest, id: node.id, name: title, items: kind === 'heading' ? run : items };
+    else if (level === 'subsection') {
+      made = { ...rest, id: node.id, group: title, items: [] };
+      made.items = kind === 'section' ? flatten(node, made) : kind === 'subsection' ? items : run;
+    } else flat = [headingFor(dest, node), ...flatten(node, dest)];
+
+    if (level === 'section' && tree.items.some((n) => n !== node && n.name === title)) {
+      return failure('duplicate', '"' + title + '" already exists as a section', extra);
+    }
+    if (level === 'subsection') {
+      if (dest.items.some((n) => n !== node && n.group === title)) return failure('duplicate', '"' + title + '" already exists in "' + label(edit.to) + '"', extra);
+      const twice = repeatedHeading(made.items);
+      if (twice !== null) return failure('duplicate', 'the heading "' + twice + '" would appear twice in "' + label(edit.to) + ' / ' + title + '"', extra);
+    }
+    if (level === 'heading') {
+      const twice = repeatedHeading([...dest.items.filter((n) => n !== node), ...flat]);
+      if (twice !== null) return failure('duplicate', 'the heading "' + twice + '" would appear twice in "' + label(edit.to) + '"', { target: edit.to });
+    }
+
+    const moving = new Set([node, ...run]);
+    const list = level === 'section' ? tree.items : dest.items;
+    const rest2 = list.filter((n) => !moving.has(n));
+    let anchor = null;
+    if (edit.before) {
+      if (rest2.some((n) => n.id === edit.before)) anchor = edit.before;
+      else if (check) return failure('anchor', 'the position before ' + label(edit.before) + ' in "' + label(edit.to) + '" is gone', { target: edit.before });
+      else anchor = (edit.chain || []).find((id) => rest2.some((n) => n.id === id)) ?? null;
+    }
+    for (const n of moving) parent.items.splice(parent.items.indexOf(n), 1); // in place: `list` may be the very array of the parent
+    let offset = anchor ? list.findIndex((n) => n.id === anchor) : list.length;
+    if (level === 'subsection') offset = Math.max(offset, list.findLastIndex((n) => !n.items) + 1); // a section's own items come first
+    if (level === 'heading') {
+      const first = list.findIndex((n) => n.items);
+      if (first >= 0 && offset > first) offset = first;
+    }
+    list.splice(offset, 0, ...(level === 'heading' ? flat : [made]));
+    return SUCCESS;
   }
 
   function applyLayout(tree, edit, check = true) {
@@ -264,6 +361,8 @@
         destination.items.splice(at, 0, heading ? { id: edit.target, heading: edit.value } : { id: edit.target, separator: true });
         return SUCCESS;
       }
+      case 'regroup':
+        return applyRegroup(tree, index, edit, check, label);
       case 'rename':
         if (!node) return gone(edit.target);
         if (check && node[field] !== edit.was) return failure('changed', edit.was + ' is now named ' + node[field], { target: edit.target });
@@ -371,12 +470,13 @@
   function layoutExpectation(tree, edit) {
     const index = indexTree(tree);
     const { node, parent } = index.get(edit.target) || {};
-    const ids = [edit.to, edit.before, edit.target, edit.from, ...(edit.moves || []).flatMap((move) => [move.target, move.from])];
+    const ids = [edit.to, edit.before, edit.target, edit.from, ...(edit.kind === 'regroup' ? [parent?.id] : []), ...(edit.moves || []).flatMap((move) => [move.target, move.from])];
     const labels = { ...edit.labels };
     for (const id of ids) if (id && !id.startsWith('key:') && index.has(id)) labels[id] = nodeLabel(index, id);
     const was = edit.kind === 'rename' ? node?.name ?? node?.group ?? node?.heading : edit.kind === 'note' ? node?.note || '' : edit.kind === 'remove' ? removalState(node) : node?.description || '';
     const expected = { ...edit, labels, was };
     if (edit.kind === 'import') expected.items = edit.items.map((item) => ({ ...item, was: index.get(item.target)?.node.description || '' }));
+    if (edit.kind === 'regroup') expected.was = { kind: kindOf(node, tree), parent: parent?.id ?? null, name: node ? titleOf(node) : '', note: node?.note || '' };
     if (edit.kind !== 'move') return expected;
     delete expected.was;
     expected.moves = edit.moves.map((move) => {
@@ -495,6 +595,43 @@
       if (redraw) render();
     }
     return result;
+  }
+
+  // One regroup entry: the group or heading `id` becomes a section (toId 'root'), a subsection of the section toId or a heading in toId.
+  function regroupItem(id, toId, beforeId, level, { redraw = true } = {}) {
+    const tree = projectedLayout();
+    const index = indexTree(tree);
+    const entry = index.get(id);
+    const destination = index.get(toId)?.node;
+    if (!entry || !destination?.items) { toast('Cannot move: the item or its destination no longer exists.', true); return false; }
+    const kind = kindOf(entry.node, tree);
+    let anchor = beforeId;
+    if (anchor === id) anchor = destination.items[destination.items.indexOf(entry.node) + 1]?.id ?? null;
+    if (anchor && !destination.items.some((n) => n.id === anchor)) { toast('Cannot move: the position no longer exists.', true); return false; }
+    const rest = destination.items.filter((n) => n.id !== id);
+    const chain = anchor ? rest.slice(rest.findIndex((n) => n.id === anchor) + 1).map((n) => n.id).slice(0, 8) : [];
+    const where = nodeLabel(index, toId);
+    const title = titleOf(entry.node);
+    const name = level === 'section' ? 'Make ' + title + ' a section'
+      : level === 'heading' ? 'Make ' + title + ' a heading in ' + where
+      : kind === 'subsection' ? 'Move ' + title + ' to ' + where : 'Make ' + title + ' a subsection of ' + where;
+    const edit = { kind: 'regroup', target: id, to: toId, before: anchor, chain, level, labels: { [toId]: where } };
+    const result = layoutEdit(name, edit, false, tree);
+    if (result !== true) return false;
+    for (let up = destination; up && up !== tree; up = index.get(up.id)?.parent) structure.expanded.add(up.id);
+    const made = level === 'heading' ? JSON.stringify([toId, 'heading', title]) : id;
+    if (level !== 'heading') structure.expanded.add(made);
+    structure.focus = made;
+    if (redraw) render();
+    return true;
+  }
+
+  // The one entry point of drag, Move to… and the quick actions for a section, subsection or heading.
+  function placeItem(id, level, toId, beforeId) {
+    const tree = projectedLayout();
+    const entry = indexTree(tree).get(id);
+    if (!entry) { toast('Cannot move: the item no longer exists.', true); return false; }
+    return plainMove(kindOf(entry.node, tree), level, entry.parent?.id, toId) ? moveItems([id], toId, beforeId) : regroupItem(id, toId, beforeId, level);
   }
 
   function removeItem(node, parent) {
@@ -828,10 +965,77 @@
     if (groups.length) destination.focus();
   }
 
+  // The places where a group or heading can go with a new level (the keyboard path of dragging). only: one level, or null for all.
+  function regroupOptions(tree, index, id, only = null) {
+    const kind = kindOf(index.get(id).node, tree);
+    const options = [];
+    const add = (level, to, label) => { if (!only || only === level) options.push({ level, to, label }); };
+    const outside = (node) => !within(index, node, index.get(id).node);
+    add('section', 'root', 'Top level (section)');
+    for (const section of tree.items.filter(outside)) {
+      add('subsection', section.id, section.name + ' (as subsection)');
+      if (kind !== 'heading') add('heading', section.id, section.name + ' (as heading among its own variables)');
+      if (kind !== 'heading') for (const sub of section.items.filter((n) => n.items && outside(n))) add('heading', sub.id, section.name + ' / ' + sub.group + ' (as heading)');
+    }
+    return options;
+  }
+
+  // Move to… of a section or subsection, and the quick actions "Make subsection of…" / "Make heading in…" (only = that level).
+  function openRegroup(id, only = null, close = null) {
+    const tree = projectedLayout();
+    const index = indexTree(tree);
+    const entry = index.get(id);
+    if (!entry) return;
+    const title = titleOf(entry.node);
+    const options = regroupOptions(tree, index, id, only);
+    const destination = el('select', { 'aria-label': 'Destination' }, options.map((option, at) => el('option', { value: String(at), text: option.label })));
+    const before = el('select', { 'aria-label': 'Position' });
+    const current = () => options[Number(destination.value)];
+    const refresh = () => {
+      const option = current();
+      const list = !option ? [] : option.level === 'section' ? tree.items : index.get(option.to).node.items;
+      const places = option?.level === 'heading' ? positions(list).filter(([n]) => !n.items) : positions(list).filter(([n]) => option?.level === 'section' ? n.name !== undefined : n.group !== undefined);
+      before.replaceChildren(el('option', { value: '', text: 'At the end' }),
+        ...places.filter(([n]) => n.id !== id).map(([n, label]) => el('option', { value: n.id, text: 'Before ' + label })));
+    };
+    // the parent section comes first: the common case of a subsection is a new place next to its siblings
+    const home = options.findIndex((option) => option.to === entry.parent.id && option.level === (entry.node.group !== undefined ? 'subsection' : 'section'));
+    if (home >= 0) destination.value = String(home);
+    refresh();
+    destination.addEventListener('change', refresh);
+    function finish() {
+      $('modal').close();
+      if (close) close();
+    }
+    const heading = only === 'subsection' ? 'Make ' + title + ' a subsection of…' : only === 'heading' ? 'Make ' + title + ' a heading in…' : 'Move ' + title;
+    const nodes = options.length
+      ? [el('form', { class: 'sec-form', on: { keydown: (event) => {
+        if (event.key === 'Enter' && event.target.tagName === 'SELECT' && !event.isComposing) { event.preventDefault(); form.requestSubmit(); }
+      }, submit: (event) => {
+        event.preventDefault();
+        const option = current();
+        if (placeItem(id, option.level, option.to, before.value || null) !== false) finish();
+      } } }, [el('label', {}, ['Destination', destination]), el('label', {}, ['Position', before]), el('button', { type: 'submit', text: 'Queue move' })])]
+      : [el('p', { text: 'There is no place for ' + title + ' to go.' })];
+    const form = nodes[0];
+    setModal(heading, nodes);
+    if (options.length) destination.focus();
+  }
+
+  // "Make section": the group or heading ends up at the top level right after the section it came from.
+  function makeSection(id) {
+    const tree = projectedLayout();
+    const index = indexTree(tree);
+    let top = index.get(id);
+    while (top?.parent && top.parent !== tree) top = index.get(top.parent.id);
+    const at = tree.items.indexOf(top?.node);
+    return placeItem(id, 'section', 'root', at >= 0 ? tree.items[at + 1]?.id ?? null : null);
+  }
+
   // The places of a group's items with a name each: keys, subsections, headings and (numbered) separators.
   function positions(items) {
     let separators = 0;
-    return items.map((n) => [n, n.separator ? 'separator ' + ++separators : n.key ?? n.group ?? markLabel(n)]);
+    return items.map((n) => [n, n.separator ? 'separator ' + ++separators : n.key ?? n.name ?? n.group ?? markLabel(n)]);
   }
 
   function openLayout() {
@@ -1169,6 +1373,19 @@
     const origin = (move) => move.from === null && state.newRows.some((row) => row.name === move.key) ? 'new' : 'from ' + label(move.from);
     if (edit.moves.length === 1) return 'Move ' + edit.moves[0].key + ' (' + origin(edit.moves[0]) + ') → ' + label(edit.to) + place;
     return 'Move ' + edit.moves.length + ' variables → ' + label(edit.to) + place + ': ' + edit.moves.map((move) => move.key + ' (' + origin(move) + ')').join(', ');
+  }
+
+  // "Make Billing a subsection of Payments (at the end): its subsections Gateway, Invoices become headings"
+  function regroupSummary(tree, edit) {
+    const index = indexTree(tree);
+    const node = index.get(edit.target)?.node;
+    const place = edit.before ? ' (before ' + nodeLabel(index, edit.before, edit.labels) + ')' : ' (at the end)';
+    const kind = kindOf(node, tree);
+    const subs = (kind === 'section' ? node.items.filter((n) => n.items) : []).map((n) => n.group);
+    const detail = edit.level === 'subsection' && subs.length ? ': its subsections ' + subs.join(', ') + ' become headings'
+      : edit.level === 'heading' ? ': ' + (kind === 'section' ? 'its variables and subsections (as headings) follow it' : 'its variables follow it')
+      : kind === 'heading' ? ': the variables after it become its own' : '';
+    return edit.name + place + detail;
   }
 
   // "Add heading Login → Mail / Delivery (before MAIL_USER)", "Add separator → Mail (at the end)"
@@ -2332,6 +2549,7 @@
       const { edit } = change;
       for (const field of ['target', 'from', 'to', 'before']) if (edit[field]) edit[field] = follow(edit[field]);
       if (edit.chain) edit.chain = edit.chain.map(follow);
+      if (edit.was?.parent) edit.was.parent = follow(edit.was.parent);
       for (const move of edit.moves || []) { move.target = follow(move.target); move.from = move.from === null ? null : follow(move.from); }
     }
   }
@@ -2607,8 +2825,9 @@
         else if (node.kind === 'key' && state.matrix.layout?.writable) toggleSelection(node.label);
         break;
       case 'm': case 'M':
-        if (group || !state.matrix.layout?.writable) return;
-        if (node.kind === 'key') moveInStructure(structure.selection.size ? selectionNames() : [node.label]);
+        if (!state.matrix.layout?.writable || node.id === UNASSIGNED) return;
+        if (group) openRegroup(node.id, null, () => focusItem(structure.focus));
+        else if (node.kind === 'key') moveInStructure(structure.selection.size ? selectionNames() : [node.label]);
         else openMove([], () => focusItem(node.id), node.id);
         break;
       case 'ContextMenu':
@@ -2712,6 +2931,8 @@
       btn('Rename', 'Rename heading ' + node.label, () => { here(); startLayoutField('rename:' + node.id); }),
       btn(node.note ? 'Edit note' : 'Add note', 'Edit the note of heading ' + node.label, () => { here(); startLayoutField('note:' + node.id); }),
       btn('Move to…', 'Move heading ' + node.label + ' to another group or position', () => { here(); openMove([], () => focusItem(node.id), node.id); }),
+      btn('Make section', 'Make heading ' + node.label + ' a section with its variables', () => { here(); makeSection(node.id); }),
+      btn('Make subsection of…', 'Make heading ' + node.label + ' a subsection with its variables', () => { here(); openRegroup(node.id, 'subsection', () => focusItem(structure.focus)); }),
       btn('Remove heading', 'Remove heading ' + node.label + ' (its variables stay)', () => { here(); removeItem(entry.node, entry.parent); }),
     ]);
   }
@@ -2771,6 +2992,11 @@
         startLayoutField('subsection:' + node.id);
       }));
     }
+    const after = () => focusItem(structure.focus);
+    items.push(btn('Move to…', 'Move ' + node.label + ' to another place, changing its level if needed', () => { here(); openRegroup(node.id, null, after); }));
+    if (node.level === 1) items.push(btn('Make subsection of…', 'Make ' + node.label + ' a subsection of another section', () => { here(); openRegroup(node.id, 'subsection', after); }));
+    else items.push(btn('Make section', 'Make ' + node.label + ' a section', () => { here(); makeSection(node.id); }));
+    items.push(btn('Make heading in…', 'Make ' + node.label + ' a heading in another group', () => { here(); openRegroup(node.id, 'heading', after); }));
     const remove = btn('Remove empty group', 'Remove empty group ' + node.label, () => { here(); removeItem(entry.node, entry.parent); });
     remove.disabled = entry.node.items.length > 0;
     const up = btn('Move up', 'Move ' + node.label + ' up', () => { here(); shiftGroup(node.id, -1); });
@@ -2801,29 +3027,61 @@
     event.dataTransfer.setData('text/plain', text);
     event.dataTransfer.setDragImage(image, 10, 10);
     const index = indexTree(projectedLayout());
-    dnd = { group, ids: key ? names.map((name) => 'key:' + name) : [node.id], parent: node.parent?.id ?? 'root', index, image,
+    const tree = index.get('root').node;
+    dnd = { group, kind: key ? 'key' : kindOf(index.get(node.id)?.node, tree), ids: key ? names.map((name) => 'key:' + name) : [node.id], parent: node.parent?.id ?? 'root', index, image,
       source: item, sourceId: node.id, y: event.clientY, marked: null, hover: null, timer: null, raf: 0, seen: performance.now() };
     item.addEventListener('dragend', endDrag, { once: true });
     for (const id of dnd.ids) treeItem(id)?.classList.add('dragging');
     dnd.raf = requestAnimationFrame(autoScroll);
   }
 
-  // Where would a drop at the pointer go: {item, mode: 'before'|'after'|'into', to, before} or null.
+  // Where would a drop at the pointer go: {item, mode: 'before'|'after'|'into', to, before, level, plain, hint, node} or null.
+  // A section, subsection or heading can change its level: the target decides what it becomes (see the README of the editor).
+  //   top level line (edge of a section header)            -> a section
+  //   section header (middle), line between subsections     -> a subsection
+  //   subsection header (middle), a row inside a group      -> a heading at that place
+  // `plain` drops only reorder (same level, same parent) or move a heading, a key or a separator as it is.
   function dropTarget(event) {
     const item = event.target.closest?.('[role="treeitem"]');
     const node = item && structure.shown.find((candidate) => candidate.id === item.dataset.id);
     if (!node || !dnd || node.id === UNASSIGNED) return null;
     const box = item.getBoundingClientRect();
-    const upper = event.clientY < box.top + box.height / 2;
+    const ratio = (event.clientY - box.top) / box.height;
     const entry = dnd.index.get(node.id);
-    if (!dnd.group && node.kind === 'group') return { item, mode: 'into', to: node.id, before: null, node };
-    if (!entry || (dnd.group && (entry.parent.id !== dnd.parent || node.id === dnd.ids[0]))) return null;
-    const next = entry.parent.items[entry.parent.items.indexOf(entry.node) + 1]?.id ?? null;
-    return { item, mode: upper ? 'before' : 'after', to: entry.parent.id, before: upper ? node.id : next, node };
+    if (!entry) return null;
+    const kind = dnd.kind;
+    const source = dnd.index.get(dnd.sourceId).node;
+    const structural = kind === 'section' || kind === 'subsection' || kind === 'heading';
+    const hints = { section: 'as section', subsection: 'as subsection', heading: 'as heading' };
+    const plan = (mode, to, before, level) => {
+      const plain = plainMove(kind, level, dnd.parent, to);
+      const into = to === 'root' ? null : dnd.index.get(to)?.node;
+      return { item, mode, to, before, level, plain, node, hint: plain ? '' : kind === 'subsection' && level === 'subsection' ? 'into ' + titleOf(into) : hints[level] };
+    };
+    if (structural && within(dnd.index, node, source)) return null;
+    const siblings = entry.parent.items;
+    const next = siblings[siblings.indexOf(entry.node) + 1] ?? null;
+    if (node.kind === 'group') {
+      if (!structural) return { item, mode: 'into', to: node.id, before: null, level: null, plain: true, hint: '', node };
+      const zone = ratio < 0.3 ? 'before' : ratio > 0.7 ? 'after' : 'into';
+      if (entry.node.name !== undefined) { // a section header: the edges are positions among the sections, the middle is "into this section"
+        if (zone === 'into') return plan('into', node.id, null, 'subsection');
+        return plan(zone, 'root', zone === 'before' ? node.id : next?.id ?? null, 'section');
+      }
+      if (zone === 'into') return plan('into', node.id, null, 'heading'); // a heading moves as it is into a subsection, a group becomes one
+      return plan(zone, entry.parent.id, zone === 'before' ? node.id : next?.id ?? null, 'subsection');
+    }
+    // a key, heading or separator row inside a group
+    const upper = ratio < 0.5;
+    if (kind === 'subsection' || kind === 'section') return plan(upper ? 'before' : 'after', entry.parent.id, upper ? node.id : next && !next.items ? next.id : null, 'heading');
+    return { item, mode: upper ? 'before' : 'after', to: entry.parent.id, before: upper ? node.id : next?.id ?? null, level: 'heading', plain: true, hint: '', node };
   }
 
   function clearMark() {
-    if (dnd?.marked) dnd.marked.classList.remove('drop-line', 'drop-before', 'drop-after', 'drop-into');
+    if (dnd?.marked) {
+      dnd.marked.classList.remove('drop-line', 'drop-before', 'drop-after', 'drop-into');
+      delete dnd.marked.dataset.dropHint;
+    }
     if (dnd) dnd.marked = null;
   }
 
@@ -2838,6 +3096,7 @@
       clearMark();
       dnd.marked = drop.item;
       drop.item.classList.add(drop.mode === 'into' ? 'drop-into' : 'drop-line', 'drop-' + drop.mode);
+      if (drop.hint) drop.item.dataset.dropHint = drop.hint;
     }
     // a collapsed group opens after the pointer rested on its header
     if (drop.mode === 'into' && !structure.expanded.has(drop.node.id)) {
@@ -2883,9 +3142,12 @@
     if (!dnd) return;
     const drop = dropTarget(event);
     const ids = dnd.ids;
+    const source = dnd.sourceId;
     event.preventDefault();
     endDrag();
-    if (drop) moveItems(ids, drop.to, drop.before);
+    if (!drop) return;
+    if (drop.plain) moveItems(ids, drop.to, drop.before);
+    else regroupItem(source, drop.to, drop.before, drop.level);
   }
 
   function endDrag() {
@@ -3130,7 +3392,7 @@
     const tree = layoutTree();
     const summaries = [];
     for (const change of changes.filter((c) => c.edit)) {
-      summaries.push(change.edit.kind === 'move' ? moveSummary(indexTree(tree), change.edit) : change.edit.kind.startsWith('add-') ? addSummary(indexTree(tree), change.edit) : change.name);
+      summaries.push(change.edit.kind === 'move' ? moveSummary(indexTree(tree), change.edit) : change.edit.kind === 'regroup' ? regroupSummary(tree, { ...change.edit, name: change.name }) : change.edit.kind.startsWith('add-') ? addSummary(indexTree(tree), change.edit) : change.name);
       applyLayout(tree, change.edit, false);
     }
     if (state.skipped.length) nodes.unshift(skippedNotice());

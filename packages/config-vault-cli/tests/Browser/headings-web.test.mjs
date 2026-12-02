@@ -328,11 +328,13 @@ test('a heading cannot be moved into a group that has one with its name', { skip
   });
 });
 
-test('a subsection never moves above the headings and keys of its section', { skip }, async () => {
+test('a subsection never moves above the headings and keys of its section: dropped among them it becomes a heading', { skip }, async () => {
   await withEditor(emszmalVault, size, async ({ page }) => {
     await openTree(page, 'Integrations');
     await dragItem(page, await groupSel(page, 'emSzmal API'), itemSel('key:INTEGRATIONS_MODE'), 0.25);
-    assert.deepEqual(await queueNames(page), [], 'the drop changes nothing');
+    assert.deepEqual(await queueNames(page), ['Make emSzmal API a heading in Integrations'], 'a level change, see regroup.test.mjs');
+    assert.deepEqual((await treeText(page)).slice(0, 3), ['Integrations', 'emSzmal API', 'EMSZMAL_API_ID'], 'a heading, not a subsection above the keys');
+    await page.click('#queue-list button');
     assert.deepEqual((await treeText(page)).slice(0, 4), ['Integrations', 'INTEGRATIONS_MODE', 'emSzmal API', 'Webhooks']);
     const disabled = await page.evaluate((selector) => [...document.querySelectorAll(selector + ' .action-popover button')].filter((b) => b.disabled).map((b) => b.textContent), await groupSel(page, 'emSzmal API'));
     assert.deepEqual(disabled, ['Remove empty group', 'Move up'], 'the first subsection has no Move up, the section keys are no peers');
@@ -363,7 +365,7 @@ test('the keyboard reaches headings and separators, and Move to… opens with M'
     await page.keyboard.press('F10');
     await page.keyboard.up('Shift');
     await page.waitForFunction(() => !!document.querySelector('#structure-tree .action-popover:popover-open'));
-    assert.deepEqual(await page.$$eval('#structure-tree .action-popover:popover-open button', (n) => n.map((b) => b.textContent)), ['Rename', 'Edit note', 'Move to…', 'Remove heading']);
+    assert.deepEqual(await page.$$eval('#structure-tree .action-popover:popover-open button', (n) => n.map((b) => b.textContent)), ['Rename', 'Edit note', 'Move to…', 'Make section', 'Make subsection of…', 'Remove heading']);
   });
 });
 
