@@ -38,6 +38,11 @@ final readonly class LayerDocument
 
     private const string ENTRY = '/^\s*(export\s+)?([A-Za-z0-9_.]+)\s*=/';
 
+    private const string PLACEHOLDER = '/^#\s*([A-Za-z0-9_.]+)=[ \t]*\z/';
+
+    /** The only file where "# KEY=" is a placeholder (the key exists, it has no value here). */
+    public const string DEFAULT_FILE = 'default.env';
+
     /**
      * @param  list<LayerLine>  $lines
      * @param  list<LayerEntry>  $entries
@@ -88,6 +93,10 @@ final readonly class LayerDocument
                 $kinds[$index] = LineKind::Other;
                 $otherReason ??= sprintf('line %d is not a comment, a section header or a KEY=value entry', $index + 1);
             }
+        }
+
+        if ($file === self::DEFAULT_FILE) {
+            self::findPlaceholders($physicalLines, $kinds, $names);
         }
 
         [$headers, $marks] = self::headers($physicalLines, $kinds);
@@ -162,6 +171,36 @@ final readonly class LayerDocument
         };
 
         return new self($file, $content, $lines, $entries, $sections, $reason, $groups, $preamble, $reason ?? self::structureProblem($groups, $headers));
+    }
+
+    /**
+     * In default.env a comment line "# KEY=" (empty value) of a key that the file does not define (active or "#~") is a placeholder:
+     * only the first one of a key counts, the others and the ones of a defined key stay ordinary comments.
+     *
+     * @param  list<string>  $lines
+     * @param  array<int, LineKind>  $kinds
+     * @param  array<int, ?string>  $names
+     *
+     * @param-out array<int, LineKind>  $kinds
+     * @param-out array<int, ?string>  $names
+     */
+    private static function findPlaceholders(array $lines, array &$kinds, array &$names): void
+    {
+        $defined = [];
+
+        foreach ($kinds as $index => $kind) {
+            if (($kind === LineKind::Entry || $kind === LineKind::Disabled) && $names[$index] !== null) {
+                $defined[$names[$index]] = true;
+            }
+        }
+
+        foreach ($kinds as $index => $kind) {
+            if ($kind === LineKind::Comment && preg_match(self::PLACEHOLDER, rtrim($lines[$index], "\r\n"), $m) === 1 && Vault::isValidVariableName($m[1]) && ! isset($defined[$m[1]])) {
+                $kinds[$index] = LineKind::Placeholder;
+                $names[$index] = $m[1];
+                $defined[$m[1]] = true;
+            }
+        }
     }
 
     /**
@@ -277,7 +316,7 @@ final readonly class LayerDocument
         $header = null;
 
         $commentLike = static fn (int $i): bool => $kinds[$i] === LineKind::Comment || ($kinds[$i] === LineKind::Disabled && $names[$i] === null);
-        $blockLine = static fn (int $i): bool => $kinds[$i] === LineKind::Entry || ($kinds[$i] === LineKind::Disabled && $names[$i] !== null);
+        $blockLine = static fn (int $i): bool => $kinds[$i] === LineKind::Entry || $kinds[$i] === LineKind::Placeholder || ($kinds[$i] === LineKind::Disabled && $names[$i] !== null);
         $candidates = [];
         $isCandidate = static function (int $i) use (&$candidates, $kinds, $lines): bool {
             return $candidates[$i] ??= $kinds[$i] === LineKind::Comment && self::isCommentedVariable($lines[$i]);
@@ -392,7 +431,7 @@ final readonly class LayerDocument
                             self::mark($roles, range($at, $split - 1), LayerLine::ROLE_FREE);
                         }
                         $description = $split < $run ? range($split, $run - 1) : [];
-                        $blocks[] = new LayerBlock((string) $names[$run], $kinds[$run] === LineKind::Entry, $run, $description, $pending);
+                        $blocks[] = new LayerBlock((string) $names[$run], $kinds[$run] === LineKind::Entry, $run, $description, $pending, $kinds[$run] === LineKind::Placeholder);
                         $pending = [];
                         self::mark($roles, $description, LayerLine::ROLE_DESCRIPTION);
                         $at = $run + 1;
@@ -412,7 +451,7 @@ final readonly class LayerDocument
                 }
 
                 if ($blockLine($at)) {
-                    $blocks[] = new LayerBlock((string) $names[$at], $kinds[$at] === LineKind::Entry, $at, [], $pending);
+                    $blocks[] = new LayerBlock((string) $names[$at], $kinds[$at] === LineKind::Entry, $at, [], $pending, $kinds[$at] === LineKind::Placeholder);
                     $pending = [];
                     $at++;
 
@@ -614,6 +653,28 @@ final readonly class LayerDocument
         return $this->commentedEntries(LineKind::Comment);
     }
 
+    /**
+     * The placeholders "# KEY=" of default.env: keys that exist without a value in this file (always empty in other layers).
+     *
+     * @return list<LayerEntry>
+     */
+    public function placeholders(): array
+    {
+        $entries = [];
+
+        foreach ($this->groups as $group) {
+            foreach ($group->blocks as $block) {
+                if ($block->placeholder) {
+                    $line = $this->lines[$block->line];
+                    $description = array_map(fn (int $l): string => rtrim($this->lines[$l]->text, "\r\n"), $block->descriptionLines);
+                    $entries[] = new LayerEntry($block->key, '', false, $line->section, [], $block->line, null, $line->subsection, $description);
+                }
+            }
+        }
+
+        return $entries;
+    }
+
     /** The raw assignment inside a comment, including its original line ending. */
     public static function candidateAssignment(string $line): ?string
     {
@@ -718,6 +779,10 @@ final readonly class LayerDocument
     /** The layer note (trailing comment) of an entry line, null when it has none. */
     public function inlineNote(LayerBlock $block): ?string
     {
+        if ($block->placeholder) {
+            return null;
+        }
+
         $body = $this->lineBody($block->line);
         [, $suffix] = InlineComment::split($block->active ? $body : substr($body, strlen(self::DISABLED_PREFIX)));
         $text = $suffix === null ? '' : InlineComment::text($suffix);

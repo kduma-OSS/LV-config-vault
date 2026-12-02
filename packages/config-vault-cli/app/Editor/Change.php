@@ -25,6 +25,15 @@ final readonly class Change
 
     public const string REMOVE_SECTION = 'remove-section';
 
+    /** Internal (never parsed from a request): the placeholder "# KEY=" of a new key in default.env. */
+    public const string PLACEHOLDER = 'placeholder';
+
+    /** Internal: the default definition goes, the key stays (it is defined in another layer): it becomes a placeholder in place. */
+    public const string RESTORE_PLACEHOLDER = 'restore-placeholder';
+
+    /** Internal: the key is defined nowhere any more: its placeholder in default.env goes. */
+    public const string DROP_PLACEHOLDER = 'drop-placeholder';
+
     public const string LITERAL = 'literal';
 
     public const string EXPRESSION = 'expression';

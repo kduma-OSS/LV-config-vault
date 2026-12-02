@@ -37,6 +37,10 @@ use KDuma\ConfigVault\VaultException;
  * under it. A layer gets a heading (with its note) or a separator only when at least one key of its run (the keys after it up
  * to the next heading, separator or the end of the group) is in that layer, active or parked with "#~"; default.env gets all of
  * them. Keys the document does not list stay in the top zone, before the first header, in canonical order of first appearance.
+ *
+ * default.env lists every variable: a key of the document (and each key of $unassigned) that default.env has no definition of,
+ * active or "#~", gets the placeholder "# KEY=" with its description above it in its canonical slot; a key that has a value never
+ * gets one. An existing placeholder of a key that is neither in the document nor in $unassigned is removed (the variable is gone).
  */
 final class StructureWriter
 {
@@ -193,12 +197,31 @@ final class StructureWriter
             $sources[$this->identity($source->section, $source->subsection)] = $source;
 
             foreach ($source->blocks as $block) {
+                if ($block->placeholder && ! isset($plan['home'][$block->key]) && ! in_array($block->key, $plan['order'], true)) { // the variable left the document
+                    if ($block->free !== []) {
+                        throw VaultException::invalidFile($file, sprintf('the placeholder of %s has comments of its own above it and cannot be removed', $block->key));
+                    }
+
+                    continue;
+                }
                 $blocks[$block->key] = $block;
 
                 if (! isset($plan['home'][$block->key])) { // listed nowhere: stays in the top zone, without group
                     $loose[] = $block->key;
                 }
             }
+        }
+
+        $present = array_fill_keys(array_keys($blocks), true); // keys that get a line: default.env has all of them (a placeholder when it has no value)
+
+        if ($isDefault) {
+            foreach ($plan['order'] as $key) {
+                if (! isset($blocks[$key]) && ! isset($plan['home'][$key])) {
+                    $loose[] = $key;
+                    $present[$key] = true;
+                }
+            }
+            $present += array_fill_keys(array_keys($plan['home']), true);
         }
 
         $known = [];
@@ -224,7 +247,7 @@ final class StructureWriter
         foreach ($plan['groups'] as $group) {
             $source = $sources[$this->identity($group['section'], $group['subsection'])] ?? null;
 
-            if ($group['subsection'] !== null && ($source !== null && $source->trailingFree !== [] || array_any($group['keys'], static fn (string $key): bool => isset($blocks[$key])))) {
+            if ($group['subsection'] !== null && ($source !== null && $source->trailingFree !== [] || array_any($group['keys'], static fn (string $key): bool => isset($present[$key])))) {
                 $filled[(string) $group['section']] = true;
             }
         }
@@ -234,7 +257,7 @@ final class StructureWriter
 
         foreach ($plan['groups'] as $number => $group) {
             $source = $sources[$this->identity($group['section'], $group['subsection'])] ?? null;
-            $keys = $number === 0 ? $loose : array_values(array_filter($group['keys'], static fn (string $key): bool => isset($blocks[$key])));
+            $keys = $number === 0 ? $loose : array_values(array_filter($group['keys'], static fn (string $key): bool => isset($present[$key])));
             $free = $source === null ? [] : $source->trailingFree;
 
             if ($keys === [] && $free === [] && ($number === 0 || ! $isDefault) && ! ($group['subsection'] === null && isset($filled[(string) $group['section']]))) {
@@ -263,7 +286,7 @@ final class StructureWriter
             $items = [];
             $firstRuns = $group['note'] === null && $number !== 0;
 
-            foreach ($number === 0 ? array_map(static fn (string $key): array => ['k', $key, null], $keys) : $this->present($group['items'], $blocks, $isDefault) as $item) {
+            foreach ($number === 0 ? array_map(static fn (string $key): array => ['k', $key, null], $keys) : $this->present($group['items'], $present, $isDefault) as $item) {
                 if ($item[0] === 'h' || $item[0] === 's') {
                     $this->blank($out, $ending, 1);
                     $out[] = ($item[0] === 'h' ? $this->heading((string) $item[1]) : $this->separator()).$ending;
@@ -281,7 +304,20 @@ final class StructureWriter
                     continue;
                 }
                 $key = (string) $item[1];
-                $block = $blocks[$key];
+                $block = $blocks[$key] ?? null;
+
+                if ($block === null) { // default.env has no line for the key yet: a placeholder with the description above it
+                    $description = array_key_exists($key, $plan['descriptions']) ? $plan['descriptions'][$key] : ($number === 0 ? CommentText::normalise($current[$key] ?? null) : null);
+                    $firstRuns = false;
+
+                    foreach ($description === null ? [] : explode("\n", $description) as $text) {
+                        $out[] = CommentText::render($text).$ending;
+                    }
+                    $out[] = '# '.$key.'='.$ending;
+                    $items[] = [$key, $description];
+
+                    continue;
+                }
                 [$description, $entryLine] = $this->resolve($layer, $block, array_key_exists($key, $plan['descriptions']) ? $plan['descriptions'][$key] : ($number === 0 ? CommentText::normalise($current[$key] ?? null) ?? CommentText::normalise($layer->description($block)) : null), $current);
 
                 foreach ($block->free as $position => $run) {
@@ -341,16 +377,16 @@ final class StructureWriter
      * (all of them in default.env).
      *
      * @param  list<array{0: string, 1: ?string, 2: ?string}>  $items
-     * @param  array<string, LayerBlock>  $blocks
+     * @param  array<string, true>  $present  the keys the layer gets
      * @return list<array{0: string, 1: ?string, 2: ?string}>
      */
-    private function present(array $items, array $blocks, bool $isDefault): array
+    private function present(array $items, array $present, bool $isDefault): array
     {
         $result = [];
 
         foreach ($items as $position => $item) {
             if ($item[0] === 'k') {
-                if (isset($blocks[(string) $item[1]])) {
+                if (isset($present[(string) $item[1]])) {
                     $result[] = $item;
                 }
 
@@ -360,7 +396,7 @@ final class StructureWriter
             $run = false;
 
             for ($next = $position + 1; isset($items[$next]) && $items[$next][0] === 'k'; $next++) {
-                $run = $run || isset($blocks[(string) $items[$next][1]]);
+                $run = $run || isset($present[(string) $items[$next][1]]);
             }
 
             if ($isDefault || $run) {
@@ -401,6 +437,10 @@ final class StructureWriter
      */
     private function resolve(LayerDocument $layer, LayerBlock $block, ?string $target, ?array $current): array
     {
+        if ($block->placeholder) { // a placeholder has no layer note, the description is the shared one
+            return [$target, $layer->lines()[$block->line]->text];
+        }
+
         $own = CommentText::normalise($layer->description($block));
         $inline = $layer->inlineNote($block);
         $before = $current === null ? $target : CommentText::normalise($current[$block->key] ?? null);

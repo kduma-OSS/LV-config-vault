@@ -8,6 +8,7 @@ use Dotenv\Exception\InvalidFileException;
 use Dotenv\Parser\Parser;
 use KDuma\ConfigVault\Layer\AddGroup;
 use KDuma\ConfigVault\Layer\AddHeading;
+use KDuma\ConfigVault\Layer\AddPlaceholder;
 use KDuma\ConfigVault\Layer\AddSection;
 use KDuma\ConfigVault\Layer\CommentText;
 use KDuma\ConfigVault\Layer\ConvertCommentedKey;
@@ -19,10 +20,12 @@ use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\LayerEdit;
 use KDuma\ConfigVault\Layer\LayerGroup;
 use KDuma\ConfigVault\Layer\LineKind;
+use KDuma\ConfigVault\Layer\MakePlaceholder;
 use KDuma\ConfigVault\Layer\Position;
 use KDuma\ConfigVault\Layer\PositionKind;
 use KDuma\ConfigVault\Layer\RemoveDisabled;
 use KDuma\ConfigVault\Layer\RemoveKey;
+use KDuma\ConfigVault\Layer\RemovePlaceholder;
 use KDuma\ConfigVault\Layer\RemoveSection;
 use KDuma\ConfigVault\Layer\SetComment;
 use KDuma\ConfigVault\Layer\SetDescription;
@@ -191,6 +194,9 @@ final class VaultFileEditor
                 $edit instanceof SetDescription => $this->applySetDescription($current, $lines, $edit, $ending),
                 $edit instanceof SetNote => $this->applySetNote($current, $lines, $edit),
                 $edit instanceof RemoveKey => $this->applyRemoveKey($current, $lines, $expected, $edit),
+                $edit instanceof AddPlaceholder => $this->applyAddPlaceholder($current, $lines, $edit, $ending),
+                $edit instanceof MakePlaceholder => $this->applyMakePlaceholder($current, $lines, $expected, $edit),
+                $edit instanceof RemovePlaceholder => $this->applyRemovePlaceholder($current, $lines, $edit),
                 $edit instanceof AddSection => $this->applyAddSection($current, $lines, $edit, $ending),
                 $edit instanceof AddGroup => $this->applyAddGroup($current, $lines, $edit, $ending),
                 $edit instanceof AddHeading => $this->applyAddHeading($current, $lines, $edit, $ending),
@@ -302,6 +308,7 @@ final class VaultFileEditor
         };
         $newLine = $key.'='.$formatted;
         $existing = $this->keyLines($doc, $key);
+        $placeholder = $existing === [] ? $this->keyLines($doc, $key, LineKind::Placeholder) : [];
 
         if ($existing !== []) {
             $first = array_shift($existing);
@@ -311,6 +318,8 @@ final class VaultFileEditor
                 unset($lines[$index]);
             }
             $lines = array_values($lines);
+        } elseif ($placeholder !== []) { // the value takes the place of the placeholder, the description above stays
+            $lines[$placeholder[0]] = $newLine.$this->ending($lines[$placeholder[0]]);
         } else {
             [$index, $section] = $this->insertionPoint($doc, $edit->position ?? Position::end());
             if ($index > 0 && $doc->lines()[$index - 1]->kind === LineKind::Disabled) {
@@ -335,6 +344,109 @@ final class VaultFileEditor
             ValueMode::Expression => $this->signatures($file, $key.'='.$formatted)[$key],
             default => [$edit->value, []],
         };
+    }
+
+    /**
+     * @param  array<int, string>  $lines
+     *
+     * @param-out array<int, string>  $lines
+     */
+    private function applyAddPlaceholder(LayerDocument $doc, array &$lines, AddPlaceholder $edit, string $ending): void
+    {
+        $key = $edit->key;
+        $file = $doc->file();
+        $this->assertPlaceholderKey($doc, $key);
+
+        if ($this->keyBlock($doc, $key) !== null) {
+            return; // the file has a line for the key
+        }
+
+        [$index, $section] = $this->insertionPoint($doc, $edit->position ?? Position::end());
+
+        if ($index > 0 && $doc->lines()[$index - 1]->kind === LineKind::Disabled) {
+            $this->insertLines($lines, $index, [$ending], $ending);
+            $index++;
+        }
+        $this->insertLines($lines, $index, ['# '.$key.'='.$ending], $ending);
+
+        if ($edit->position?->kind === PositionKind::Start && $this->startsWithHeader($doc, $index)) {
+            $this->insertLines($lines, $index + 1, [$ending], $ending);
+        }
+
+        $landed = LayerDocument::parse($file, implode('', $lines))->lines()[$index] ?? null;
+
+        if ($landed === null || $landed->kind !== LineKind::Placeholder || $landed->name !== $key || $landed->section !== $section || ($edit->position?->kind === PositionKind::InSection && $landed->subsection !== null) || ($edit->position?->kind === PositionKind::StartOfGroup && $landed->subsection !== $edit->position->subsection) || ($edit->position?->kind === PositionKind::AfterHeading && $landed->subsection !== $edit->position->subsection)) {
+            throw VaultException::invalidFile($file, sprintf('the placeholder of %s did not land in the requested place', $key));
+        }
+    }
+
+    /**
+     * @param  array<int, string>  $lines
+     * @param  array<string, array{0: string, 1: list<int>}>  $expected
+     *
+     * @param-out array<int, string>  $lines
+     */
+    private function applyMakePlaceholder(LayerDocument $doc, array &$lines, array &$expected, MakePlaceholder $edit): void
+    {
+        $key = $edit->key;
+        $this->assertPlaceholderKey($doc, $key);
+        $active = $this->keyLines($doc, $key);
+        $indexes = $active ?: $this->keyLines($doc, $key, LineKind::Disabled);
+
+        if ($indexes === []) {
+            if ($this->keyLines($doc, $key, LineKind::Placeholder) !== []) {
+                return;
+            }
+
+            throw VaultException::invalidFile($doc->file(), sprintf('%s is not defined', $key));
+        }
+
+        $first = array_shift($indexes);
+        $lines[$first] = '# '.$key.'='.$this->ending($lines[$first]);
+
+        foreach ($indexes as $index) {
+            unset($lines[$index]);
+        }
+        $lines = array_values($lines);
+
+        if ($active !== []) {
+            unset($expected[$key]);
+        }
+
+        $block = $this->keyBlock(LayerDocument::parse($doc->file(), implode('', $lines)), $key);
+
+        if ($block === null || ! $block->placeholder) {
+            throw VaultException::invalidFile($doc->file(), sprintf('the placeholder of %s did not land in the requested place', $key));
+        }
+    }
+
+    /**
+     * @param  array<int, string>  $lines
+     *
+     * @param-out array<int, string>  $lines
+     */
+    private function applyRemovePlaceholder(LayerDocument $doc, array &$lines, RemovePlaceholder $edit): void
+    {
+        $this->assertPlaceholderKey($doc, $edit->key);
+        $block = $this->keyBlock($doc, $edit->key);
+
+        if ($block === null || ! $block->placeholder) {
+            return;
+        }
+
+        foreach ([...$block->descriptionLines, $block->line] as $index) {
+            unset($lines[$index]);
+        }
+        $lines = array_values($lines);
+    }
+
+    private function assertPlaceholderKey(LayerDocument $doc, string $key): void
+    {
+        $this->assertKey($key);
+
+        if ($doc->file() !== LayerDocument::DEFAULT_FILE || ! Vault::isValidVariableName($key)) {
+            throw VaultException::invalidFile($doc->file(), sprintf('a placeholder of %s belongs to default.env only', $key));
+        }
     }
 
     /**
@@ -467,7 +579,7 @@ final class VaultFileEditor
         $note = CommentText::prepare($edit->note);
         $block = $this->keyBlock($doc, $key);
 
-        if ($block === null) {
+        if ($block === null || $block->placeholder) {
             throw VaultException::invalidFile($file, sprintf('%s is not defined', $key));
         }
 
@@ -723,7 +835,7 @@ final class VaultFileEditor
     {
         $index = $this->sectionLine($doc, $edit->name);
 
-        if (array_any([...$doc->entries(), ...$doc->disabledEntries()], static fn ($entry): bool => $entry->section === $edit->name)) {
+        if (array_any([...$doc->entries(), ...$doc->disabledEntries(), ...$doc->placeholders()], static fn ($entry): bool => $entry->section === $edit->name)) {
             throw VaultException::invalidFile($doc->file(), sprintf('section "%s" still has entries', $edit->name));
         }
 
@@ -841,7 +953,7 @@ final class VaultFileEditor
                         return [$this->withComments($doc, $index), null];
                     }
 
-                    if ($line->kind === LineKind::Entry || $line->kind === LineKind::Disabled) {
+                    if ($line->kind === LineKind::Entry || $line->kind === LineKind::Disabled || $line->kind === LineKind::Placeholder) {
                         while ($index > 0 && $lines[$index - 1]->kind === LineKind::Comment) { // keep the comments with their entry
                             $index--;
                         }
@@ -858,7 +970,7 @@ final class VaultFileEditor
                 $index = $group === null ? $index : ($group->headerEnd ?? $index);
 
                 foreach ($lines as $i => $line) { // the keys of the section itself come before its subsections
-                    if (($line->kind === LineKind::Entry || $line->kind === LineKind::Disabled) && $line->section === $name && $line->subsection === null) {
+                    if (($line->kind === LineKind::Entry || $line->kind === LineKind::Disabled || $line->kind === LineKind::Placeholder) && $line->section === $name && $line->subsection === null) {
                         $index = $i;
                     }
                 }
@@ -908,7 +1020,7 @@ final class VaultFileEditor
             case PositionKind::After:
                 $key = (string) $position->target;
                 $this->assertKey($key);
-                $indexes = $this->keyLines($doc, $key) ?: $this->keyLines($doc, $key, LineKind::Disabled);
+                $indexes = $this->keyLines($doc, $key) ?: $this->keyLines($doc, $key, LineKind::Disabled) ?: $this->keyLines($doc, $key, LineKind::Placeholder);
 
                 if ($indexes === []) {
                     throw VaultException::invalidFile($doc->file(), sprintf('%s is not defined', $key));

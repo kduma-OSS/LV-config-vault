@@ -7,15 +7,18 @@ namespace App\Editor;
 use App\Keys\VaultLock;
 use App\Matrix\LayerStructure;
 use KDuma\ConfigVault\AtomicFile;
+use KDuma\ConfigVault\Layer\AddPlaceholder;
 use KDuma\ConfigVault\Layer\AddSection;
 use KDuma\ConfigVault\Layer\ConvertCommentedKey;
 use KDuma\ConfigVault\Layer\DisableKey;
 use KDuma\ConfigVault\Layer\EnableKey;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\LayerEdit;
+use KDuma\ConfigVault\Layer\MakePlaceholder;
 use KDuma\ConfigVault\Layer\Position;
 use KDuma\ConfigVault\Layer\RemoveDisabled;
 use KDuma\ConfigVault\Layer\RemoveKey;
+use KDuma\ConfigVault\Layer\RemovePlaceholder;
 use KDuma\ConfigVault\Layer\RemoveSection;
 use KDuma\ConfigVault\Layer\SetDescription;
 use KDuma\ConfigVault\Layer\SetNote;
@@ -154,14 +157,15 @@ final readonly class SavePlan
             throw new VaultException('Vault: layout.json is no longer used; send the etags of the layer files.');
         }
 
+        $layout = $changes->layout();
+        [$list, $gone] = $this->withPlaceholders($changes);
         $groups = [];
 
-        foreach ($changes as $change) {
+        foreach ($list as $change) {
             $groups[$change->path][] = $change;
         }
 
-        $files = array_map(static fn (Change $c): string => $c->file, $changes->all());
-        $layout = $changes->layout();
+        $files = array_map(static fn (Change $c): string => $c->file, $list);
         $structure = LayerStructure::read($this->vault);
 
         if ($layout !== null) {
@@ -172,7 +176,8 @@ final readonly class SavePlan
         }
         $this->assertEtags($etags, array_values(array_unique($files)), true);
 
-        $canonical = self::canonical($layout !== null ? $layout->document : $structure->document());
+        $document = self::withoutKeys($layout !== null ? $layout->document : $structure->document(), $gone);
+        $canonical = self::canonical($document);
         $editor = new VaultFileEditor;
         $rendered = [];
 
@@ -191,7 +196,7 @@ final readonly class SavePlan
         }
 
         if ($layout !== null) {
-            $rendered = $this->renderStructure($layout->document, $structure, $rendered);
+            $rendered = $this->renderStructure($document, $structure, $rendered, $gone);
         }
 
         $rendered = array_values($rendered);
@@ -206,14 +211,29 @@ final readonly class SavePlan
      *
      * @param  array<string, mixed>  $document
      * @param  array<string, array{file: string, path: string, old: string, new: string, existed: bool}>  $rendered  by path
+     * @param  list<string>  $gone  keys whose last definition this request removes (not in the document any more)
      * @return array<string, array{file: string, path: string, old: string, new: string, existed: bool}>
      */
-    private function renderStructure(array $document, VaultStructure $structure, array $rendered): array
+    private function renderStructure(array $document, VaultStructure $structure, array $rendered, array $gone = []): array
     {
         $writer = new StructureWriter;
         $default = $this->vault->defaultPath();
         $paths = array_values(array_unique([$default, ...VaultStructure::layerPaths($this->vault)]));
         $documents = [];
+        $unassigned = array_values(array_diff($structure->unassigned(), $gone));
+        $home = self::canonical($document)['keys'];
+
+        foreach ($paths as $path) { // keys of the layers that the document does not list stay at the top of every layer, default.env included
+            $base = $rendered[$path]['new'] ?? (is_file($path) ? (string) file_get_contents($path) : '');
+
+            foreach (LayerDocument::parse(basename($path), $base)->groups() as $group) {
+                foreach ($group->blocks as $block) {
+                    if (! isset($home[$block->key]) && ! in_array($block->key, $unassigned, true) && ! in_array($block->key, $gone, true)) {
+                        $unassigned[] = $block->key;
+                    }
+                }
+            }
+        }
 
         foreach ($paths as $path) {
             if (is_link($path)) {
@@ -222,7 +242,7 @@ final readonly class SavePlan
             $existed = is_file($path);
             $old = $rendered[$path]['old'] ?? ($existed ? (string) file_get_contents($path) : '');
             $base = $rendered[$path]['new'] ?? $old;
-            $new = $writer->render(LayerDocument::parse(basename($path), $base), $document, $structure->descriptions(), $structure->unassigned());
+            $new = $writer->render(LayerDocument::parse(basename($path), $base), $document, $structure->descriptions(), $unassigned);
             $documents[basename($path)] = LayerDocument::parse(basename($path), $new);
 
             if ($new !== $old || ! $existed) {
@@ -239,6 +259,144 @@ final readonly class SavePlan
         }
 
         return $rendered;
+    }
+
+    /**
+     * The changes of the request plus the placeholder changes of default.env (see the README, "Structure in layer files"), and the
+     * keys whose last definition the request removes (they disappear: their placeholder goes too, a structure document loses them).
+     *
+     * Without a structure operation (the StructureWriter does all of this by itself with one): a value set in a layer other than
+     * default.env for a key that default.env has no line for gets the placeholder there; the removal of a default definition of a key that
+     * stays defined elsewhere becomes a placeholder in place; the removal of the last definition of a key in every layer removes its
+     * placeholder. A vault without default.env is left alone (a structure save creates it).
+     *
+     * @return array{0: list<Change>, 1: list<string>}
+     */
+    private function withPlaceholders(ChangeSet $changes): array
+    {
+        $list = $changes->all();
+        $default = $this->vault->defaultPath();
+        $defs = []; // path => name => [active, parked]
+
+        foreach (array_values(array_unique([$default, ...VaultStructure::layerPaths($this->vault)])) as $path) {
+            $document = LayerDocument::read($path);
+
+            foreach ($document->entries() as $entry) {
+                $defs[$path][$entry->name]['active'] = true;
+            }
+
+            foreach ($document->disabledEntries() as $entry) {
+                $defs[$path][$entry->name]['parked'] = true;
+            }
+        }
+        $onDisk = array_keys($defs[$default] ?? []);
+        $placeholders = array_column(LayerDocument::read($default)->placeholders(), 'name');
+        $removing = [];
+
+        foreach ($list as $change) {
+            $key = &$defs[$change->path][$change->name];
+
+            switch ($change->op) {
+                case Change::SET:
+                case Change::ENABLE:
+                    $key = ['active' => true];
+                    break;
+                case Change::REMOVE:
+                    unset($key['active']);
+                    $removing[$change->name] = true;
+                    break;
+                case Change::DISABLE:
+                    unset($key['active']);
+                    $key['parked'] = true;
+                    break;
+                case Change::REMOVE_DISABLED:
+                    unset($key['parked']);
+                    $removing[$change->name] = true;
+                    break;
+                case Change::CONVERT_COMMENTED:
+                    $key['parked'] = true;
+                    break;
+            }
+            unset($key);
+        }
+        $alive = static function (string $name) use ($defs): bool {
+            return array_any($defs, static fn (array $names): bool => ($names[$name] ?? []) !== []);
+        };
+        $gone = array_values(array_filter(array_map(strval(...), array_keys($removing)), static fn (string $name): bool => ! $alive($name)));
+
+        if ($changes->layout() !== null || ! is_file($default) || is_link($default)) {
+            return [$list, $gone];
+        }
+
+        $out = [];
+        $has = array_merge($onDisk, $placeholders);
+
+        $valued = array_column(LayerDocument::read($default)->entries(), 'name');
+
+        foreach ($list as $change) {
+            if ($change->path === $default && $change->op === Change::REMOVE && ! in_array($change->name, $valued, true) && in_array($change->name, $placeholders, true)) {
+                continue; // only a placeholder here: nothing to remove, the placeholder goes with the last definition (or with the variable, see below)
+            }
+
+            if ($change->path === $default && ($change->op === Change::REMOVE || $change->op === Change::REMOVE_DISABLED) && $alive($change->name)) {
+                $change = new Change(Change::RESTORE_PLACEHOLDER, $change->column, $change->file, $change->path, $change->env, $change->name);
+            }
+            $out[] = $change;
+        }
+
+        foreach ($list as $change) {
+            if ($change->op === Change::SET && $change->path !== $default && ! in_array($change->name, $has, true)) {
+                $has[] = $change->name;
+
+                if (! array_any($list, static fn (Change $other): bool => $other->path === $default && $other->op === Change::SET && $other->name === $change->name)) {
+                    $out[] = new Change(Change::PLACEHOLDER, 'default', basename($default), $default, null, $change->name, section: $change->after === null || ! in_array($change->after, $has, true) ? $change->section : null, after: $change->after !== null && in_array($change->after, $has, true) ? $change->after : null);
+                }
+            }
+        }
+
+        foreach ($gone as $name) {
+            if (in_array($name, $placeholders, true)) {
+                $out[] = new Change(Change::DROP_PLACEHOLDER, 'default', basename($default), $default, null, $name);
+            }
+        }
+
+        return [$out, $gone];
+    }
+
+    /**
+     * The document without the keys.
+     *
+     * @param  array<string, mixed>  $document
+     * @param  list<string>  $gone
+     * @return array<string, mixed>
+     */
+    private static function withoutKeys(array $document, array $gone): array
+    {
+        if ($gone === []) {
+            return $document;
+        }
+        $filter = static function (array $items) use (&$filter, $gone): array {
+            $kept = [];
+
+            foreach ($items as $item) {
+                if (isset($item['key']) && in_array($item['key'], $gone, true)) {
+                    continue;
+                }
+
+                if (isset($item['items'])) {
+                    $item['items'] = $filter($item['items']);
+                }
+                $kept[] = $item;
+            }
+
+            return $kept;
+        };
+
+        foreach ($document['sections'] ?? [] as $at => $section) {
+            $document['sections'][$at]['items'] = $filter($section['items']);
+        }
+
+        return $document;
     }
 
     /**
@@ -335,10 +493,9 @@ final readonly class SavePlan
             }
         }
         // entries before the first section header, in file order: new keys without a section go after the last of them
-        $top = array_values(array_map(
-            static fn ($entry): string => $entry->name,
-            array_filter($document->entries(), static fn ($entry): bool => $entry->section === null),
-        ));
+        $topEntries = array_filter([...$document->entries(), ...$document->placeholders()], static fn ($entry): bool => $entry->section === null);
+        usort($topEntries, static fn ($a, $b): int => $a->line <=> $b->line);
+        $top = array_values(array_map(static fn ($entry): string => $entry->name, $topEntries));
         $slots = $document->structureReason() === null ? $this->slots($document, $canonical) : null;
 
         foreach ($group as $change) {
@@ -359,6 +516,21 @@ final readonly class SavePlan
                 } elseif ($change->op === Change::REMOVE_DISABLED) {
                     $slots?->forget($change->name);
                 }
+
+                continue;
+            }
+
+            if ($change->op === Change::RESTORE_PLACEHOLDER) {
+                $edits[] = new MakePlaceholder($change->name);
+                $defined = array_values(array_diff($defined, [$change->name]));
+
+                continue;
+            }
+
+            if ($change->op === Change::DROP_PLACEHOLDER) {
+                $edits[] = new RemovePlaceholder($change->name);
+                $top = array_values(array_diff($top, [$change->name]));
+                $slots?->forget($change->name);
 
                 continue;
             }
@@ -427,9 +599,11 @@ final readonly class SavePlan
             }
             $defined[] = $change->name;
 
-            $edits[] = $change->mode === Change::SECRET
+            $edits[] = $change->op === Change::PLACEHOLDER
+                ? new AddPlaceholder($change->name, $position)
+                : ($change->mode === Change::SECRET
                 ? new SetValue($change->name, $this->vault->encrypt((string) $change->env, $change->name, $change->value), ValueMode::Ciphertext, $position)
-                : new SetValue($change->name, $change->value, $change->mode === Change::EXPRESSION ? ValueMode::Expression : ValueMode::Literal, $position);
+                : new SetValue($change->name, $change->value, $change->mode === Change::EXPRESSION ? ValueMode::Expression : ValueMode::Literal, $position));
 
             if ($description !== null) {
                 $edits[] = new SetDescription($change->name, $description);

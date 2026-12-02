@@ -348,3 +348,19 @@ it('gives every row the heading it is under: a separator ends the run of a headi
         ->and($matrix->layout()['document']['sections'][0]['items'][1])->toBe(['heading' => 'Login', 'note' => 'Bank login'])
         ->and($matrix->layout()['writable'])->toBeTrue();
 });
+
+it('shows a placeholder of default.env as a missing cell, keeps its row, and never offers it as a candidate', function (): void {
+    ($this->write)('default.env', "# == Core ==\n# the key\n# KEY=\n# OLD=5\nREAL=1\n");
+    ($this->write)('production.env', "# == Core ==\nREAL=2\n");
+    $matrix = VaultMatrix::build($this->vault);
+    $default = $matrix->columns()[0];
+
+    expect(array_column($matrix->toArray()['rows'], 'name'))->toBe(['KEY', 'REAL'])
+        ->and($matrix->toArray()['rows'][0]['description'])->toBe('the key')
+        ->and($matrix->toArray()['rows'][0]['disabledOnly'])->toBeFalse()
+        ->and($matrix->cell('KEY', 'default')->state)->toBe(CellState::Missing)
+        ->and($matrix->cell('KEY', 'production')->state)->toBe(CellState::Missing)
+        ->and($matrix->cell('KEY', 'default')->commentedCandidate)->toBeFalse()
+        ->and($default->commentedCandidates)->toBe(['OLD'])
+        ->and($matrix->layout()['drift'])->toBe([]);
+});

@@ -427,6 +427,7 @@ it('reloads into a new matrix and keeps or repairs the cursor', function (): voi
     // the variable is gone after a "save": the cursor lands on the row now at its place
     file_put_contents($dir.'/staging.env', "# == App ==\nAPP_DEBUG=1\n# == Mail ==\nMAIL_PORT=587\n");
     file_put_contents($dir.'/staging.web.env', '');
+    file_put_contents($dir.'/default.env', str_replace(["# MAIL_HOST=\n", "# MAIL_PORT=\n"], '', (string) file_get_contents($dir.'/default.env')));
     $b->model->replace(TuiVault::matrix($dir));
     expect($b->cursor())->toBe('MAIL_PORT/staging');
 

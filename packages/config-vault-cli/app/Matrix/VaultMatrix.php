@@ -72,10 +72,10 @@ final class VaultMatrix
                 }
             }
         }
-        $known = []; // names with a value or a parked definition in a layer that could be read
+        $known = []; // names with a value, a parked definition or a placeholder (default.env) in a layer that could be read
 
         foreach ($columns as $column) {
-            foreach ([...array_keys($values[$column->id]), ...array_column($documents[$column->id]->disabledEntries(), 'name')] as $name) {
+            foreach ([...array_keys($values[$column->id]), ...array_column($documents[$column->id]->disabledEntries(), 'name'), ...array_column($documents[$column->id]->placeholders(), 'name')] as $name) {
                 $known[(string) $name] = true;
             }
         }
@@ -125,7 +125,7 @@ final class VaultMatrix
         }
 
         $rows = array_values(array_map(
-            static fn (MatrixRow $row): MatrixRow => new MatrixRow($row->name, $row->section, $row->subsection, $row->description, ! array_any($columns, static fn (MatrixColumn $column): bool => isset($values[$column->id][$row->name])), $row->heading),
+            static fn (MatrixRow $row): MatrixRow => new MatrixRow($row->name, $row->section, $row->subsection, $row->description, ! array_any($columns, static fn (MatrixColumn $column): bool => isset($values[$column->id][$row->name])) && array_any($columns, static fn (MatrixColumn $column): bool => isset($disabled[$column->id][$row->name])), $row->heading),
             $rows,
         ));
 
@@ -345,7 +345,7 @@ final class VaultMatrix
     private static function sectionInfo(LayerDocument $document): array
     {
         $keys = [];
-        foreach ($document->entries() as $entry) {
+        foreach ([...$document->entries(), ...$document->placeholders()] as $entry) {
             if ($entry->section !== null) {
                 $keys[$entry->section][] = $entry->name;
             }

@@ -41,7 +41,7 @@ it('previews only changed files, in change order', function (): void {
         ]),
     );
 
-    expect(array_column($result->files, 'file'))->toBe(['production.env'])
+    expect(array_column($result->files, 'file'))->toBe(['production.env', 'default.env'])
         ->and($result->problems)->toBe([]);
 });
 
@@ -54,13 +54,13 @@ it('reports conflicts and leaves no temporary directory behind', function (): vo
     $before = glob(sys_get_temp_dir().'/vault-edit-*') ?: [];
 
     try {
-        $this->plan->save(['production.env' => str_repeat('0', 64)], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]));
+        $this->plan->save(['default.env' => ($this->etag)('default.env'), 'production.env' => str_repeat('0', 64)], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]));
         $this->fail('expected a conflict');
     } catch (SaveConflict $e) {
         expect($e->files)->toBe(['production.env']);
     }
 
-    $this->plan->preview(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]));
+    $this->plan->preview(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]));
 
     expect(glob(sys_get_temp_dir().'/vault-edit-*') ?: [])->toBe($before)
         ->and(file_get_contents($this->dir.'/production.env'))->toBe("B=2\n");
@@ -68,19 +68,19 @@ it('reports conflicts and leaves no temporary directory behind', function (): vo
 
 it('saves despite a problem that exists already and reports it in the preview', function (): void {
     file_put_contents($this->dir.'/default.env', "A=1\nA=2\n");
-    $etags = ['production.env' => ($this->etag)('production.env')];
+    $etags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
     $changes = ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]);
     $preview = $this->plan->preview($etags, $changes);
 
     expect(implode("\n", $preview->problems))->toContain('more than once')
         ->and($preview->newProblems)->toBe([])
-        ->and($this->plan->save($etags, $changes)->saved)->toBe(['production.env'])
+        ->and($this->plan->save($etags, $changes)->saved)->toBe(['production.env', 'default.env'])
         ->and(file_get_contents($this->dir.'/production.env'))->toBe("B=2\nC=3\n");
 });
 
 it('rejects a save that introduces a problem and writes nothing', function (): void {
     $plan = new SavePlan($this->vault, fn (Vault $v): array => str_contains((string) file_get_contents($v->directory().'/production.env'), 'C=3') ? ['Vault: boom (in production.env)'] : []);
-    $etags = ['production.env' => ($this->etag)('production.env')];
+    $etags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
     $changes = ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]);
 
     expect($plan->preview($etags, $changes)->newProblems)->toBe(['Vault: boom (in production.env)']);
@@ -96,7 +96,7 @@ it('rejects a save that introduces a problem and writes nothing', function (): v
 
 it('judges public references by vault/config.json, before and after the edit', function (): void {
     $set = fn () => ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'VITE_X', 'value' => '${APP_NAME}', 'mode' => 'expression']]);
-    $etags = ['production.env' => ($this->etag)('production.env')];
+    $etags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
 
     try {
         $this->plan->save($etags, $set());
@@ -114,7 +114,7 @@ it('judges public references by vault/config.json, before and after the edit', f
 it('fixes a problem that exists already', function (): void {
     $old = KeyPair::generate();
     file_put_contents($this->dir.'/production.env', 'TOKEN='.KeyPair::seal('production', 'TOKEN', 'x', $old->publicKey())."\n");
-    $etags = ['production.env' => ($this->etag)('production.env')];
+    $etags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
     $changes = ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'TOKEN', 'value' => 'fresh', 'mode' => 'secret']]);
 
     expect($this->vault->check())->not->toBe([])
@@ -127,7 +127,7 @@ it('fixes a problem that exists already', function (): void {
 
 it('never copies private keys to the checked copy', function (): void {
     file_put_contents($this->dir.'/production.decrypt.key', $this->pair->secretKey());
-    $result = $this->plan->preview(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]));
+    $result = $this->plan->preview(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]));
     unlink($this->dir.'/production.decrypt.key');
 
     expect($result->problems)->toBe([]);
@@ -135,9 +135,9 @@ it('never copies private keys to the checked copy', function (): void {
 
 it('creates a variant file that exists only through its column', function (): void {
     file_put_contents($this->dir.'/production.web.env', "W=1\n");
-    $result = $this->plan->save(['production.web.env' => ($this->etag)('production.web.env')], ($this->changes)([['op' => 'set', 'column' => 'production.web', 'name' => 'S', 'value' => 'x', 'mode' => 'secret']]));
+    $result = $this->plan->save(['default.env' => ($this->etag)('default.env'), 'production.web.env' => ($this->etag)('production.web.env')], ($this->changes)([['op' => 'set', 'column' => 'production.web', 'name' => 'S', 'value' => 'x', 'mode' => 'secret']]));
 
-    expect($result->saved)->toBe(['production.web.env'])
+    expect($result->saved)->toBe(['production.web.env', 'default.env'])
         ->and(file_get_contents($this->dir.'/production.web.env'))->toContain("W=1\nS=vault:v1:");
 });
 
@@ -148,7 +148,7 @@ it('serialises saves with an exclusive lock and rejects the second writer with a
         $held = ! flock($other, LOCK_EX | LOCK_NB); // a second writer cannot get in while the first one writes
         fclose($other);
     });
-    $etags = ['production.env' => ($this->etag)('production.env')];
+    $etags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
     $changeA = ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]);
     $changeB = ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'D', 'value' => '4']]);
 
@@ -200,13 +200,13 @@ it('is not confused by a symbolic link at .gitignore', function (): void {
     symlink($real, $this->dir.'/.gitignore');
 
     try {
-        $result = $this->plan->save(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]));
+        $result = $this->plan->save(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]));
     } finally {
         unlink($this->dir.'/.gitignore');
         unlink($real);
     }
 
-    expect($result->saved)->toBe(['production.env']);
+    expect($result->saved)->toBe(['production.env', 'default.env']);
 });
 
 it('is not confused by a symbolic link at another layer file', function (): void {
@@ -215,7 +215,7 @@ it('is not confused by a symbolic link at another layer file', function (): void
     symlink($real, $this->dir.'/default.env');
 
     try {
-        $result = $this->plan->save(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]));
+        $result = $this->plan->save(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]));
     } finally {
         unlink($this->dir.'/default.env');
         unlink($real);
@@ -231,7 +231,7 @@ it('still blocks a real new problem when .gitignore is a link', function (): voi
     $plan = new SavePlan($this->vault, fn (Vault $v): array => str_contains((string) file_get_contents($v->directory().'/production.env'), 'C=3') ? ['Vault: boom'] : []);
 
     try {
-        expect(fn () => $plan->save(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']])))->toThrow(SaveRejected::class);
+        expect(fn () => $plan->save(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']])))->toThrow(SaveRejected::class);
     } finally {
         unlink($this->dir.'/.gitignore');
         unlink($real);
@@ -244,33 +244,33 @@ it('saves the first secret of an environment whose public key is a symbolic link
     symlink($real, $this->dir.'/production.public.key');
 
     try {
-        $result = $this->plan->save(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'S', 'value' => 'x', 'mode' => 'secret']]));
+        $result = $this->plan->save(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'S', 'value' => 'x', 'mode' => 'secret']]));
     } finally {
         unlink($this->dir.'/production.public.key');
         unlink($real);
     }
 
-    expect($result->saved)->toBe(['production.env'])
+    expect($result->saved)->toBe(['production.env', 'default.env'])
         ->and(file_get_contents($this->dir.'/production.env'))->toContain('S=vault:v1:');
 });
 
 it('keeps unsectioned keys in queue order in an empty layer even when a section is added between them', function (): void {
     file_put_contents($this->dir.'/staging.env', '');
-    $result = $this->plan->save(['staging.env' => ($this->etag)('staging.env')], ($this->changes)([
+    $result = $this->plan->save(['default.env' => ($this->etag)('default.env'), 'staging.env' => ($this->etag)('staging.env')], ($this->changes)([
         ['op' => 'set', 'column' => 'staging', 'name' => 'N1', 'value' => '1'],
         ['op' => 'set', 'column' => 'staging', 'name' => 'S1', 'value' => '2', 'section' => 'Sec'],
         ['op' => 'set', 'column' => 'staging', 'name' => 'N2', 'value' => '${N1}'],
     ]));
     $content = (string) file_get_contents($this->dir.'/staging.env');
 
-    expect($result->saved)->toBe(['staging.env'])
+    expect($result->saved)->toBe(['staging.env', 'default.env'])
         ->and(strpos($content, 'N1=1'))->toBeLessThan((int) strpos($content, 'N2='))
         ->and(strpos($content, 'N2='))->toBeLessThan((int) strpos($content, 'S1=2'));
 });
 
 it('judges public names by the prefixes of vault/config.json, in the checked copy too', function (): void {
     file_put_contents($this->dir.'/config.json', '{"public": {"prefixes": ["PUSHER_"]}}');
-    $etags = ['production.env' => ($this->etag)('production.env')];
+    $etags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
     $set = fn () => ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'PUSHER_KEY', 'value' => '${APP_NAME}', 'mode' => 'expression']]);
 
     try {
@@ -284,7 +284,7 @@ it('judges public names by the prefixes of vault/config.json, in the checked cop
 it('saves a layer note without any private key and leaves the value alone', function (): void {
     $cipher = KeyPair::seal('production', 'T', 'secret', $this->pair->publicKey());
     file_put_contents($this->dir.'/production.env', "B=2\nT={$cipher}\n");
-    $etags = ['production.env' => ($this->etag)('production.env')];
+    $etags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
 
     $this->plan->save($etags, ($this->changes)([
         ['op' => 'comment', 'column' => 'production', 'name' => 'T', 'comment' => 'api token'],
@@ -295,7 +295,7 @@ it('saves a layer note without any private key and leaves the value alone', func
 });
 
 it('puts comment edits after the other edits of the file, whatever the order of the changes', function (): void {
-    $this->plan->save(['production.env' => ($this->etag)('production.env')], ($this->changes)([
+    $this->plan->save(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], ($this->changes)([
         ['op' => 'comment', 'column' => 'production', 'name' => 'NEW', 'comment' => 'fresh'],
         ['op' => 'set', 'column' => 'production', 'name' => 'NEW', 'value' => 'v'],
     ]));
@@ -304,19 +304,19 @@ it('puts comment edits after the other edits of the file, whatever the order of 
 });
 
 it('rejects a comment on a key that does not exist', function (): void {
-    expect(fn () => $this->plan->preview(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'comment', 'column' => 'production', 'name' => 'NOPE', 'comment' => 'x']])))
+    expect(fn () => $this->plan->preview(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'comment', 'column' => 'production', 'name' => 'NOPE', 'comment' => 'x']])))
         ->toThrow(VaultException::class, 'NOPE is not defined');
 });
 
 it('removes the comment lines with a removed key and refuses remove plus comment of the same key', function (): void {
     file_put_contents($this->dir.'/production.env', "# about B\nB=2\n# about C\nC=3\n");
-    $etags = ['production.env' => ($this->etag)('production.env')];
+    $etags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
 
     $this->plan->save($etags, ($this->changes)([['op' => 'remove', 'column' => 'production', 'name' => 'B']]));
 
     expect(file_get_contents($this->dir.'/production.env'))->toBe("# about C\nC=3\n");
 
-    expect(fn () => $this->plan->preview(['production.env' => ($this->etag)('production.env')], ($this->changes)([
+    expect(fn () => $this->plan->preview(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], ($this->changes)([
         ['op' => 'comment', 'column' => 'production', 'name' => 'C', 'comment' => 'x'],
         ['op' => 'remove', 'column' => 'production', 'name' => 'C'],
     ])))->toThrow(VaultException::class, 'removed and commented');
@@ -434,7 +434,7 @@ it('puts a new key in its canonical slot with the shared description and creates
 it('places new keys after the nearest preceding key of the group and at the start of the group', function (): void {
     file_put_contents($this->dir.'/default.env', "# == Storage ==\n# Driver\nDRIVER=s3\nBUCKET=b\nREGION=r\n");
     file_put_contents($this->dir.'/production.env', "# == Storage ==\nDRIVER=file\nREGION=eu\n");
-    $tags = fn (): array => ['production.env' => ($this->etag)('production.env')];
+    $tags = fn (): array => ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
 
     $this->plan->save($tags(), ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'BUCKET', 'value' => 'mine']]));
 
@@ -452,7 +452,7 @@ it('never moves existing keys on a value save and does not mind existing drift',
     file_put_contents($this->dir.'/default.env', "# == Storage ==\nA=1\nB=2\nC=0\n");
     file_put_contents($this->dir.'/production.env', "# == Storage ==\nB=9\nA=8\n");
     $before = $this->vault->structure()->drift();
-    $this->plan->save(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]));
+    $this->plan->save(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]));
 
     expect($before)->not->toBe([])
         ->and(file_get_contents($this->dir.'/production.env'))->toBe("# == Storage ==\nB=9\nC=3\nA=8\n")
@@ -460,14 +460,14 @@ it('never moves existing keys on a value save and does not mind existing drift',
 });
 
 it('writes the comment operation as the inline layer note and refuses several lines', function (): void {
-    $tags = ['production.env' => ($this->etag)('production.env')];
+    $tags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
     $this->plan->save($tags, ($this->changes)([['op' => 'comment', 'column' => 'production', 'name' => 'B', 'comment' => 'mine']]));
 
     expect(file_get_contents($this->dir.'/production.env'))->toBe("B=2 # mine\n")
         ->and(VaultMatrix::build($this->vault)->cell('B', 'production')->comment)->toBe('mine')
         ->and(fn () => ($this->changes)([['op' => 'comment', 'column' => 'production', 'name' => 'B', 'comment' => "a\nb"]]))->toThrow(VaultException::class, 'single line');
 
-    $this->plan->save(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'comment', 'column' => 'production', 'name' => 'B', 'comment' => null]]));
+    $this->plan->save(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'comment', 'column' => 'production', 'name' => 'B', 'comment' => null]]));
 
     expect(file_get_contents($this->dir.'/production.env'))->toBe("B=2\n");
 });
@@ -524,7 +524,7 @@ it('rolls back a layer change if the combined structure save fails', function ()
 
 it('keeps a row with only a disabled definition in the matrix', function (): void {
     $changes = ($this->changes)([['op' => 'disable', 'column' => 'production', 'name' => 'B']]);
-    $this->plan->save(['production.env' => ($this->etag)('production.env')], $changes);
+    $this->plan->save(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], $changes);
     $matrix = VaultMatrix::build($this->vault);
 
     expect($matrix->cell('B', 'production')->disabled['value'])->toBe('2')
@@ -538,7 +538,7 @@ it('places consecutive new keys after explicit and implicit anchors in queue ord
         ['op' => 'set', 'column' => 'production', 'name' => 'SECOND', 'value' => '2'],
     ]);
 
-    $this->plan->save(['production.env' => ($this->etag)('production.env')], $changes);
+    $this->plan->save(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], $changes);
 
     expect(file_get_contents($this->dir.'/production.env'))->toBe("B=2\nFIRST=1\nSECOND=2\n");
 });
@@ -554,7 +554,7 @@ it('keeps the inline note of a key that is in one layer through a structure save
     $layout = VaultMatrix::build($this->vault)->layout();
 
     expect($layout['inlineCandidates'])->toBe(['A' => 'shared', 'C' => 'alone'])
-        ->and($layout['drift'])->toBe([]);
+        ->and($layout['drift'])->toBe(['C is missing from default.env']);
 
     $this->plan->save($tags(), ($this->changes)([['op' => 'layout', 'document' => $document([])]]));
 
@@ -675,4 +675,102 @@ it('creates the group and then the heading for a new key in a layer without them
         ->and($after)->toContain("\n".$head('Numery Kont Bankowych')."EMSZMAL_ADDITIONAL_ACCOUNT=acc\n")
         ->and($after)->not->toContain('Dane logowania')
         ->and($this->vault->structure()->drift())->toBe([]);
+});
+
+it('replaces the placeholder of default.env with a value set there, in place, keeping the description', function (): void {
+    file_put_contents($this->dir.'/default.env', "# The b\n# B=\nA=1\n");
+    file_put_contents($this->dir.'/production.env', "B=2\n");
+
+    $this->plan->save(['default.env' => ($this->etag)('default.env')], ($this->changes)([['op' => 'set', 'column' => 'default', 'name' => 'B', 'value' => '5']]));
+
+    expect(file_get_contents($this->dir.'/default.env'))->toBe("# The b\nB=5\nA=1\n");
+});
+
+it('turns the removed default definition of a key that stays defined elsewhere back into a placeholder, in place', function (): void {
+    file_put_contents($this->dir.'/default.env', "# The a\nA=1\nZ=9\n");
+    file_put_contents($this->dir.'/production.env', "A=2\n");
+
+    $this->plan->save(['default.env' => ($this->etag)('default.env')], ($this->changes)([['op' => 'remove', 'column' => 'default', 'name' => 'A']]));
+
+    expect(file_get_contents($this->dir.'/default.env'))->toBe("# The a\n# A=\nZ=9\n")
+        ->and(VaultMatrix::build($this->vault)->cell('A', 'default')->state)->toBe(CellState::Missing);
+
+    // defined nowhere else: the variable disappears with its description
+    file_put_contents($this->dir.'/default.env', "# The z\nZ=9\nA=1\n");
+    file_put_contents($this->dir.'/production.env', "B=2\n");
+    $this->plan->save(['default.env' => ($this->etag)('default.env')], ($this->changes)([['op' => 'remove', 'column' => 'default', 'name' => 'Z']]));
+
+    expect(file_get_contents($this->dir.'/default.env'))->toBe("A=1\n");
+});
+
+it('gives a new key whose first value goes to a layer its placeholder in default.env and needs the etag of that file', function (): void {
+    file_put_contents($this->dir.'/default.env', "# == S ==\nA=1\n\n\n# == T ==\nD=1\n");
+    file_put_contents($this->dir.'/production.env', "# == S ==\nA=2\n");
+    $change = fn (array $extra = []): ChangeSet => ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3', 'after' => 'A'] + $extra]);
+
+    expect(fn () => $this->plan->save(['production.env' => ($this->etag)('production.env')], $change()))->toThrow(VaultException::class, 'the etag of default.env is missing')
+        ->and(fn () => $this->plan->save(['default.env' => str_repeat('0', 64), 'production.env' => ($this->etag)('production.env')], $change()))->toThrow(SaveConflict::class)
+        ->and(file_get_contents($this->dir.'/production.env'))->toBe("# == S ==\nA=2\n");
+
+    $result = $this->plan->save(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], $change());
+
+    expect($result->saved)->toContain('default.env')->toContain('production.env')
+        ->and(file_get_contents($this->dir.'/production.env'))->toBe("# == S ==\nA=2\nC=3\n")
+        ->and(file_get_contents($this->dir.'/default.env'))->toBe("# == S ==\nA=1\n# C=\n\n\n# == T ==\nD=1\n");
+});
+
+it('does not touch default.env for a key it lists as a placeholder or defines, nor for a vault without one', function (): void {
+    file_put_contents($this->dir.'/default.env', "# C=\nA=1\n");
+    $result = $this->plan->save(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'C', 'value' => '3']]));
+
+    expect($result->saved)->toBe(['production.env']);
+
+    unlink($this->dir.'/default.env');
+    $result = $this->plan->save(['production.env' => ($this->etag)('production.env')], ($this->changes)([['op' => 'set', 'column' => 'production', 'name' => 'D', 'value' => '4']]));
+
+    expect($result->saved)->toBe(['production.env'])
+        ->and(is_file($this->dir.'/default.env'))->toBeFalse();
+});
+
+it('removes the placeholder of a key when its last definition goes, but not while another layer defines it', function (): void {
+    file_put_contents($this->dir.'/default.env', "# The b\n# B=\nA=1\n");
+    file_put_contents($this->dir.'/production.env', "B=2\n");
+    file_put_contents($this->dir.'/staging.env', "B=3\n");
+    $tags = fn (): array => ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env'), 'staging.env' => ($this->etag)('staging.env')];
+
+    $this->plan->save($tags(), ($this->changes)([['op' => 'remove', 'column' => 'production', 'name' => 'B']]));
+
+    expect(file_get_contents($this->dir.'/default.env'))->toBe("# The b\n# B=\nA=1\n");
+
+    $this->plan->save($tags(), ($this->changes)([['op' => 'remove', 'column' => 'staging', 'name' => 'B']]));
+
+    expect(file_get_contents($this->dir.'/default.env'))->toBe("A=1\n")
+        ->and(array_column(VaultMatrix::build($this->vault)->toArray()['rows'], 'name'))->toBe(['A']);
+});
+
+it('removes the placeholder with a layout that still lists the key when the request removes its last definition', function (): void {
+    file_put_contents($this->dir.'/default.env', "# == S ==\n# B=\nA=1\n");
+    file_put_contents($this->dir.'/production.env', "# == S ==\nB=2\n");
+    $document = ['version' => 1, 'sections' => [['name' => 'S', 'items' => [['key' => 'B'], ['key' => 'A']]]]];
+
+    $this->plan->save(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], ($this->changes)([
+        ['op' => 'remove', 'column' => 'production', 'name' => 'B'],
+        ['op' => 'layout', 'document' => $document],
+    ]));
+
+    expect(file_get_contents($this->dir.'/default.env'))->toBe(implode("\n", (new StructureWriter)->banner('S', true))."\nA=1\n");
+});
+
+it('removes a variable that only has a placeholder with a remove of its default cell', function (): void {
+    file_put_contents($this->dir.'/default.env', "# B=\nA=1\n");
+    file_put_contents($this->dir.'/production.env', "A=2\n");
+    $matrix = VaultMatrix::build($this->vault);
+
+    expect(array_column($matrix->toArray()['rows'], 'name'))->toBe(['B', 'A'])
+        ->and($matrix->cell('B', 'default')->state)->toBe(CellState::Missing)
+        ->and($matrix->cell('B', 'default')->commentedCandidate)->toBeFalse();
+
+    $this->plan->save(['default.env' => ($this->etag)('default.env')], ($this->changes)([['op' => 'remove', 'column' => 'default', 'name' => 'B']]));
+
+    expect(file_get_contents($this->dir.'/default.env'))->toBe("A=1\n");
 });

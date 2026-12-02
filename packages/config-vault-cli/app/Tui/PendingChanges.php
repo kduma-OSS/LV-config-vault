@@ -532,6 +532,15 @@ final class PendingChanges
             $etags[$column->file] = $column->exists ? $column->etag : null;
         }
 
+        // a value (or a removal) in another layer may add or drop the placeholder of its key in default.env: that file is touched too
+        if (array_any($this->queue, static fn (array $change): bool => in_array($change['op'], ['set', 'remove', 'remove-disabled'], true))) {
+            foreach ($matrix->columns() as $column) {
+                if ($column->env === null && $column->exists) {
+                    $etags[$column->file] = $column->etag;
+                }
+            }
+        }
+
         return $etags;
     }
 

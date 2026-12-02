@@ -626,7 +626,7 @@ it('adds a variable in a new section', function (): void {
         ->and($matrix)->toContain('§ Cache', 'CACHE_TTL in staging: 60 *')
         ->and($s->file('staging.env'))->toContain('CACHE_TTL=60 # Cache TTL', '###### Cache ######')
         ->and($s->file('default.env'))->toContain('###### Cache ######')
-        ->and($s->file('default.env'))->not->toContain('CACHE_TTL')
+        ->and($s->file('default.env'))->toContain("# CACHE_TTL=\n")
         ->and(is_file($s->dir.'/layout.json'))->toBeFalse();
 });
 
@@ -776,7 +776,7 @@ it('adds and removes sections in a layer file', function (): void {
             ['op' => 'add-section', 'column' => 'default', 'name' => 'Zed'],
             ['op' => 'remove-section', 'column' => 'staging', 'name' => 'Mail'],
         ])
-        ->and($s->file('default.env'))->toBe("# == App ==\nAPP_NAME=Vault\n\n\n# == Mail ==\n\n# == Zed ==\n")
+        ->and($s->file('default.env'))->toBe("# == App ==\nAPP_NAME=Vault\n\n\n# == Mail ==\n# MAIL_HOST=\n# API_TOKEN=\n\n# == Zed ==\n")
         ->and($s->file('staging.env'))->toBe("# == Empty ==\nMAIL_HOST=x\n");
 });
 

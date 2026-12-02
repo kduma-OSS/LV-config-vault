@@ -374,6 +374,7 @@ it('collects the etags of the touched columns only', function (): void {
     expect($etags)->toBe([
         'staging.env' => hash('sha256', (string) file_get_contents($dir.'/staging.env')),
         'production.env' => null,
+        'default.env' => hash('sha256', (string) file_get_contents($dir.'/default.env')), // a set may add a placeholder there
     ]);
 });
 

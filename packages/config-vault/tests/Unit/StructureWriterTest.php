@@ -318,7 +318,7 @@ it('renders and writes every layer of a vault, creating default.env, and stays s
     $changed = $writer->write($vault, $document);
 
     expect($changed)->toHaveCount(3)
-        ->and(file_get_contents($this->dir.'/default.env'))->toBe(writer_banner('A', true))
+        ->and(file_get_contents($this->dir.'/default.env'))->toBe(writer_banner('A', true)."# K=\n")
         ->and(file_get_contents($this->dir.'/production.env'))->toBe(writer_banner('A', true)."K=1 #desc\n")
         ->and(file_get_contents($this->dir.'/production.web.env'))->toBe(writer_banner('A', true)."K=2\n")
         ->and($writer->write($vault, $vault->structure()->document()))->toBe([])
@@ -374,7 +374,7 @@ it('keeps the inline note of a key that is in one layer after a structure save, 
     $default = $writer->render(LayerDocument::parse('default.env', $files['default.env']), $document, [], ['A', 'B']);
     $production = $writer->render(LayerDocument::parse('production.env', $files['production.env']), $document, [], ['A', 'B']);
 
-    expect($default)->toBe(writer_banner('S', true)."# same\nA=1\nB=1 # mine\n")
+    expect($default)->toBe(writer_banner('S', true)."# same\nA=1\nB=1 # mine\n# alone\n# C=\n")
         ->and($production)->toBe(writer_banner('S', true)."# same\nA=2\nB=2 # other\n# alone\nC=3\n");
 });
 

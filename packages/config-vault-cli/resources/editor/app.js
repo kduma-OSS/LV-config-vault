@@ -1106,6 +1106,10 @@
       if (c.op === 'remove' || c.op === 'disable') active.delete(c.name);
       return out;
     });
+    // default.env lists every variable: a new key in another layer gets a placeholder there and the last removal of a key drops it,
+    // so the file is touched (and needs its etag) by these changes
+    const standard = columnById('default');
+    if (standard && changes.some((c) => c.op === 'set' || c.op === 'remove' || c.op === 'remove-disabled')) etags[standard.file] = standard.exists ? standard.etag : null;
     if (included.some((c) => c.op === 'layout')) {
       Object.assign(etags, state.matrix.layout.etags); // the structure is written into every layer file
       changes.push({ op: 'layout', document: layoutDocument(included) });
@@ -1548,9 +1552,10 @@
       n++;
     }
     const entry = indexTree(projectedLayout()).get('key:' + row.name);
-    if (!skipped.length && entry && state.matrix.layout.writable && window.confirm('Also remove ' + row.name + ' from the layout?')) removeItem(entry.node, entry.parent);
+    let dropped = false;
+    if (!skipped.length && entry && state.matrix.layout.writable && window.confirm('Also remove ' + row.name + ' from the layout?')) { removeItem(entry.node, entry.parent); dropped = true; }
     if (skipped.length) toast(row.name + ' is also defined in read-only column(s): ' + skipped.join(', '), true);
-    if (!n && !skipped.length) toast(row.name + ' is not defined in any column.', true);
+    if (!n && !skipped.length && !dropped) toast(row.name + ' is not defined in any column.', true);
     render();
   }
 

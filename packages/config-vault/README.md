@@ -67,6 +67,8 @@ Layers are merged, lowest priority first: `default.env` < `{env}.env` < `{env}.{
 
 The layer files are the only store of the structure; there is no separate layout file. Every layer carries the headers of the sections and subsections where
 it has keys (disabled `#~` keys count), so a file stays readable on its own. `default.env` always carries the whole skeleton, empty groups included.
+`default.env` also lists **every variable**, because a variable defined only in sublayers would not keep its order: a variable without a value there is a
+**placeholder**, a comment line `# KEY=` (the name, `=` and nothing after it), with the shared description above it, in its canonical slot.
 
 ```
 # Preamble: a comment block at the top, ended by a blank line, stays on top
@@ -93,6 +95,15 @@ IMAGES_HOST=media.example.test
 #~ IMAGES_PORT=8080                                <- a disabled definition keeps its slot and description
 ```
 
+- **Placeholders** (`default.env` only): a comment line matching `^#\s*KEY=\s*$` for a valid variable name is the *presence* of the key in the file: it counts for the
+  order, the group, the heading run and the description above it, but it is **not** a definition (the loader ignores it, `Vault::load()` does not change), not a `#~` parked
+  definition and never a commented-out candidate (`LayerDocument::commentedCandidates()`; `LayerDocument::placeholders()` lists them). In other layers such a line keeps its
+  meaning (a comment, and a candidate). A line with a value (`# KEY=5`) is a candidate everywhere. In `default.env` only the first placeholder of a key counts, and
+  none for a key the file defines (active or `#~`): those lines stay ordinary comments. A value set in `default.env` for a key with a placeholder replaces the
+  placeholder line in place (the description stays); `VaultFileEditor` has the edits `AddPlaceholder`, `MakePlaceholder` (a definition becomes a placeholder in place)
+  and `RemovePlaceholder`. The `StructureWriter` writes a placeholder (with its description) into `default.env` for every key of the document, and for every
+  unassigned key, that `default.env` has no definition of, never one for a defined key, and removes the placeholder of a key that is no longer in the document or
+  unassigned (the variable is gone; refused when comments of their own stand above it). A vault without `default.env` has none until a structure save creates it.
 - **Banners** are what editors write: a section is a 5-line banner, a subsection a 3-line banner. Banner lines are 60 characters wide with the title centred
   and at least 3 `#` on each side; there are two blank lines before a section and one before a subsection. When reading, a run of full `#` lines (10 or more)
   around one `### Title ###` line is a section when at least two full lines are on both sides of the title and a subsection when it is one. A run with two titles
@@ -126,8 +137,9 @@ IMAGES_HOST=media.example.test
 - **Free comments** (a comment block before a commented-out `# KEY=value` line, or one that is neither a note nor a description) and the preamble are kept: a
   free block stays with the entry below it, or at the end of its group when there is none. Lines inside notes and descriptions are never offered as commented-out candidates.
 - **Order**: a section's own keys come before its subsections (the env format cannot express a section key after a subsection). The canonical order of
-  sections, subsections and keys is the first layer's order (`default.env`, then each environment file sorted by name, each variant after its environment); an
-  item first seen in a later layer is inserted right after the nearest preceding item of that layer that is canonical already, or at the start.
+  sections, subsections and keys is the first layer's order (`default.env`, then each environment file sorted by name, each variant after its environment). As
+  `default.env` lists every variable (placeholders included), it decides the order; the insertion rule (an item first seen in a later layer goes right after the
+  nearest preceding item of that layer that is canonical already, or at the start) only applies to the keys `default.env` lacks.
 - **Inline comments are always layer notes** (`LOG_CHANNEL="stack" #Main channel`), never descriptions. `VaultStructure::inlineDescriptionCandidates()` lists
   the keys without a description above them in any layer whose inline comment is the same text in every layer that has one (a key in one layer counts). Importing
   is explicit: put that text into the document as the description; the writer writes it above the key in every layer and drops every inline note identical to
@@ -138,7 +150,7 @@ IMAGES_HOST=media.example.test
   (`LayerDocument::structureReason()`); its values can still be read and, apart from `reason()`, edited.
 - **Drift** is a warning, never a `check()` problem. `VaultStructure::drift()` returns stable strings without values or texts:
   `KEY is in "A" in default.env but in "B" in production.env`, `KEY has a different description in production.env`, `production.env: key order differs`,
-  `production.env: group order differs`, `note of "Storage" differs in production.env`, `note of heading "Bank login" in "Mail / Smtp" differs in production.env`
+  `production.env: group order differs`, `KEY is missing from default.env` (only when `default.env` exists; a structure save adds the placeholder), `note of "Storage" differs in production.env`, `note of heading "Bank login" in "Mail / Smtp" differs in production.env`
   and `production.env: structure is read-only (<reason>)`. The order of keys, headings and separators together is `key order differs`.
 
 `VaultStructure::document()` returns the merged structure as a document (only real groups; the keys that belong to no group are `VaultStructure::unassigned()`; keys that a document does not list stay in that zone when it is written):

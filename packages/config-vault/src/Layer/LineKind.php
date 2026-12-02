@@ -14,5 +14,6 @@ enum LineKind
     case Separator;
     case Entry;
     case Disabled;
+    case Placeholder;
     case Other;
 }

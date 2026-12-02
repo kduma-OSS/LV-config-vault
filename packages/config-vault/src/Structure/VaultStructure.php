@@ -16,6 +16,10 @@ use KDuma\ConfigVault\Vault;
  * canonical order of sections, subsections and keys is the first layer's order; an item first seen in a later layer goes
  * right after the nearest preceding item of that layer that is canonical already (at the start if there is none).
  *
+ * default.env lists every variable: a key without a value there is a placeholder line "# KEY=" (see LayerDocument), so the
+ * canonical order is the order of default.env and the insertion rule only applies to the keys it lacks (drift
+ * "KEY is missing from default.env", reported only when the file exists).
+ *
  * The items of a group are its keys, headings and separators in one canonical order (the same insertion rule). A key is
  * identified by its name, a heading by (group, name), a separator by (group, the key that follows it in its layer, and a counter
  * when several separators and headings precede the same key); a separator that no key follows is identified by the end of the
@@ -497,6 +501,14 @@ final readonly class VaultStructure
                     $drift[] = sprintf('%s: key order differs', $file);
 
                     break;
+                }
+            }
+        }
+
+        if (isset($views[LayerDocument::DEFAULT_FILE])) { // default.env lists every variable, a value or a placeholder
+            foreach (array_keys($keyGroup) as $key) {
+                if (! isset($views[LayerDocument::DEFAULT_FILE]['keys'][$key])) {
+                    $drift[] = sprintf('%s is missing from %s', $key, LayerDocument::DEFAULT_FILE);
                 }
             }
         }
