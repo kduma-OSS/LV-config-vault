@@ -330,6 +330,11 @@ cell edits its comment; a new variable or a cell without its own value can take 
 
 The section tabs follow the shared layout. Use **Layout…** to manage sections and subsections, or open a variable’s row actions to move it or edit its description. A muted description with a filename is a suggestion from a layer comment. Copy it explicitly to share it across layers. Search matches variable names and saved descriptions. On narrow screens the description appears under the name.
 
+The **Variables | Structure** switch in the toolbar changes the view of the same session: the queue, Preview and Save are shared, and switching never resets the filters, drafts, visible layers or queued changes. **Variables** is the matrix. **Structure** is a tree of the layout (sections, subsections, variables with their descriptions, then **Unassigned** when some variables have no group) in the order of `layout.json`; it reflects queued layout edits and new draft variables. It starts collapsed and remembers what you expanded until the page is closed, also across a save that renames groups. The matrix-only controls (filters, **Show comments**, section tabs) are hidden there. Use ↑ ↓ to move, → to expand or enter a group, ← to collapse or go to the parent, Home and End to jump, Enter or Space to expand or collapse. A read-only layout still shows the tree and says why in the toolbar.
+
+- **Show in structure** (in a variable's row actions) opens the tree at that variable with its groups expanded. Switching back to Variables focuses the same variable and layer, with the same scroll position; if the variable was moved to a section the current tab hides, the tab follows it.
+- **Find in structure** searches group names, variable names and descriptions without case and without filtering the tree. The status shows `N of M`; the current match is highlighted and its groups expanded. Enter and Shift+Enter go to the next and previous match (wrapping around), Escape closes the search and focuses the current match. It does not touch the Variables filter.
+
 The first layout edit creates `vault/layout.json` when saved. Value edits alone preserve the derived layout. Preview lists layout and layer diffs together. After a conflict, reload and review the queued changes again. The editor reports edits whose targets or original fields changed. Physical layer headers remain available through the advanced file-header menu.
 
 A parked value appears alongside the effective inherited, missing or active value. Use the selected layer’s conversion action for a regular `# KEY=value` comment. Conversion candidates appear in the layer picker and become matrix and CSV rows after conversion if the key has no other definition. Layer actions enable, disable or remove the parked assignment, convert a commented assignment, or set a literal `null`. The disabled filter includes rows whose only definitions are parked.
@@ -551,6 +556,9 @@ vendor/bin/pest                        # runs ./config-vault in temporary projec
 vendor/bin/phpstan analyse
 php config-vault list
 ```
+
+The web editor also has browser tests (Node, headless Chrome through `puppeteer-core`, a fictional vault per test): run `npm ci && npm run test:editor` at the repository root
+after `composer install` here. They skip when Chrome or `vendor/` is missing; `CHROME_PATH` selects the browser and `EDITOR_BINARY` a built PHAR or binary instead of `./config-vault`.
 
 `config-vault --vault-dir` is read from `$_SERVER['argv']` in `bootstrap/app.php`, before the kernel bootstraps, because the Vault binding and the
 location of the `.env` depend on it.

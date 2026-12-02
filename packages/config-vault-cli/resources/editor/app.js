@@ -24,6 +24,7 @@
     queue: [],
     newRows: [], // {name, section}
     editing: null, // {col, name, kind: 'plain'|'secret'|'comment'}
+    view: 'variables', // 'variables' | 'structure'
     filter: '',
     tab: ALL_SECTIONS,
     tabInitialized: false,
@@ -141,17 +142,22 @@
     return col.variant ? col.env + ' · ' + col.variant : col.env;
   }
 
-  function adoptMatrix(matrix) {
+  // paths: group id -> name path before the change (a save passes the paths of the queue it just sent)
+  function adoptMatrix(matrix, paths = null) {
     const previous = state.matrix.layout;
     const changed = previous && (previous.etag !== matrix.layout?.etag ||
       JSON.stringify(previous.document) !== JSON.stringify(matrix.layout?.document));
+    if (changed && !paths) paths = structurePaths();
     state.matrix = matrix;
     if (matrix.columns.length && !visibleLayers().length) hiddenLayers.delete(matrix.columns[0].id);
     if (!state.tabInitialized) {
       state.tab = projectedLayout().items[0]?.name ?? ALL_SECTIONS;
       state.tabInitialized = true;
     }
-    if (changed) replayLayoutAfterChange(true);
+    if (changed) {
+      replayLayoutAfterChange(true);
+      translateStructure(paths);
+    }
     const known = new Set(matrix.rows.map((r) => r.name));
     state.newRows = state.newRows.filter((r) => !known.has(r.name));
   }
@@ -839,7 +845,8 @@
     if (state.dead) return;
     $('vault-dir').textContent = state.vaultDir;
     renderProblems();
-    renderGrid();
+    if (state.view === 'structure') renderStructure();
+    else renderGrid();
     renderQueue();
     renderSectionSelect();
     renderMissingSelect();
@@ -1555,7 +1562,7 @@
 
   function renderRow(row, cols) {
     const tr = el('tr');
-    const name = el('th', { scope: 'row', class: 'name' + (row.subsection ? ' subsection-member' : '') + (row.isNew ? ' is-new' : ''), title: row.name });
+    const name = el('th', { scope: 'row', class: 'name' + (row.subsection ? ' subsection-member' : '') + (row.isNew ? ' is-new' : ''), title: row.name, 'data-name': row.name });
     const options = [];
     if (row.isNew && !state.queue.some((c) => c.op === 'set' && c.name === row.name)) {
       options.push(el('button', {
@@ -1575,6 +1582,7 @@
         for (const col of targets) layerAction(op, col, row);
       }));
     }
+    options.push(btn('Show in structure', 'Show ' + row.name + ' in the Structure view', () => showInStructure(row)));
     if (state.matrix.layout?.writable) {
       options.push(btn('Move to…', 'Move ' + row.name + ' to another group or position', () => openMove(row)));
       options.push(btn('Edit description', 'Edit description of ' + row.name, () => startLayoutField('description:' + row.name)));
@@ -1646,7 +1654,7 @@
     const inherited = !pend && cell.state === 'inherited';
     const origin = inherited ? row.cells[cell.inheritedFrom] : cell;
     const source = inherited ? 'Inherited from ' + (columnById(cell.inheritedFrom)?.file || cell.inheritedFrom) : '';
-    const td = el('td', { class: 'cell-td' + (!canEdit ? ' readonly' : '') + (inherited ? ' inherited' : '') });
+    const td = el('td', { class: 'cell-td' + (!canEdit ? ' readonly' : '') + (inherited ? ' inherited' : ''), 'data-name': row.name, 'data-col': col.id });
     const box = el('div', { class: 'cell' });
     td.append(box);
     if (isEditing(col, row)) {
@@ -1894,6 +1902,359 @@
     }));
   }
 
+  // ---------- structure view ----------
+  // Expansion, focus and find are view preferences for the page's lifetime (like hiddenLayers).
+  const UNASSIGNED = 'unassigned';
+  const structure = {
+    expanded: new Set(), // group ids; first visit: everything collapsed
+    focus: null, // id of the tree item that holds the roving tabindex
+    position: null, // {name, col, section, scrollTop, scrollLeft} of the matrix when it was left
+    shown: [], // the visible nodes of the last render, in order
+    find: { open: false, query: '', current: null },
+  };
+  let lastMatrixFocus = null; // {name, col}: the matrix cell that had the focus last
+
+  // Document order: sections, their keys and subsections as laid out, then Unassigned.
+  function structureModel() {
+    const rows = new Map(allRows().map((row) => [row.name, row]));
+    const nodes = [];
+    const byId = new Map();
+    const add = (node, parent) => {
+      Object.assign(node, { parent, level: parent ? parent.level + 1 : 1, count: 0 });
+      nodes.push(node);
+      byId.set(node.id, node);
+      if (node.kind === 'key') for (let up = parent; up; up = up.parent) up.count++;
+      return node;
+    };
+    const walk = (items, parent) => {
+      for (const item of items) {
+        if (item.key) {
+          const row = rows.get(item.key);
+          if (row) add({ id: item.id, kind: 'key', label: item.key, row, description: row.description || '' }, parent);
+        } else walk(item.items, add({ id: item.id, kind: 'group', label: item.name ?? item.group }, parent));
+      }
+    };
+    walk(projectedLayout().items, null);
+    const free = [...rows.values()].filter((row) => row.section === null);
+    if (free.length) {
+      const group = add({ id: UNASSIGNED, kind: 'group', label: 'Unassigned' }, null);
+      for (const row of free) add({ id: 'key:' + row.name, kind: 'key', label: row.name, row, description: row.description || '' }, group);
+    }
+    return { nodes, byId };
+  }
+
+  function structurePaths() {
+    const paths = new Map();
+    const walk = (node, path) => {
+      for (const child of node.items || []) {
+        if (!child.items) continue;
+        const at = [...path, child.name ?? child.group];
+        paths.set(child.id, JSON.stringify(at));
+        walk(child, at);
+      }
+    };
+    walk(projectedLayout(), []);
+    return paths;
+  }
+
+  // Group ids are path based: after a save renamed or created groups get new ids, so follow them by name path.
+  function translateStructure(paths) {
+    const ids = new Map([...structurePaths()].map(([id, path]) => [path, id]));
+    const follow = (id) => {
+      const path = paths.get(id);
+      return path === undefined ? id : ids.get(path) ?? null;
+    };
+    structure.expanded = new Set([...structure.expanded].map(follow).filter(Boolean));
+    structure.focus = follow(structure.focus);
+    structure.find.current = follow(structure.find.current);
+  }
+
+  const isShown = (node) => {
+    for (let up = node.parent; up; up = up.parent) if (!structure.expanded.has(up.id)) return false;
+    return true;
+  };
+  const findNeedle = () => structure.find.open ? structure.find.query.trim().toLowerCase() : '';
+  const matchesFind = (node, needle) => node.label.toLowerCase().includes(needle) || (node.description || '').toLowerCase().includes(needle);
+
+  function marked(text, needle) {
+    if (!needle) return [text];
+    const lower = text.toLowerCase();
+    const parts = [];
+    let at = 0;
+    for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, at)) {
+      parts.push(text.slice(at, i), el('mark', { text: text.slice(i, i + needle.length) }));
+      at = i + needle.length;
+    }
+    parts.push(text.slice(at));
+    return parts;
+  }
+
+  function structureDescription(node, needle) {
+    const row = node.row;
+    const id = 'description:' + row.name;
+    if (!state.matrix.layout?.writable) return el('span', { class: 'tree-description', title: node.description }, marked(node.description, needle));
+    if (layoutField === id) {
+      const control = descriptionControl(row, node.description, '', matchMedia('(max-width: 1099px)').matches);
+      appendDescriptionDestination(control, row);
+      return control;
+    }
+    return el('button', {
+      type: 'button', class: 'tree-description layout-edit-text' + (node.description ? '' : ' hint'), 'data-layout-field': id,
+      'aria-label': 'Edit description of ' + row.name, title: node.description || 'Edit description', on: { click: () => startLayoutField(id) },
+    }, node.description ? marked(node.description, needle) : ['+ Description']);
+  }
+
+  function renderStructure() {
+    const tree = $('structure-tree');
+    const hadFocus = tree.contains(document.activeElement);
+    const top = tree.scrollTop;
+    const model = structureModel();
+    for (const id of structure.expanded) if (!model.byId.has(id)) structure.expanded.delete(id);
+    const find = structure.find;
+    const needle = findNeedle();
+    const matches = needle ? model.nodes.filter((node) => matchesFind(node, needle)) : [];
+    if (needle && !matches.some((node) => node.id === find.current)) find.current = matches[0]?.id ?? null;
+    const shown = model.nodes.filter(isShown);
+    structure.shown = shown;
+    let focus = model.byId.get(structure.focus);
+    while (focus && !isShown(focus)) focus = focus.parent;
+    structure.focus = (focus ?? shown[0])?.id ?? null;
+
+    const item = (node) => {
+      const group = node.kind === 'group';
+      const current = Boolean(needle) && node.id === find.current;
+      return el('div', {
+        role: 'treeitem', 'data-id': node.id, 'aria-level': node.level, 'aria-expanded': group ? String(structure.expanded.has(node.id)) : undefined,
+        'aria-current': current ? 'true' : undefined, tabindex: node.id === structure.focus ? '0' : '-1',
+        class: 'tree-item ' + node.kind + ' level-' + node.level + (current ? ' find-current' : ''),
+      }, group ? [
+        el('span', { class: 'tree-chevron', 'aria-hidden': 'true', text: structure.expanded.has(node.id) ? '▾' : '▸' }),
+        el('span', { class: 'tree-label' }, marked(node.label, needle)),
+        el('span', { class: 'tree-count', text: node.count + (node.count === 1 ? ' variable' : ' variables') }),
+      ] : [
+        el('span', { class: 'key-name tree-label' }, marked(node.label, needle)),
+        structureDescription(node, needle),
+      ]);
+    };
+    tree.replaceChildren(...(shown.length ? shown.map(item) : [el('p', { class: 'hint tree-empty', text: 'No variables yet. Use Add variable to create one.' })]));
+    tree.scrollTop = top;
+
+    const layout = state.matrix.layout;
+    $('structure-reason').textContent = layout?.writable ? '' : layout?.reason || 'The layout is read-only.';
+    const at = matches.findIndex((node) => node.id === find.current);
+    $('find-status').textContent = !needle ? '' : matches.length ? (at + 1) + ' of ' + matches.length : 'No matches';
+    $('find-prev').disabled = $('find-next').disabled = matches.length === 0;
+    $('expand-all').disabled = model.nodes.every((node) => node.kind === 'key');
+    if (hadFocus && !focusTarget) focusItem(structure.focus);
+  }
+
+  const treeItem = (id) => [...$('structure-tree').children].find((child) => child.dataset.id === id);
+
+  function setRoving(id) {
+    structure.focus = id;
+    for (const child of $('structure-tree').children) if (child.dataset.id) child.tabIndex = child.dataset.id === id ? 0 : -1;
+  }
+
+  function focusItem(id, block = 'nearest') {
+    const item = id && treeItem(id);
+    if (!item) return;
+    setRoving(id);
+    item.focus({ preventScroll: true });
+    item.scrollIntoView({ block });
+  }
+
+  function setExpanded(id, open) {
+    if (open) structure.expanded.add(id); else structure.expanded.delete(id);
+    structure.focus = id;
+    renderStructure();
+    focusItem(id);
+  }
+
+  function expandAll(open) {
+    structure.expanded = open ? new Set(structureModel().nodes.filter((node) => node.kind === 'group').map((node) => node.id)) : new Set();
+    renderStructure();
+  }
+
+  function treeKey(event) {
+    const item = event.target;
+    if (item.getAttribute?.('role') !== 'treeitem' || event.altKey || event.ctrlKey || event.metaKey) return;
+    const shown = structure.shown;
+    const at = shown.findIndex((node) => node.id === item.dataset.id);
+    const node = shown[at];
+    if (!node) return;
+    const go = (target) => { if (target) focusItem(target.id); };
+    const group = node.kind === 'group';
+    const open = structure.expanded.has(node.id);
+    switch (event.key) {
+      case 'ArrowDown': go(shown[at + 1]); break;
+      case 'ArrowUp': go(shown[at - 1]); break;
+      case 'Home': go(shown[0]); break;
+      case 'End': go(shown.at(-1)); break;
+      case 'ArrowRight':
+        if (group && !open) setExpanded(node.id, true);
+        else if (group && shown[at + 1]?.parent === node) go(shown[at + 1]);
+        break;
+      case 'ArrowLeft':
+        if (group && open) setExpanded(node.id, false);
+        else go(node.parent);
+        break;
+      case 'Enter': case ' ':
+        if (group) setExpanded(node.id, !open);
+        break;
+      default: return;
+    }
+    event.preventDefault();
+  }
+
+  // ----- find in structure -----
+  function syncFind() {
+    $('find-box').hidden = !structure.find.open;
+    $('find-btn').setAttribute('aria-expanded', String(structure.find.open));
+  }
+
+  function openFind() {
+    const find = structure.find;
+    find.open = true;
+    syncFind();
+    $('find-input').value = find.query;
+    $('find-input').focus();
+    $('find-input').select();
+    find.current = null;
+    if (find.query.trim()) findStep(1); else renderStructure();
+  }
+
+  function closeFind() {
+    const find = structure.find;
+    const current = find.current;
+    find.open = false;
+    find.current = null;
+    if (current) structure.focus = current;
+    syncFind();
+    renderStructure();
+    focusItem(structure.focus);
+  }
+
+  // delta: +1 next, -1 previous (wraps around); the current match and its ancestors are shown
+  function findStep(delta) {
+    const needle = findNeedle();
+    if (!needle) return;
+    const model = structureModel();
+    const matches = model.nodes.filter((node) => matchesFind(node, needle));
+    const at = matches.findIndex((node) => node.id === structure.find.current);
+    const next = matches[at < 0 ? (delta > 0 ? 0 : matches.length - 1) : (at + delta + matches.length) % matches.length];
+    structure.find.current = next?.id ?? null;
+    if (next) {
+      for (let up = next.parent; up; up = up.parent) structure.expanded.add(up.id);
+      structure.focus = next.id;
+    }
+    renderStructure();
+    $('structure-tree').querySelector('.find-current')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  // ----- switching views -----
+  function syncView() {
+    const inStructure = state.view === 'structure';
+    $('grid-wrap').hidden = inStructure;
+    $('structure-wrap').hidden = !inStructure;
+    for (const id of ['filters', 'show-comments-label', 'section-tabs']) $(id).hidden = inStructure;
+    $('view-variables').setAttribute('aria-pressed', String(!inStructure));
+    $('view-structure').setAttribute('aria-pressed', String(inStructure));
+  }
+
+  function recordMatrixPosition() {
+    const wrap = $('grid-wrap');
+    const name = lastMatrixFocus?.name ?? null;
+    structure.position = {
+      name, col: lastMatrixFocus?.col ?? null, section: allRows().find((row) => row.name === name)?.section,
+      scrollTop: wrap.scrollTop, scrollLeft: wrap.scrollLeft,
+    };
+  }
+
+  function restoreMatrixPosition(position, recentre) {
+    const wrap = $('grid-wrap');
+    wrap.scrollTop = position.scrollTop;
+    wrap.scrollLeft = position.scrollLeft;
+    const hosts = position.name ? [...$('grid').querySelectorAll('[data-name]')].filter((node) => node.dataset.name === position.name) : [];
+    const host = hosts.find((node) => node.dataset.col === position.col) ?? hosts.find((node) => node.tagName === 'TH');
+    if (!host) return;
+    if (host.tagName === 'TH') host.tabIndex = -1;
+    (host.querySelector('.val, input, textarea, button, [tabindex]') ?? host).focus({ preventScroll: true });
+    const box = host.getBoundingClientRect();
+    const area = wrap.getBoundingClientRect();
+    if (recentre || box.bottom < area.top || box.top > area.bottom) host.scrollIntoView({ block: 'center', inline: 'nearest' });
+  }
+
+  function setView(mode, restore = true) {
+    if (state.dead || state.view === mode) return;
+    let recentre = false;
+    if (state.view === 'variables') {
+      recordMatrixPosition();
+      hideReveal(false);
+    } else if (restore && structure.position?.name) {
+      // the variable may have been moved to a section that the current tab hides
+      const position = structure.position;
+      const row = allRows().find((candidate) => candidate.name === position.name);
+      if (row && state.tab !== ALL_SECTIONS && state.tab !== row.section) state.tab = row.section;
+      recentre = !!row && position.section !== row.section;
+    }
+    state.view = mode;
+    syncView();
+    render();
+    if (mode === 'structure') focusItem(structure.focus);
+    else if (restore && structure.position) restoreMatrixPosition(structure.position, recentre);
+  }
+
+  function showInStructure(row) {
+    const id = 'key:' + row.name;
+    const same = lastMatrixFocus?.name === row.name;
+    lastMatrixFocus = { name: row.name, col: (same && lastMatrixFocus.col) || visibleLayers()[0]?.id || null };
+    for (let up = structureModel().byId.get(id)?.parent; up; up = up.parent) structure.expanded.add(up.id);
+    structure.focus = id;
+    setView('structure');
+    focusItem(id, 'center');
+  }
+
+  function wireStructure() {
+    const tree = $('structure-tree');
+    const find = $('find-input');
+    $('view-variables').addEventListener('click', () => setView('variables'));
+    $('view-structure').addEventListener('click', () => setView('structure'));
+    $('grid-wrap').addEventListener('focusin', (event) => {
+      const host = event.target.closest?.('[data-name]');
+      if (!host) return;
+      const name = host.dataset.name;
+      lastMatrixFocus = { name, col: host.dataset.col ?? (lastMatrixFocus?.name === name ? lastMatrixFocus.col : null) };
+    });
+    tree.addEventListener('focusin', (event) => {
+      const id = event.target.closest?.('[role="treeitem"]')?.dataset.id;
+      if (id) setRoving(id);
+    });
+    tree.addEventListener('click', (event) => {
+      const item = event.target.closest('[role="treeitem"]');
+      if (!item || event.target.closest('button, input, select, form')) return;
+      const node = structure.shown.find((candidate) => candidate.id === item.dataset.id);
+      if (node?.kind === 'group') setExpanded(node.id, !structure.expanded.has(node.id));
+      else if (node) focusItem(node.id);
+    });
+    tree.addEventListener('keydown', treeKey);
+    $('expand-all').addEventListener('click', () => expandAll(true));
+    $('collapse-all').addEventListener('click', () => expandAll(false));
+    $('find-btn').addEventListener('click', () => { if (structure.find.open) find.focus(); else openFind(); });
+    $('find-next').addEventListener('click', () => findStep(1));
+    $('find-prev').addEventListener('click', () => findStep(-1));
+    $('find-close').addEventListener('click', closeFind);
+    find.addEventListener('input', () => {
+      structure.find.query = find.value;
+      structure.find.current = null;
+      if (find.value.trim()) findStep(1); else renderStructure();
+    });
+    find.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Enter') { event.preventDefault(); findStep(event.shiftKey ? -1 : 1); }
+      else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeFind(); }
+    });
+  }
+
   // ---------- modal ----------
   function setModal(title, nodes, { save = false, reload = false } = {}) {
     $('modal-title').textContent = title;
@@ -2009,13 +2370,14 @@
     if (status === 422) return invalid(json);
     if (!ok || !json) { setModal('Save failed', [el('p', { class: 'msg-error', text: 'The server could not save the changes.' })]); return; }
     // only the changes that were sent are done; whatever was queued while the request was in flight stays
+    const paths = structurePaths();
     clearSnapshot();
     const sent = new Set(snap.ids);
     for (const c of state.queue) if (sent.has(c.id)) wipe(c);
     state.queue = state.queue.filter((c) => !sent.has(c.id));
     state.rev++;
     state.editing = null;
-    adoptMatrix(json.matrix);
+    adoptMatrix(json.matrix, paths);
     if ($('modal').open) $('modal').close();
     render();
     toast('Saved: ' + (json.saved || []).join(', '));
@@ -2106,7 +2468,8 @@
     $('filter').value = '';
     $('disabled-filter').checked = false;
     $('add-dialog').close();
-    render();
+    if (state.view !== 'variables') setView('variables', false);
+    else render();
     const row = [...$('grid').querySelectorAll('th.name')].find((cell) => cell.title === name);
     row?.setAttribute('tabindex', '-1');
     row?.focus();
@@ -2126,6 +2489,7 @@
       btn('Export CSV', 'Export CSV', () => guarded(exportCsv)),
       btn('Quit', 'Quit editor', () => guarded(quit)),
     ], 'Menu'));
+    wireStructure();
     $('add-btn').addEventListener('click', () => {
       const current = projectedLayout().items.find((group) => group.name === state.tab);
       openAddVariable(current?.id ?? null);
