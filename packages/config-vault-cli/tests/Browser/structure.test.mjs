@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { skipReason, withEditor, tab, setView, treeItems, rowMenu, activeCell, hideLayer } from './harness.mjs';
+import { skipReason, withEditor, tab, setView, treeItems, rowMenu, groupMenu, activeCell, hideLayer } from './harness.mjs';
 import { densityVault, largeVault, readOnlyVault } from './fixtures.mjs';
 
 const skip = skipReason();
@@ -278,8 +278,7 @@ test('groups renamed by a save stay expanded', { skip }, async () => {
     const before = (await treeItems(page)).filter((i) => i.expanded).map((i) => i.text);
     assert.deepEqual(before, ['Billing', 'Gateway']);
 
-    await setView(page, 'variables');
-    await page.click('button.layout-heading-label[aria-label="Rename Billing"]');
+    await groupMenu(page, 'Billing', 'Rename');
     await page.$eval('input[aria-label="Name of Billing"]', (n) => n.select());
     await page.type('input[aria-label="Name of Billing"]', 'Invoicing');
     await page.keyboard.press('Enter');
@@ -291,7 +290,6 @@ test('groups renamed by a save stay expanded', { skip }, async () => {
     assert.equal(requests.save.length, 1);
     assert.deepEqual(requests.save[0].changes.map((c) => c.op), ['layout']);
 
-    await setView(page, 'structure');
     const items = await treeItems(page);
     assert.deepEqual(items.filter((i) => i.expanded).map((i) => i.text), ['Invoicing', 'Gateway']);
     assert.ok(!items.some((i) => i.text === 'Billing'));

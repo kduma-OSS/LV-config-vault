@@ -231,13 +231,6 @@ td:hover .menu-trigger, th:hover .menu-trigger, .grid :focus-within > .action-me
 .layout-edit-text:hover, .layout-edit-text:focus-visible { color: var(--accent); text-decoration: underline; }
 .grid .description-text.layout-edit-text { width: 100%; min-height: 1lh; }
 .grid .description-text.layout-edit-text:empty { min-height: 1lh; }
-.grid .layout-heading-label { font: inherit; white-space: nowrap; }
-.layout-heading-actions { display: inline-flex; margin-inline-start: 8px; gap: 6px; align-items: center; font-size: 11px; }
-.layout-heading-actions .layout-inline { display: inline-flex; }
-.layout-drag { cursor: grab; }
-.layout-drag:active { cursor: grabbing; }
-.grid tr.layout-drop > *, .layout-drop { box-shadow: inset 0 2px var(--accent); }
-.layout-end-target { color: var(--muted); }
 @media (min-width: 1100px) { .grid .layout-inline.compact-description { display: none; } }
 @media (max-width: 1099px) {
   .grid .layout-inline.compact-description { display: flex; }
@@ -283,3 +276,22 @@ td:hover .menu-trigger, th:hover .menu-trigger, .grid :focus-within > .action-me
 .tree-item.find-current { background: var(--pending); border-left-color: var(--pending-line); }
 .tree-item.find-current mark { background: var(--pending-line); }
 .tree-empty { padding: 10px 12px; }
+
+/* selection, row menus and drag and drop in the Structure view */
+.tree-check { margin: 0; flex: none; align-self: center; }
+.tree-item.selected { background: var(--pending); border-left-color: var(--pending-line); }
+.tree-item.key[draggable="true"] { cursor: grab; }
+.tree-item .action-menu { margin-inline-start: auto; flex: none; align-self: center; }
+.tree-item .menu-trigger { opacity: 0; }
+.tree-item:hover .menu-trigger, .tree-item:focus-within .menu-trigger, .tree-item .action-menu:focus-within .menu-trigger { opacity: 1; }
+@media (hover: none) { .tree-item .menu-trigger { opacity: 1; } }
+.tree-form { padding: 3px 12px 3px 30px; }
+.tree-form.level-3 { padding-left: 50px; }
+.tree-item.dragging { opacity: 0.5; }
+.tree-item.drop-line.drop-before { box-shadow: inset 0 2px var(--accent); }
+.tree-item.drop-line.drop-after { box-shadow: inset 0 -2px var(--accent); }
+.tree-item.drop-into { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--bg); }
+.drag-label { position: fixed; top: -200px; left: -200px; padding: 3px 9px; border-radius: 12px; background: var(--accent); color: var(--accent-text); font: 600 12px system-ui; white-space: nowrap; }
+.selection-status { min-width: 70px; }
+.skipped-notice { display: grid; gap: 4px; justify-items: start; padding: 6px 12px 8px; }
+.skipped-notice p, .skipped-notice ul { margin: 0; }

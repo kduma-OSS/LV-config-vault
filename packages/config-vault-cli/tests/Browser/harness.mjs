@@ -147,3 +147,111 @@ export async function hideLayer(page, file) {
   }, file);
   await page.click('#modal-close');
 }
+
+// ---------- Structure helpers ----------
+export const groupItemId = (page, label) => page.evaluate((text) =>
+  [...document.querySelectorAll('#structure-tree [role=treeitem].group')].find((n) => n.querySelector('.tree-label').textContent === text)?.dataset.id ?? null, label);
+
+/** A selector for the tree item with this data-id (group ids are JSON and contain quotes). */
+export const itemSel = (id) => `#structure-tree [role=treeitem][data-id="${id.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"]`;
+
+/** The selector of a group row by its label. */
+export async function groupSel(page, label) {
+  const id = await groupItemId(page, label);
+  if (!id) throw new Error('no group ' + label + ' in the tree');
+  return itemSel(id);
+}
+
+async function rowAction(page, selector, itemText) {
+  await page.evaluate((sel) => document.querySelector(sel + ' .menu-trigger').click(), selector);
+  await page.waitForFunction(() => !!document.querySelector('#structure-tree .action-popover:popover-open'));
+  await page.evaluate((text) => {
+    [...document.querySelectorAll('#structure-tree .action-popover:popover-open button')].find((b) => b.textContent === text).click();
+  }, itemText);
+}
+
+/** Clicks an item of the actions menu of a group row in the Structure view. */
+export async function groupMenu(page, label, itemText) {
+  await rowAction(page, await groupSel(page, label), itemText);
+}
+
+/** Clicks an item of the actions menu of a key row in the Structure view. */
+export async function keyMenu(page, name, itemText) {
+  await rowAction(page, itemSel('key:' + name), itemText);
+}
+
+/** Expands every group, then returns the visible labels with their level, e.g. [[1, 'Billing'], [2, 'Gateway'], ...]. */
+export async function fullTree(page) {
+  await page.click('#expand-all');
+  return (await treeItems(page)).map((i) => [i.level, i.text]);
+}
+
+/** Waits for the Preview modal with a Save button that can be used. */
+export async function previewReady(page) {
+  await page.click('#preview-btn');
+  await page.waitForFunction(() => document.querySelector('#modal').open && !document.querySelector('#modal-save').hidden && !document.querySelector('#modal-save').disabled);
+}
+
+export async function saveAndWait(page) {
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((n) => n.remove()));
+  await page.click('#modal-save');
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((t) => t.textContent.startsWith('Saved')));
+}
+
+/** The point inside a visible element, `at` being the vertical fraction (0 top edge, 1 bottom edge) of its box. */
+export async function pointIn(page, selector, at = 0.5, dx = 140) {
+  const box = await page.$eval(selector, (n) => {
+    n.scrollIntoView({ block: 'nearest' });
+    const r = n.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  });
+  return { x: box.x + Math.min(dx, box.width / 2), y: box.y + box.height * at };
+}
+
+/**
+ * A real drag of a tree row: the mouse is pressed on the row, Chrome starts the drag (dragstart with the page's own
+ * handler, drag image and data) and puppeteer's drag interception then delivers dragenter / dragover / drop at the
+ * given points. Headless Chrome has no native drag loop, so Escape cannot be sent: `cancel()` ends the drag with a
+ * dragend, which is what the browser dispatches after Escape.
+ */
+export async function beginDrag(page, fromSelector) {
+  await page.setDragInterception(true);
+  const start = await pointIn(page, fromSelector + ' .tree-label', 0.5, 6);
+  const data = await page.mouse.drag(start, { x: start.x + 12, y: start.y + 12 });
+  const move = async (selector, at, type) => {
+    const point = await pointIn(page, selector, at);
+    if (type === 'enter') await page.mouse.dragEnter(point, data);
+    await page.mouse.dragOver(point, data);
+    return point;
+  };
+  return {
+    data,
+    /** Moves the pointer to a page point (for example near the edge of the tree). */
+    async moveTo(point) {
+      await page.mouse.dragEnter(point, data);
+      await page.mouse.dragOver(point, data);
+    },
+    /** Moves over the row; at < 0.5 is the upper half. */
+    over: (selector, at = 0.5) => move(selector, at, 'enter'),
+    async drop(selector, at = 0.5) {
+      const point = await move(selector, at, 'enter');
+      await page.mouse.drop(point, data);
+      await page.mouse.up();
+    },
+    async cancel() {
+      await page.evaluate((from) => document.querySelector(from)?.dispatchEvent(new DragEvent('dragend', { bubbles: true })), fromSelector);
+      await page.mouse.up();
+    },
+  };
+}
+
+/** Drops the row (or the whole selection when the row is selected) on a target row: at 0.25 before it, 0.75 after it, a group = its end. */
+export async function dragItem(page, fromSelector, toSelector, at = 0.5) {
+  const drag = await beginDrag(page, fromSelector);
+  await drag.drop(toSelector, at);
+}
+
+/** Saves a screenshot when EDITOR_SCREENSHOTS names a directory (used to document the feature, not by the checks). */
+export async function shot(page, name) {
+  if (process.env.EDITOR_SCREENSHOTS) await page.screenshot({ path: path.join(process.env.EDITOR_SCREENSHOTS, name + '.png') });
+}

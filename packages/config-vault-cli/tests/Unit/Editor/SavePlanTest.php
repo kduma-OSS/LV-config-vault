@@ -342,6 +342,31 @@ it('previews and materializes layout without changing layers and rejects a stale
         ->and(fn () => $this->plan->save($tags, $changes))->toThrow(SaveConflict::class);
 });
 
+it('writes only layout.json for a layout-only save that reorders several keys across groups', function (): void {
+    file_put_contents($this->dir.'/default.env', "A=1\nC=3\nD=4\n");
+    file_put_contents($this->dir.'/layout.json', json_encode(['version' => 1, 'sections' => [
+        ['name' => 'Mail', 'items' => [['group' => 'Delivery', 'items' => [['key' => 'A'], ['key' => 'B']]]]],
+        ['name' => 'Storage', 'items' => [['key' => 'C'], ['group' => 'Images', 'items' => [['key' => 'D']]]]],
+    ]], JSON_PRETTY_PRINT));
+    $files = ['default.env', 'production.env', 'production.public.key', '.gitignore'];
+    $before = array_map(fn (string $file): string => (string) file_get_contents($this->dir.'/'.$file), array_combine($files, $files));
+
+    // A and D leave their groups together and land before C, in document order
+    $changes = ($this->changes)([['op' => 'layout', 'document' => ['version' => 1, 'sections' => [
+        ['name' => 'Mail', 'items' => [['group' => 'Delivery', 'items' => [['key' => 'B']]]]],
+        ['name' => 'Storage', 'items' => [['key' => 'A'], ['key' => 'D'], ['key' => 'C'], ['group' => 'Images', 'items' => []]]],
+    ]]]]);
+    $tags = ['layout.json' => ($this->etag)('layout.json')];
+
+    expect(array_column($this->plan->preview($tags, $changes)->files, 'file'))->toBe(['layout.json'])
+        ->and($this->plan->save($tags, $changes)->saved)->toBe(['layout.json'])
+        ->and(array_map(fn (string $file): string => (string) file_get_contents($this->dir.'/'.$file), array_combine($files, $files)))->toBe($before)
+        ->and($this->vault->layout()->positions())->toHaveKeys(['A', 'B', 'C', 'D'])
+        ->and($this->vault->layout()->positions()['A']['section'])->toBe('Storage')
+        ->and($this->vault->layout()->positions()['D'])->toMatchArray(['section' => 'Storage', 'subsection' => null])
+        ->and(array_keys($this->vault->layout()->positions()))->toBe(['B', 'A', 'D', 'C']);
+});
+
 it('keeps a row with only a disabled definition in the matrix', function (): void {
     $changes = ($this->changes)([['op' => 'disable', 'column' => 'production', 'name' => 'B']]);
     $this->plan->save(['production.env' => ($this->etag)('production.env')], $changes);
