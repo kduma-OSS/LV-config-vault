@@ -181,7 +181,7 @@
   // new groups use the creating edit's ID, so later edits survive local renames.
   function layoutTree() {
     const tree = { id: 'root', items: structuredClone(state.matrix.layout?.document?.sections || []) };
-    // headings and separators (kept as they are; the Structure view does not show them yet) get ids from their place in the group
+    // headings are identified by their name in the group, separators by their place in it; new ones by the creating edit
     function identify(node, parent, at = 0) {
       if (node.key) node.id = 'key:' + node.key;
       else if (node.heading !== undefined) node.id = JSON.stringify([parent.id, 'heading', node.heading]);
@@ -212,14 +212,22 @@
 
   function groupPath(index, id) {
     const parts = [];
-    for (let entry = index.get(id); entry?.parent; entry = index.get(entry.parent.id)) parts.unshift(entry.node.name ?? entry.node.group);
+    for (let entry = index.get(id); entry?.parent; entry = index.get(entry.parent.id)) parts.unshift(entry.node.name ?? entry.node.group ?? entry.node.heading ?? 'separator');
     return parts.join(' / ');
   }
+
+  // headings and separators are leaves of a group like keys, but they carry no variable
+  const markLabel = (node) => node?.heading !== undefined ? 'heading ' + node.heading : node?.separator ? 'separator' : null;
+  const isMark = (node) => node?.heading !== undefined || node?.separator === true;
+  // what a removal expects to find: the note of a heading, the description of a key or group
+  const removalState = (node) => node?.heading !== undefined ? node.note || '' : node?.description || '';
 
   // A readable label of a node id: keys by name, groups by path ("Section / Subsection"), null as Unassigned.
   function nodeLabel(index, id, labels = null) {
     if (id === null || id === undefined || id === UNASSIGNED) return 'Unassigned';
     if (id.startsWith('key:')) return id.slice(4);
+    const mark = markLabel(index.get(id)?.node);
+    if (mark) return mark;
     return (index.has(id) ? groupPath(index, id) : labels?.[id]) || 'a group that was removed';
   }
 
@@ -228,8 +236,8 @@
     const label = (id) => nodeLabel(index, id, edit.labels);
     const { node, parent } = index.get(edit.target) || {};
     const destination = index.get(edit.to)?.node;
-    const field = node?.name !== undefined ? 'name' : 'group';
-    const unique = (siblings, name) => !siblings.some((n) => n !== node && (n.name ?? n.group) === name);
+    const field = node?.name !== undefined ? 'name' : node?.heading !== undefined ? 'heading' : 'group';
+    const unique = (siblings, name) => !siblings.some((n) => n !== node && (n.name ?? n.group ?? n.heading) === name && (field === 'heading') === (n.heading !== undefined));
     const gone = (id) => failure('missing', label(id) + ' no longer exists', { target: id });
     switch (edit.kind) {
       case 'create':
@@ -238,6 +246,24 @@
         if (!unique(destination.items, edit.value)) return failure('duplicate', '"' + edit.value + '" already exists in "' + label(edit.to) + '"', { target: edit.to });
         destination.items.push({ id: edit.target, [destination === tree ? 'name' : 'group']: edit.value, items: [] });
         return SUCCESS;
+      case 'add-heading':
+      case 'add-separator': {
+        if (node) return failure('exists', label(edit.target) + ' already exists', { target: edit.target });
+        if (!destination?.items || destination === tree) return failure('destination-missing', 'destination "' + label(edit.to) + '" no longer exists', { target: edit.to });
+        const heading = edit.kind === 'add-heading';
+        if (heading && destination.items.some((n) => n.heading === edit.value)) return failure('duplicate', 'the heading "' + edit.value + '" already exists in "' + label(edit.to) + '"', { target: edit.to });
+        let at = destination.items.length;
+        if (edit.before) {
+          const found = destination.items.findIndex((n) => n.id === edit.before);
+          if (found >= 0) at = found;
+          else if (check) return failure('anchor', 'the position before ' + label(edit.before) + ' in "' + label(edit.to) + '" is gone', { target: edit.before });
+          else at = (edit.chain || []).map((id) => destination.items.findIndex((n) => n.id === id)).find((i) => i >= 0) ?? at;
+        }
+        const first = destination.items.findIndex((n) => n.group !== undefined); // a section's own items come before its subsections
+        if (first >= 0 && at > first) at = first;
+        destination.items.splice(at, 0, heading ? { id: edit.target, heading: edit.value } : { id: edit.target, separator: true });
+        return SUCCESS;
+      }
       case 'rename':
         if (!node) return gone(edit.target);
         if (check && node[field] !== edit.was) return failure('changed', edit.was + ' is now named ' + node[field], { target: edit.target });
@@ -250,7 +276,7 @@
         if (edit.value) node.description = edit.value; else delete node.description;
         return SUCCESS;
       case 'note':
-        if (!node?.items || node === tree) return gone(edit.target);
+        if (!(node?.items || isMark(node)) || node === tree || node.separator) return gone(edit.target);
         if (check && (node.note || '') !== edit.was) return failure('changed', 'the note of ' + label(edit.target) + ' changed', { target: edit.target });
         if (edit.value) node.note = edit.value; else delete node.note;
         return SUCCESS;
@@ -268,7 +294,7 @@
         if (!node) return gone(edit.target);
         if (check && parent.id !== edit.from) return failure('moved', label(edit.target) + ' is no longer in "' + label(edit.from) + '"', { target: edit.target });
         if (node.items?.length) return failure('not-empty', label(edit.target) + ' is no longer empty', { target: edit.target });
-        if (check && (node.description || '') !== edit.was) return failure('changed', 'the description of ' + label(edit.target) + ' changed', { target: edit.target });
+        if (check && removalState(node) !== edit.was) return failure('changed', 'the description of ' + label(edit.target) + ' changed', { target: edit.target });
         parent.items.splice(parent.items.indexOf(node), 1);
         return SUCCESS;
       case 'move': {
@@ -281,8 +307,11 @@
           const name = move.key ?? label(move.target);
           const extra = { key: move.key, target: move.target };
           if (!move.key && !entry) return failure('missing', name + ' no longer exists', extra);
-          if (!move.key && entry.parent !== destination) return failure('parent', name + ' can only be reordered inside its own group', extra);
-          if (move.key && destination === tree) return failure('invalid', name + ' cannot be placed outside a section', extra);
+          if (!move.key && entry.node.items && entry.parent !== destination) return failure('parent', name + ' can only be reordered inside its own group', extra);
+          if ((move.key || !entry?.node.items) && destination === tree) return failure('invalid', name + ' cannot be placed outside a section', extra);
+          if (entry?.node.heading !== undefined && destination.items.some((n) => n !== entry.node && n.heading === entry.node.heading)) {
+            return failure('duplicate', 'the heading "' + entry.node.heading + '" already exists in "' + label(edit.to) + '"', extra);
+          }
           if (check && (entry?.parent?.id ?? null) !== move.from) {
             return failure('moved', name + ': expected in "' + label(move.from) + '", now in "' + label(entry?.parent?.id ?? null) + '"', extra);
           }
@@ -309,9 +338,14 @@
         });
         let offset = anchor ? destination.items.findIndex((n) => n.id === anchor) : destination.items.length;
         // a key lands among the section's own keys: never behind a subsection
-        if (destination.name !== undefined && destination !== tree && edit.moves.every((move) => move.key)) {
+        if (destination.name !== undefined && destination !== tree && edit.moves.every((move, at) => move.key || (found[at] && !found[at].items))) {
           const first = destination.items.findIndex((n) => n.group !== undefined);
           if (first >= 0 && offset > first) offset = first;
+        }
+        // and a subsection never lands before them
+        if (destination.name !== undefined && destination !== tree && found.every((item) => item?.items)) {
+          const lastLeaf = destination.items.findLastIndex((n) => !n.items);
+          if (offset <= lastLeaf) offset = lastLeaf + 1;
         }
         destination.items.splice(offset, 0, ...edit.moves.map((move, at) => found[at] ?? { id: move.target, key: move.key }));
         return SUCCESS;
@@ -339,8 +373,8 @@
     const { node, parent } = index.get(edit.target) || {};
     const ids = [edit.to, edit.before, edit.target, edit.from, ...(edit.moves || []).flatMap((move) => [move.target, move.from])];
     const labels = { ...edit.labels };
-    for (const id of ids) if (id && !id.startsWith('key:') && index.has(id)) labels[id] = groupPath(index, id);
-    const was = edit.kind === 'rename' ? node?.name ?? node?.group : edit.kind === 'note' ? node?.note || '' : node?.description || '';
+    for (const id of ids) if (id && !id.startsWith('key:') && index.has(id)) labels[id] = nodeLabel(index, id);
+    const was = edit.kind === 'rename' ? node?.name ?? node?.group ?? node?.heading : edit.kind === 'note' ? node?.note || '' : edit.kind === 'remove' ? removalState(node) : node?.description || '';
     const expected = { ...edit, labels, was };
     if (edit.kind === 'import') expected.items = edit.items.map((item) => ({ ...item, was: index.get(item.target)?.node.description || '' }));
     if (edit.kind !== 'move') return expected;
@@ -402,16 +436,17 @@
     if (before !== null && before === signature(tree)) return 'noop';
     touched();
     const keys = edit.kind === 'move' ? (edit.moves || []).map((move) => move.key).filter(Boolean) : edit.target.startsWith('key:') ? [edit.target.slice(4)] : [];
+    if (edit.kind.startsWith('add-') && edit.before?.startsWith('key:')) keys.push(edit.before.slice(4)); // above a draft: it is saved together with that draft
     const entryDrafts = [...new Set([...drafts, ...keys.filter((key) => state.newRows.some((row) => row.name === key))])];
     state.queue.push({ op: 'layout', column: '@layout', id: ++seq, name, edit: expected, drafts: entryDrafts });
     if (redraw) render();
     return true;
   }
 
-  function groupName(raw) {
+  function groupName(raw, what = 'group name') {
     const text = raw?.trim();
     if (!text || text.includes('==') || /[\x00-\x1f\x7f]/.test(text) || new TextEncoder().encode(text).length > 200) {
-      if (raw !== null) toast('Enter a single-line group name of up to 200 bytes without ==.', true);
+      if (raw !== null) toast('Enter a single-line ' + what + ' of up to 200 bytes without ==.', true);
       return null;
     }
     return text;
@@ -445,7 +480,7 @@
       anchor = destination.items.slice(at + 1).find((n) => !moved.has(n.id))?.id ?? null;
     }
     // a key lands among the section's own keys, before its first subsection; a drop on the section header is the end of those keys
-    if (destination !== tree && destination.name !== undefined && unique.every((id) => id.startsWith('key:'))) {
+    if (destination !== tree && destination.name !== undefined && unique.every((id) => !index.get(id)?.node.items)) {
       const first = rest.find((n) => n.group !== undefined);
       if (first && (anchor === null || destination.items.find((n) => n.id === anchor)?.group !== undefined)) anchor = first.id;
     }
@@ -463,8 +498,8 @@
   }
 
   function removeItem(node, parent) {
-    layoutEdit('Remove ' + (node.key ?? node.name ?? node.group), {
-      kind: 'remove', target: node.id, from: parent.id, was: node.description || '',
+    layoutEdit(node.separator ? 'Remove separator' : 'Remove ' + (markLabel(node) ?? node.key ?? node.name ?? node.group), {
+      kind: 'remove', target: node.id, from: parent.id, was: removalState(node),
     });
   }
 
@@ -718,13 +753,14 @@
   }
 
   function renameGroup(target, raw) {
-    const value = groupName(raw);
     const entry = indexTree(projectedLayout()).get(target);
+    const heading = entry?.node.heading !== undefined;
+    const value = groupName(raw, heading ? 'heading name' : 'group name');
     if (!value || !entry) return false;
-    const was = entry.node.name ?? entry.node.group;
+    const was = entry.node.name ?? entry.node.group ?? entry.node.heading;
     if (value === was) return true;
     const selected = state.tab === was && !!entry.node.name;
-    if (!layoutEdit('Rename ' + was, { kind: 'rename', target, value }, false)) return false;
+    if (!layoutEdit(heading ? 'Rename heading ' + was : 'Rename ' + was, { kind: 'rename', target, value }, false)) return false;
     if (selected) state.tab = value;
     return true;
   }
@@ -734,17 +770,19 @@
     const entry = indexTree(projectedLayout()).get(target);
     if (!entry?.parent) return;
     const { node, parent } = entry;
-    const at = parent.items.indexOf(node);
+    const peers = parent.items.filter((n) => n.items); // keys, headings and separators of a section stay before its subsections
+    const at = peers.indexOf(node);
     const other = at + delta;
-    if (other < 0 || other >= parent.items.length) return;
-    moveItems([target], parent.id, parent.items[delta < 0 ? other : other + 1]?.id ?? null);
+    if (other < 0 || other >= peers.length) return;
+    moveItems([target], parent.id, peers[delta < 0 ? other : other + 1]?.id ?? null);
   }
 
-  // names: the variables to move. The dialog is the keyboard path of drag and drop.
-  function openMove(names, close = null) {
+  // names: the variables to move; mark: the id of a heading or separator to move instead (one at a time).
+  // The dialog is the keyboard path of drag and drop.
+  function openMove(names, close = null, mark = null) {
     const tree = projectedLayout();
     const index = indexTree(tree);
-    const ids = names.map((name) => 'key:' + name);
+    const ids = mark ? [mark] : names.map((name) => 'key:' + name);
     const groups = layoutGroups(tree);
     const destination = el('select', { 'aria-label': 'Destination group' }, groups.map(({ node, parent }) =>
       el('option', { value: node.id, text: destinationLabel(node, parent) })));
@@ -752,11 +790,12 @@
     if (parents.size === 1 && [...parents][0]) destination.value = [...parents][0];
     const before = el('select', { 'aria-label': 'Position in group' });
     const refresh = () => before.replaceChildren(el('option', { value: '', text: 'At the end' }),
-      ...(index.get(destination.value)?.node.items || []).filter((n) => !ids.includes(n.id) && (n.key ?? n.group) !== undefined).map((n) =>
-        el('option', { value: n.id, text: 'Before ' + (n.key ?? n.group) }))); // headings and separators are no positions
+      ...positions(index.get(destination.value)?.node.items || []).filter(([n]) => !ids.includes(n.id)).map(([n, label]) =>
+        el('option', { value: n.id, text: 'Before ' + label })));
     refresh();
     destination.addEventListener('change', refresh);
-    const single = names.length === 1 ? names[0] : null;
+    const single = !mark && names.length === 1 ? names[0] : null;
+    const markNode = mark ? index.get(mark)?.node : null;
     function finish() {
       $('modal').close();
       if (close) { close(); return; }
@@ -777,7 +816,7 @@
         el('button', { type: 'submit', text: 'Queue move' })]);
       nodes.push(form);
     } else {
-      nodes.push(el('p', { text: 'Create a section before moving ' + (single ?? 'these variables') + '.' }),
+      nodes.push(el('p', { text: 'Create a section before moving ' + (mark ? 'it' : single ?? 'these variables') + '.' }),
         btn('Manage layout', 'Open layout management', () => openLayout()));
     }
     const entry = single && index.get('key:' + single);
@@ -785,8 +824,14 @@
       removeItem(entry.node, entry.parent);
       finish();
     }));
-    setModal(single ? 'Move ' + single : 'Move ' + names.length + ' variables', nodes);
+    setModal(mark ? 'Move ' + (markLabel(markNode) ?? 'item') : single ? 'Move ' + single : 'Move ' + names.length + ' variables', nodes);
     if (groups.length) destination.focus();
+  }
+
+  // The places of a group's items with a name each: keys, subsections, headings and (numbered) separators.
+  function positions(items) {
+    let separators = 0;
+    return items.map((n) => [n, n.separator ? 'separator ' + ++separators : n.key ?? n.group ?? markLabel(n)]);
   }
 
   function openLayout() {
@@ -1120,6 +1165,13 @@
     const origin = (move) => move.from === null && state.newRows.some((row) => row.name === move.key) ? 'new' : 'from ' + label(move.from);
     if (edit.moves.length === 1) return 'Move ' + edit.moves[0].key + ' (' + origin(edit.moves[0]) + ') → ' + label(edit.to) + place;
     return 'Move ' + edit.moves.length + ' variables → ' + label(edit.to) + place + ': ' + edit.moves.map((move) => move.key + ' (' + origin(move) + ')').join(', ');
+  }
+
+  // "Add heading Login → Mail / Delivery (before MAIL_USER)", "Add separator → Mail (at the end)"
+  function addSummary(index, edit) {
+    const label = (id) => nodeLabel(index, id, edit.labels);
+    const place = edit.before ? ' (before ' + label(edit.before) + ')' : ' (at the end)';
+    return (edit.kind === 'add-heading' ? 'Add heading ' + edit.value : 'Add separator') + ' → ' + label(edit.to) + place;
   }
 
   function renderSectionSelect() {
@@ -1689,16 +1741,22 @@
       body.append(renderGroupHeader(group.name, 1, colspan, group.id, group.name, filtering, group.note));
       const byKey = new Map(inGroup.map((row) => [row.name, row]));
       let ownKeysEnded = false; // the Add variable field of the section sits after its own keys, before the first subsection
-      for (const item of group.items) {
-        if (item.key) {
-          if (byKey.has(item.key)) { body.append(renderRow(byKey.get(item.key), cols)); shown++; }
-        } else if (item.group) {
-          if (!ownKeysEnded) { appendAddField(body, group.id, group.name, colspan); ownKeysEnded = true; }
-          const members = item.items.map((entry) => byKey.get(entry.key)).filter(Boolean);
-          if (!filtering || members.length) body.append(renderGroupHeader(item.group, 2, colspan, item.id, group.name + ' / ' + item.group, filtering, item.note));
-          for (const row of members) { body.append(renderRow(row, cols)); shown++; }
-          appendAddField(body, item.id, group.name + ' / ' + item.group, colspan);
+      // a heading or separator is a light row between the keys; a filter hides them with the keys it hides
+      const leaves = (items, path) => {
+        for (const entry of items) {
+          if (entry.key) { if (byKey.has(entry.key)) { body.append(renderRow(byKey.get(entry.key), cols)); shown++; } }
+          else if (!filtering && entry.heading !== undefined) body.append(renderHeadingRow(entry, colspan, path));
+          else if (!filtering && entry.separator) body.append(el('tr', { class: 'separator-row', 'aria-hidden': 'true' }, [el('td', { colspan })]));
         }
+      };
+      for (const item of group.items) {
+        if (item.group) {
+          if (!ownKeysEnded) { appendAddField(body, group.id, group.name, colspan); ownKeysEnded = true; }
+          const members = item.items.filter((entry) => byKey.has(entry.key));
+          if (!filtering || members.length) body.append(renderGroupHeader(item.group, 2, colspan, item.id, group.name + ' / ' + item.group, filtering, item.note));
+          leaves(item.items, group.name + ' / ' + item.group);
+          appendAddField(body, item.id, group.name + ' / ' + item.group, colspan);
+        } else leaves([item], group.name);
       }
       if (!ownKeysEnded) appendAddField(body, group.id, group.name, colspan);
     }
@@ -1739,6 +1797,21 @@
       cell.append(block);
     }
     return el('tr', { class: depth === 1 ? 'section' : 'subsection' }, [cell]);
+  }
+
+  // A heading inside a group: its name in small caps and the first line of its note, on one light row.
+  function renderHeadingRow(item, colspan, path) {
+    const head = el('span', { class: 'group-head' }, [el('span', { class: 'heading-label', text: item.heading })]);
+    if (item.note) head.append(...noteLine(item.id, item.note, path + ' / ' + item.heading).filter(Boolean));
+    const cell = el('th', { colspan, scope: 'colgroup' }, [head]);
+    if (item.note && openNotes.has(item.id)) {
+      const block = el('div', { class: 'group-note-block' }, [markdown(item.note)]);
+      if (!state.dead && state.matrix.layout?.writable) {
+        block.append(btn('Edit note', 'Edit the note of heading ' + item.heading + ' in the Structure view', () => editNoteInStructure(item.id), 'Edit note of heading ' + item.heading));
+      }
+      cell.append(block);
+    }
+    return el('tr', { class: 'heading-row' }, [cell]);
   }
 
   function editNoteInStructure(id) {
@@ -2203,10 +2276,17 @@
       return node;
     };
     const walk = (items, parent) => {
+      let run = false; // keys after a heading, up to the next separator, are its run
       for (const item of items) {
         if (item.key) {
           const row = rows.get(item.key);
-          if (row) add({ id: item.id, kind: 'key', label: item.key, row, description: row.description || '' }, parent);
+          if (row) add({ id: item.id, kind: 'key', label: item.key, row, description: row.description || '', run }, parent);
+        } else if (item.heading !== undefined) {
+          run = true;
+          add({ id: item.id, kind: 'heading', label: item.heading, note: item.note || '' }, parent);
+        } else if (item.separator) {
+          run = false;
+          add({ id: item.id, kind: 'separator', label: 'separator' }, parent);
         } else if (item.items) walk(item.items, add({ id: item.id, kind: 'group', label: item.name ?? item.group, note: item.note || '' }, parent));
       }
     };
@@ -2268,7 +2348,7 @@
     return true;
   };
   const findNeedle = () => structure.find.open ? structure.find.query.trim().toLowerCase() : '';
-  const matchesFind = (node, needle) => [node.label, node.description, node.note].some((text) => (text || '').toLowerCase().includes(needle));
+  const matchesFind = (node, needle) => node.kind !== 'separator' && [node.label, node.description, node.note].some((text) => (text || '').toLowerCase().includes(needle));
 
   function marked(text, needle) {
     if (!needle) return [text];
@@ -2317,11 +2397,36 @@
     const writable = state.matrix.layout?.writable === true;
     const index = indexTree(projectedLayout());
     for (const name of structure.selection) if (!model.byId.has('key:' + name)) structure.selection.delete(name);
+    // forms for new headings: the group's one at the end of its own items, a key's one above it
+    const ownEndOf = new Map();
+    for (const node of shown) {
+      if (node.kind === 'group' && layoutField === 'heading:' + node.id && writable) {
+        ownEndOf.set([...shown].reverse().find((candidate) => candidate.parent === node && candidate.kind !== 'group')?.id ?? node.id, node);
+      }
+    }
+    const headingForm = (target, label, before) => el('div', { class: 'tree-form level-' + (target.level + 1) }, [
+      inlineLayoutField(layoutField, '', 'New heading ' + label, (raw) => {
+        const name = groupName(raw, 'heading name');
+        return !!name && addMark('heading', target.id, name, before, false);
+      })]);
     const item = (node) => {
       const group = node.kind === 'group';
       const current = Boolean(needle) && node.id === find.current;
       const editing = layoutField === 'rename:' + node.id || layoutField === 'description:' + node.label;
-      const children = group ? [
+      const children = node.kind === 'separator' ? [
+        el('span', { class: 'tree-label visually-hidden', text: 'separator' }),
+        el('span', { class: 'separator-rule', 'aria-hidden': 'true' }),
+        writable ? separatorMenu(node, index) : null,
+      ] : node.kind === 'heading' ? [
+        layoutField === 'rename:' + node.id
+          ? inlineLayoutField(layoutField, node.label, 'Name of heading ' + node.label, (raw) => renameGroup(node.id, raw))
+          : el('span', { class: 'tree-label heading-label' }, marked(node.label, needle)),
+        ...(node.note ? noteLine(node.id, node.note, node.path) : []),
+        el('span', { class: 'heading-rule', 'aria-hidden': 'true' }),
+        writable ? noteButton(node) : null,
+        writable ? headingMenu(node, index) : null,
+        node.note && openNotes.has(node.id) ? el('div', { class: 'tree-note-block' }, [markdown(node.note)]) : null,
+      ] : group ? [
         el('span', { class: 'tree-chevron', 'aria-hidden': 'true', text: structure.expanded.has(node.id) ? '▾' : '▸' }),
         layoutField === 'rename:' + node.id
           ? inlineLayoutField(layoutField, node.label, 'Name of ' + node.label, (raw) => renameGroup(node.id, raw))
@@ -2338,17 +2443,20 @@
         structureDescription(node, needle),
         writable ? keyMenu(node) : null,
       ];
-      const selected = !group && structure.selection.has(node.label);
+      const selected = node.kind === 'key' && structure.selection.has(node.label);
       const row = el('div', {
         role: 'treeitem', 'data-id': node.id, 'aria-level': node.level, 'aria-expanded': group ? String(structure.expanded.has(node.id)) : undefined,
-        'aria-current': current ? 'true' : undefined, 'aria-selected': writable && !group ? String(selected) : undefined, tabindex: node.id === structure.focus ? '0' : '-1',
+        'aria-current': current ? 'true' : undefined, 'aria-selected': writable && node.kind === 'key' ? String(selected) : undefined, tabindex: node.id === structure.focus ? '0' : '-1',
         draggable: writable && !editing && node.id !== UNASSIGNED ? 'true' : undefined,
-        class: 'tree-item ' + node.kind + ' level-' + node.level + (current ? ' find-current' : '') + (selected ? ' selected' : ''),
+        class: 'tree-item ' + node.kind + ' level-' + node.level + (node.run ? ' in-run' : '') + (current ? ' find-current' : '') + (selected ? ' selected' : ''),
       }, children);
       const extra = group && layoutField === 'subsection:' + node.id
         ? el('div', { class: 'tree-form level-' + (node.level + 1) }, [inlineLayoutField(layoutField, '', 'New subsection of ' + node.label, (raw) => !!createGroup(index.get(node.id).node, groupName(raw)))])
-        : group && layoutField === 'note:' + node.id && writable ? el('div', { class: 'tree-form level-' + (node.level + 1) }, [noteField(node)]) : null;
-      return [dnd?.source && dnd.sourceId === node.id ? dnd.source : row, extra];
+        : (group || node.kind === 'heading') && layoutField === 'note:' + node.id && writable ? el('div', { class: 'tree-form level-' + (node.level + (group ? 1 : 0)) }, [noteField(node)]) : null;
+      const owner = ownEndOf.get(node.id);
+      const added = owner ? headingForm(owner, 'in ' + owner.path, ownEnd(index.get(owner.id).node)) : null;
+      const above = node.kind === 'key' && layoutField === 'heading-above:' + node.id && writable ? headingForm(node.parent, 'above ' + node.label, node.id) : null;
+      return [above, dnd?.source && dnd.sourceId === node.id ? dnd.source : row, extra, added];
     };
     tree.replaceChildren(...(shown.length ? shown.flatMap(item).filter(Boolean) : [el('p', { class: 'hint tree-empty', text: 'No variables yet. Use Add variable to create one.' })]));
     tree.setAttribute('aria-multiselectable', String(writable));
@@ -2361,7 +2469,7 @@
     const at = matches.findIndex((node) => node.id === find.current);
     $('find-status').textContent = !needle ? '' : matches.length ? (at + 1) + ' of ' + matches.length : 'No matches';
     $('find-prev').disabled = $('find-next').disabled = matches.length === 0;
-    $('expand-all').disabled = model.nodes.every((node) => node.kind === 'key');
+    $('expand-all').disabled = model.nodes.every((node) => node.kind !== 'group');
     $('add-section-btn').hidden = !writable;
     $('add-section-slot').replaceChildren(...(writable && layoutField === 'add-section'
       ? [inlineLayoutField('add-section', '', 'New section name', (raw) => {
@@ -2491,11 +2599,12 @@
         break;
       case ' ':
         if (group) setExpanded(node.id, !open);
-        else if (state.matrix.layout?.writable) toggleSelection(node.label);
+        else if (node.kind === 'key' && state.matrix.layout?.writable) toggleSelection(node.label);
         break;
       case 'm': case 'M':
         if (group || !state.matrix.layout?.writable) return;
-        moveInStructure(structure.selection.size ? selectionNames() : [node.label]);
+        if (node.kind === 'key') moveInStructure(structure.selection.size ? selectionNames() : [node.label]);
+        else openMove([], () => focusItem(node.id), node.id);
         break;
       case 'ContextMenu':
         item.querySelector('.menu-trigger')?.click();
@@ -2552,11 +2661,63 @@
 
   function keyMenu(node) {
     const here = () => { structure.focus = node.id; };
-    return menuOf('Actions for ' + node.label, [
+    const items = [
       btn('Move to…', 'Move ' + node.label + ' to another group or position', () => {
         here();
         moveInStructure(structure.selection.has(node.label) ? selectionNames() : [node.label]);
       }),
+    ];
+    if (node.parent.id !== UNASSIGNED) {
+      items.push(
+        btn('Insert heading above', 'Insert a heading above ' + node.label, () => { here(); startLayoutField('heading-above:' + node.id); }),
+        btn('Insert separator above', 'Insert a separator above ' + node.label, () => { here(); addMark('separator', node.parent.id, null, node.id); }),
+      );
+    }
+    return menuOf('Actions for ' + node.label, items);
+  }
+
+  // ----- headings and separators -----
+  // The place for a new heading or separator at the end of a group's own items: before its first subsection.
+  const ownEnd = (group) => group.items.find((n) => n.group !== undefined)?.id ?? null;
+
+  // kind: 'heading' (value: its name) | 'separator'; before: a sibling id, null at the end of the own items, undefined the same.
+  function addMark(kind, groupId, value, before = undefined, redraw = true) {
+    const tree = projectedLayout();
+    const index = indexTree(tree);
+    const group = index.get(groupId)?.node;
+    if (!group?.items || group === tree) { toast('Cannot add: the group no longer exists.', true); return false; }
+    const anchor = before === undefined ? ownEnd(group) : before;
+    const chain = anchor ? group.items.slice(group.items.findIndex((n) => n.id === anchor) + 1).map((n) => n.id).slice(0, 8) : [];
+    const target = 'new:' + (++seq);
+    const edit = { kind: 'add-' + kind, to: groupId, target, before: anchor, chain, labels: { [groupId]: nodeLabel(index, groupId) } };
+    if (kind === 'heading') edit.value = value;
+    const result = layoutEdit(kind === 'heading' ? 'Add heading ' + value : 'Add separator', edit, false, tree);
+    if (result !== true) return false;
+    for (let up = index.get(groupId); up && up.node !== tree; up = index.get(up.parent.id)) structure.expanded.add(up.node.id);
+    structure.focus = target;
+    if (redraw) render();
+    return true;
+  }
+
+  function headingMenu(node, index) {
+    const entry = index.get(node.id);
+    if (!entry) return null;
+    const here = () => { structure.focus = node.id; };
+    return menuOf('Actions for heading ' + node.label, [
+      btn('Rename', 'Rename heading ' + node.label, () => { here(); startLayoutField('rename:' + node.id); }),
+      btn(node.note ? 'Edit note' : 'Add note', 'Edit the note of heading ' + node.label, () => { here(); startLayoutField('note:' + node.id); }),
+      btn('Move to…', 'Move heading ' + node.label + ' to another group or position', () => { here(); openMove([], () => focusItem(node.id), node.id); }),
+      btn('Remove heading', 'Remove heading ' + node.label + ' (its variables stay)', () => { here(); removeItem(entry.node, entry.parent); }),
+    ]);
+  }
+
+  function separatorMenu(node, index) {
+    const entry = index.get(node.id);
+    if (!entry) return null;
+    const here = () => { structure.focus = node.id; };
+    return menuOf('Actions for separator in ' + node.parent.path, [
+      btn('Move to…', 'Move this separator to another group or position', () => { here(); openMove([], () => focusItem(node.id), node.id); }),
+      btn('Remove separator', 'Remove this separator', () => { here(); removeItem(entry.node, entry.parent); }),
     ]);
   }
 
@@ -2569,13 +2730,13 @@
     const entry = index.get(id);
     if (!entry) return 'The group no longer exists.';
     if (value === (entry.node.note || '')) return true;
-    return layoutEdit('Note of ' + groupPath(index, id) + ' changed', { kind: 'note', target: id, was: entry.node.note || '', value }, false) ? true : false;
+    return layoutEdit('Note of ' + nodeLabel(index, id) + ' changed', { kind: 'note', target: id, was: entry.node.note || '', value }, false) ? true : false;
   }
 
   function noteField(node) {
     return textareaLayoutField('note:' + node.id, node.note || '', 'Note of ' + node.path, (raw) => queueNote(node.id, raw), 'note-editor', {
       minRows: 3, maxRows: 12,
-      hint: 'Markdown: **bold**, *italic*, `code`, - lists, 1. lists, [text](link). Enter adds a line, Ctrl/Cmd+Enter saves, Escape cancels. Written under the header in every layer file that has it.',
+      hint: 'Markdown: **bold**, *italic*, `code`, - lists, 1. lists, [text](link). Enter adds a line, Ctrl/Cmd+Enter saves, Escape cancels. Written under the ' + (node.kind === 'heading' ? 'heading' : 'header') + ' in every layer file that has it.',
     });
   }
 
@@ -2587,11 +2748,17 @@
   function groupMenu(node, index) {
     const entry = index.get(node.id);
     if (!entry) return null;
-    const siblings = entry.parent.items;
+    const siblings = entry.parent.items.filter((n) => n.items);
     const at = siblings.indexOf(entry.node);
     const here = () => { structure.focus = node.id; };
     const items = [btn('Rename', 'Rename ' + node.label, () => { here(); startLayoutField('rename:' + node.id); }),
-      btn('Edit note', 'Edit the note of ' + node.path, () => { here(); startLayoutField('note:' + node.id); })];
+      btn('Edit note', 'Edit the note of ' + node.path, () => { here(); startLayoutField('note:' + node.id); }),
+      btn('Add heading', 'Add a heading at the end of the variables of ' + node.path, () => {
+        here();
+        structure.expanded.add(node.id);
+        startLayoutField('heading:' + node.id);
+      }),
+      btn('Add separator', 'Add a separator at the end of the variables of ' + node.path, () => { here(); addMark('separator', node.id, null); })];
     if (node.level === 1) {
       items.push(btn('Add subsection', 'Add subsection to ' + node.label, () => {
         here();
@@ -2620,15 +2787,16 @@
     if (!node || !state.matrix.layout?.writable || node.id === UNASSIGNED) { event.preventDefault(); return; }
     endDrag();
     const group = node.kind === 'group';
-    const names = group ? [] : structure.selection.has(node.label) ? selectionNames() : [node.label];
-    const text = group ? node.label : names.length === 1 ? names[0] : names.length + ' variables';
+    const key = node.kind === 'key';
+    const names = !key ? [] : structure.selection.has(node.label) ? selectionNames() : [node.label];
+    const text = !key ? node.label : names.length === 1 ? names[0] : names.length + ' variables';
     const image = el('div', { class: 'drag-label', text });
     document.body.append(image);
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('text/plain', text);
     event.dataTransfer.setDragImage(image, 10, 10);
     const index = indexTree(projectedLayout());
-    dnd = { group, ids: group ? [node.id] : names.map((name) => 'key:' + name), parent: node.parent?.id ?? 'root', index, image,
+    dnd = { group, ids: key ? names.map((name) => 'key:' + name) : [node.id], parent: node.parent?.id ?? 'root', index, image,
       source: item, sourceId: node.id, y: event.clientY, marked: null, hover: null, timer: null, raf: 0, seen: performance.now() };
     item.addEventListener('dragend', endDrag, { once: true });
     for (const id of dnd.ids) treeItem(id)?.classList.add('dragging');
@@ -2957,7 +3125,7 @@
     const tree = layoutTree();
     const summaries = [];
     for (const change of changes.filter((c) => c.edit)) {
-      summaries.push(change.edit.kind === 'move' ? moveSummary(indexTree(tree), change.edit) : change.name);
+      summaries.push(change.edit.kind === 'move' ? moveSummary(indexTree(tree), change.edit) : change.edit.kind.startsWith('add-') ? addSummary(indexTree(tree), change.edit) : change.name);
       applyLayout(tree, change.edit, false);
     }
     if (state.skipped.length) nodes.unshift(skippedNotice());

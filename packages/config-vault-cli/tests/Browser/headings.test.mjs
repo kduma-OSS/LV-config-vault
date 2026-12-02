@@ -1,5 +1,5 @@
-// Headings and separators inside a group: the web client keeps them untouched (PR E builds their UI): the grid lists the keys, the
-// Structure tree has no row for them, and a structure save writes them back into every layer by the per-layer rule.
+// Headings and separators inside a group survive a structure save into every layer by the per-layer rule (a note save here;
+// the web UI of headings and separators is in headings-web.test.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -27,13 +27,13 @@ function headingVault(dir) {
   ));
 }
 
-test('headings and separators stay in the files, the grid and the tree skip them, and a note save keeps them in every layer', { skip }, async () => {
+test('headings and separators stay in the files, a note save keeps them in every layer', { skip }, async () => {
   await withEditor(headingVault, size, async ({ page, dir }) => {
     const names = await page.$$eval('th.name[data-name]', (nodes) => nodes.map((n) => n.dataset.name));
     assert.deepEqual(names, ['MAIL_HOST', 'MAIL_PORT', 'MAIL_USER', 'MAIL_PASS', 'MAIL_TIMEOUT']);
 
     await setView(page, 'structure');
-    assert.deepEqual(await fullTree(page), [[1, 'Mail'], [2, 'MAIL_HOST'], [2, 'MAIL_PORT'], [2, 'MAIL_USER'], [2, 'MAIL_PASS'], [2, 'MAIL_TIMEOUT']]);
+    assert.deepEqual(await fullTree(page), [[1, 'Mail'], [2, 'MAIL_HOST'], [2, 'MAIL_PORT'], [2, 'Login'], [2, 'MAIL_USER'], [2, 'MAIL_PASS'], [2, 'separator'], [2, 'Tuning'], [2, 'MAIL_TIMEOUT']]);
 
     await groupMenu(page, 'Mail', 'Edit note');
     await page.waitForSelector('textarea[aria-label="Note of Mail"]');

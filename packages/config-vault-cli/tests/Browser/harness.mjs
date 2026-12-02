@@ -176,6 +176,24 @@ export async function groupMenu(page, label, itemText) {
   await rowAction(page, await groupSel(page, label), itemText);
 }
 
+/** The selector of a heading row by its label. */
+export async function headingSel(page, label) {
+  const id = await page.evaluate((text) => [...document.querySelectorAll('#structure-tree [role=treeitem].heading')]
+    .find((n) => n.querySelector('.tree-label').textContent === text)?.dataset.id ?? null, label);
+  if (!id) throw new Error('no heading ' + label + ' in the tree');
+  return itemSel(id);
+}
+
+/** The selector of the n-th (0-based) separator row of the visible tree. */
+export async function separatorSel(page, n = 0) {
+  const id = await page.evaluate((at) => [...document.querySelectorAll('#structure-tree [role=treeitem].separator')][at]?.dataset.id ?? null, n);
+  if (!id) throw new Error('no separator ' + n + ' in the tree');
+  return itemSel(id);
+}
+
+/** Clicks an item of the actions menu of the row with this selector (a heading or separator, see headingSel / separatorSel). */
+export const markMenu = (page, selector, itemText) => rowAction(page, selector, itemText);
+
 /** Clicks an item of the actions menu of a key row in the Structure view. */
 export async function keyMenu(page, name, itemText) {
   await rowAction(page, itemSel('key:' + name), itemText);
