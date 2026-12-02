@@ -805,9 +805,10 @@ test('the Variables view no longer edits groups, but still edits descriptions an
     await tab(page, 'Billing');
     assert.equal(await page.$$eval('#grid-wrap [draggable=true], .layout-heading-label, .layout-heading-actions, .layout-drag', (n) => n.length), 0);
     assert.equal(await page.$$eval('#section-tabs [draggable=true]', (n) => n.length), 0);
-    assert.equal(await page.$eval('tr.section th', (n) => n.textContent), 'Billing');
-    assert.equal(await page.$$eval('tr.section button, tr.subsection button', (n) => n.length), 0);
-    assert.ok((await page.$$('.group-add')).length > 0, 'the + buttons stay until the next change');
+    assert.equal(await page.$eval('tr.section th .group-label', (n) => n.textContent), 'Billing');
+    // the only control of a heading is Add variable
+    assert.deepEqual(await page.$$eval('tr.section button, tr.subsection button', (n) => [...new Set(n.map((b) => b.textContent))]), ['Add variable']);
+    assert.equal(await page.$$eval('button.group-add', (n) => n.filter((b) => b.textContent === '+').length), 0);
     // descriptions stay editable
     await page.evaluate(() => document.querySelector('td.description button[aria-label="Edit description of GATEWAY_PORT"]').click());
     await page.$eval('input[aria-label="Description of GATEWAY_PORT"]', (n) => n.select());

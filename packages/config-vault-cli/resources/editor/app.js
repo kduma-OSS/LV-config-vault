@@ -461,7 +461,8 @@
       submit: (event) => {
         event.preventDefault();
         if (event.isComposing) return;
-        if (commit(input.value) !== false) finishLayoutField(id);
+        const result = commit(input.value);
+        if (result !== false && result !== 'done') finishLayoutField(id);
       },
       keydown: (event) => {
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancel(); }
@@ -1525,25 +1526,25 @@
       if (tab !== ALL_SECTIONS && tab !== group.name) continue;
       const inGroup = matching(group.name);
       if (filtering && !inGroup.length) continue;
-      body.append(renderGroupHeader(group.name, 1, colspan));
+      body.append(renderGroupHeader(group.name, 1, colspan, group.id, group.name, filtering));
       const byKey = new Map(inGroup.map((row) => [row.name, row]));
       for (const item of group.items) {
         if (item.key) {
           if (byKey.has(item.key)) { body.append(renderRow(byKey.get(item.key), cols)); shown++; }
         } else if (item.group) {
           const members = item.items.map((entry) => byKey.get(entry.key)).filter(Boolean);
-          if (!filtering || members.length) body.append(renderGroupHeader(item.group, 2, colspan));
+          if (!filtering || members.length) body.append(renderGroupHeader(item.group, 2, colspan, item.id, group.name + ' / ' + item.group, filtering));
           for (const row of members) { body.append(renderRow(row, cols)); shown++; }
-          if (!filtering) appendGroupAction(body.lastElementChild, item.id, item.group);
+          appendAddField(body, item.id, group.name + ' / ' + item.group, colspan);
         }
       }
-      if (!filtering) appendGroupAction(body.lastElementChild, group.id, group.name);
+      appendAddField(body, group.id, group.name, colspan);
     }
     if (unassigned && (tab === ALL_SECTIONS || tab === null)) {
       const free = matching(null);
-      if (!filtering || free.length) body.append(renderGroupHeader('Unassigned', 1, colspan));
+      if (!filtering || free.length) body.append(renderGroupHeader('Unassigned', 1, colspan, UNASSIGNED, 'Unassigned', filtering));
       for (const row of free) { body.append(renderRow(row, cols)); shown++; }
-      if (!filtering) appendGroupAction(body.lastElementChild, null, 'Unassigned');
+      appendAddField(body, UNASSIGNED, 'Unassigned', colspan);
     }
     if (!shown && (filtering || !all.length)) {
       body.append(el('tr', {}, [el('td', { colspan, class: 'hint', text: filtering && all.length ? 'No variables match the filters.' : 'No variables yet. Use Add variable to create one.' })]));
@@ -1558,22 +1559,53 @@
       .some((col) => col && projectedOwn(col, row).active);
   }
 
-  // Groups are arranged in the Structure view: here a heading is only a label.
-  function renderGroupHeader(title, depth, colspan) {
-    return el('tr', { class: depth === 1 ? 'section' : 'subsection' },
-      [el('th', { colspan, scope: 'colgroup' }, [el('span', { class: 'group-label', text: title })])]);
+  // Groups are arranged in the Structure view: here a heading is a label plus Add variable (when the layout is writable).
+  function renderGroupHeader(title, depth, colspan, id, path, filtering) {
+    const head = el('span', { class: 'group-head' }, [el('span', { class: 'group-label', text: title })]);
+    if (!filtering && !state.dead && state.matrix.layout?.writable) {
+      const label = 'Add variable to ' + path;
+      head.append(el('button', { type: 'button', class: 'link group-add', title: label, 'aria-label': label, text: 'Add variable',
+        'data-layout-field': 'add:' + id, on: { click: () => startLayoutField('add:' + id) } }));
+    }
+    return el('tr', { class: depth === 1 ? 'section' : 'subsection' }, [el('th', { colspan, scope: 'colgroup' }, [head])]);
   }
 
-  function appendGroupAction(row, target, label) {
-    const cell = row.querySelector('.name-line') || row.querySelector('th');
-    let controls = cell.querySelector('.group-add-actions');
-    if (!controls) {
-      controls = el('span', { class: 'group-add-actions' });
-      cell.append(controls);
+  // The one-line field of a header's Add variable: a row at the end of the group, where the new key will appear.
+  function appendAddField(body, id, path, colspan) {
+    if (layoutField !== 'add:' + id || !state.matrix.layout?.writable) return;
+    const field = inlineLayoutField(layoutField, '', 'New variable in ' + path, (raw) => {
+      const name = raw.trim();
+      if (!NAME_RE.test(name)) { toast('Name must match ^[A-Z_][A-Z0-9_]*$', true); return false; }
+      if (allRows().some((row) => row.name === name)) { toast(name + ' already exists.', true); return false; }
+      layoutField = null;
+      if (!createDraftVariable(name, id === UNASSIGNED ? null : id)) { render(); return 'done'; }
+      render();
+      focusNewRow(name);
+      return 'done';
+    }, 'group-add-field');
+    body.append(el('tr', { class: 'add-row' }, [el('td', { colspan }, [field])]));
+  }
+
+  // A new row is a draft: its assignment to the group is saved only together with its first value (includedChanges).
+  function createDraftVariable(name, target) {
+    state.newRows.push({ name });
+    if (target && !moveItems(['key:' + name], target, null, { name: 'Assign ' + name, redraw: false })) {
+      state.newRows = state.newRows.filter((row) => row.name !== name);
+      return false;
     }
-    const title = 'Add variable to ' + label;
-    controls.append(el('button', { type: 'button', class: 'link group-add', title, 'aria-label': title, text: '+',
-      on: { click: () => openAddVariable(target) } }));
+    return true;
+  }
+
+  // The first visible editable layer cell of a row; the name cell when there is none.
+  function focusNewRow(name) {
+    const col = visibleLayers().find((candidate) => candidate.editable);
+    const quoted = CSS.escape(name);
+    const target = (col && document.querySelector('td.cell-td[data-name="' + quoted + '"][data-col="' + CSS.escape(col.id) + '"] .val'))
+      ?? document.querySelector('th.name[data-name="' + quoted + '"]');
+    if (!target) return;
+    if (target.tagName === 'TH') target.tabIndex = -1;
+    target.focus();
+    target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
   function parkingOp(col, row) {
@@ -2780,11 +2812,7 @@
       if (!target) return;
     }
 
-    state.newRows.push({ name });
-    if (target && !moveItems(['key:' + name], target, null, { name: 'Assign ' + name, redraw: false })) {
-      state.newRows = state.newRows.filter((row) => row.name !== name);
-      return;
-    }
+    if (!createDraftVariable(name, target)) return;
 
     state.tab = allRows().find((row) => row.name === name)?.section ?? null;
     state.filter = '';
@@ -2795,9 +2823,19 @@
     $('add-dialog').close();
     if (state.view !== 'variables') setView('variables', false);
     else render();
-    const row = [...$('grid').querySelectorAll('th.name')].find((cell) => cell.title === name);
-    row?.setAttribute('tabindex', '-1');
-    row?.focus();
+    focusNewRow(name);
+  }
+
+  // The group the global Add variable starts with: the current tab's section, or in Structure the group of the focused row.
+  function defaultAddTarget() {
+    const tree = projectedLayout();
+    if (state.view === 'variables') return tree.items.find((group) => group.name === state.tab)?.id ?? null;
+    const id = structure.focus;
+    if (!id || id === UNASSIGNED) return null;
+    const entry = indexTree(tree).get(id);
+    if (!entry) return null;
+    const group = entry.node.items ? entry.node : entry.parent;
+    return group && group !== tree ? group.id : null;
   }
 
   function init() {
@@ -2816,8 +2854,7 @@
     ], 'Menu'));
     wireStructure();
     $('add-btn').addEventListener('click', () => {
-      const current = projectedLayout().items.find((group) => group.name === state.tab);
-      openAddVariable(current?.id ?? null);
+      openAddVariable(defaultAddTarget());
     });
     $('add-cancel').addEventListener('click', () => $('add-dialog').close());
     $('missing-filter').addEventListener('change', (e) => { state.missingIn = e.target.value; renderGrid(); });

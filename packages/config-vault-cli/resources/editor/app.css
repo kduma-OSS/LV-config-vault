@@ -194,9 +194,9 @@ td:hover .menu-trigger, th:hover .menu-trigger, .grid :focus-within > .action-me
 .action-popover p { margin: 2px 7px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); }
 .action-popover .danger { color: var(--danger); }
 .cell .parked-tag, .cell .comment-toggle { font: 10px/1.4 system-ui; padding: 0 3px; border-radius: 3px; color: var(--muted); }
-.group-label { position: sticky; left: 8px; display: inline-block; }
+.group-head { position: sticky; left: 8px; display: inline-flex; align-items: baseline; gap: 8px; }
 .grid tr.section th, .grid tr.subsection th { position: static; }
-.grid tr.subsection th .group-label { left: 18px; }
+.grid tr.subsection th .group-head { left: 18px; }
 .grid tr.section th, .grid tr.subsection th { padding-top: 2px; padding-bottom: 2px; }
 .grid thead th.name, .grid thead th.description { top: 0; vertical-align: bottom; }
 .grid th.name, .grid td.description { box-shadow: inset -1px 0 var(--line), inset 0 -1px var(--line); }
@@ -214,12 +214,15 @@ td:hover .menu-trigger, th:hover .menu-trigger, .grid :focus-within > .action-me
 .filters { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
 .filters label { display: inline-flex; align-items: center; gap: 3px; }
 #vault-menu .menu-trigger { opacity: 1; width: auto; padding-inline: 8px; }
-#add-dialog .add-form { display: grid; align-items: stretch; gap: 6px; }
+#add-dialog .add-form { display: grid; align-items: stretch; gap: 6px; padding: 12px 14px 0; }
+#add-dialog .add-form .modal-actions { margin: 6px -14px 0; }
 #add-dialog .add-form label:not(:first-child) { margin-top: 5px; }
 #add-dialog #add-name { width: auto; }
-.group-add-actions { display: inline-flex; gap: 2px; margin-inline-start: 5px; vertical-align: middle; }
-.group-add-actions .group-add { min-width: 19px; font: 600 13px var(--mono); padding-inline: 3px; }
-.group-add-actions .group-add:hover { background: var(--bg); }
+.group-add { padding: 0 4px; font: 11px/14px system-ui; text-transform: none; letter-spacing: 0; }
+.group-add:hover { background: var(--panel); }
+.grid tr.add-row td { position: static; padding: 2px 8px 2px 24px; background: var(--pending); }
+.grid tr.add-row .layout-inline { flex-wrap: nowrap; max-width: 520px; position: sticky; left: 24px; }
+#add-dialog { width: min(420px, calc(100vw - 32px)); max-width: 420px; }
 @media (min-width: 1100px) {
   .grid tbody th.name, .grid tbody td { padding-block: 1px; }
 }
@@ -281,9 +284,10 @@ td:hover .menu-trigger, th:hover .menu-trigger, .grid :focus-within > .action-me
 .tree-check { margin: 0; flex: none; align-self: center; }
 .tree-item.selected { background: var(--pending); border-left-color: var(--pending-line); }
 .tree-item.key[draggable="true"] { cursor: grab; }
-.tree-item .action-menu { margin-inline-start: auto; flex: none; align-self: center; }
-.tree-item .menu-trigger { opacity: 0; }
-.tree-item:hover .menu-trigger, .tree-item:focus-within .menu-trigger, .tree-item .action-menu:focus-within .menu-trigger { opacity: 1; }
+.tree-item .action-menu { flex: none; align-self: center; }
+.tree-item .tree-description { flex: 0 1 auto; }
+.tree-item .menu-trigger { opacity: 0.3; }
+.tree-item:hover .menu-trigger, .tree-item:focus-within .menu-trigger, .tree-item.selected .menu-trigger, .tree-item:has(.action-popover:popover-open) .menu-trigger { opacity: 1; }
 @media (hover: none) { .tree-item .menu-trigger { opacity: 1; } }
 .tree-form { padding: 3px 12px 3px 30px; }
 .tree-form.level-3 { padding-left: 50px; }
