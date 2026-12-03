@@ -14,6 +14,8 @@ This monorepo holds the packages:
 
 The packages are published to a [Serverless Registry](https://opensource.duma.sh/systems/serverless-registry), not to Packagist or npmjs.com. A public mirror, `https://oss-registry.duma.dev`, serves them without a token.
 
+The [Config Vault user manual](docs/help/README.md) walks through setup, day-to-day editing, access management, and deployments.
+
 ## Development
 
 Requirements: PHP 8.5 with `ext-sodium`, Composer 2, Node 22.
