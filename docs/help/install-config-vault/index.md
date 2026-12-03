@@ -11,7 +11,9 @@ Choose the tool for the work you want to do. All four packages use the same vaul
 
 ## Install the command-line tool
 
-Choose the native binary when the machine lacks PHP 8.5. Binaries are available for Linux x86_64 and aarch64, macOS x86_64 and arm64, and Windows x86_64. Use the [binary download instructions](../../../packages/config-vault-cli/README.md#standalone-binary-no-php) to select the file for your platform and verify it against the matching `SHA256SUMS`. Place the executable on your `PATH` and run `config-vault --version`.
+Choose the native binary when the machine lacks PHP 8.5. Binaries are available for Linux x86_64 and aarch64, macOS x86_64 and arm64, and Windows x86_64. Follow the [public mirror download instructions](../../../packages/config-vault-cli/README.md#standalone-binary-no-php) or choose a `vX.Y.Z-config-vault-cli` release with attached binaries on [GitHub Releases](https://github.com/kduma-OSS/LV-config-vault/releases).
+
+Download the binary for your platform and `SHA256SUMS` from the same release. Verify the checksum before renaming the file to `config-vault` (`config-vault.exe` on Windows). On Linux and macOS, run `chmod +x config-vault`. Put the executable on your `PATH` and run `config-vault --version`.
 
 On a machine with PHP 8.5 or newer and the required PHP extensions, install the PHAR from the public Composer mirror. Run these commands in your application directory.
 
@@ -20,6 +22,8 @@ composer config repositories.kduma-oss composer https://oss-registry.duma.dev/co
 composer require --dev kduma/config-vault-cli
 vendor/bin/config-vault --version
 ```
+
+For a direct PHAR download, get `config-vault.phar` and `SHA256SUMS` from the same GitHub release. Verify the checksum and run `php config-vault.phar --version`.
 
 The examples in this manual use `config-vault`. Use `vendor/bin/config-vault` in its place for a project-local Composer installation. Windows users can use the web editor on native Windows or run the terminal UI under WSL.
 
