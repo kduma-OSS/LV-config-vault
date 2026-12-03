@@ -288,7 +288,7 @@ It writes nothing and does not touch the config cache; a missing/wrong key or mi
 
 A sealed box gives confidentiality but not authenticity: anyone who can push can write a valid ciphertext, swap a value, `config.json` or the public key. A signed vault closes that gap.
 An admin signs a canonical manifest of each environment with an Ed25519 key (`config-vault sign {env}`, in the CLI; the key can live on a YubiKey through age) and commits `vault/{env}.sig`.
-The manifest covers every parsed entry of `default.env`, `{env}.env` and the variant layers in file order (comments excluded), `config.json`, `{env}.public.key` and `{env}.recipients.json`, and is bound to the environment name.
+The manifest covers every parsed entry of `default.env`, `{env}.env` and the variant layers (sorted by name within a layer; comments excluded), `config.json`, `{env}.public.key` and `{env}.recipients.json`, and is bound to the environment name.
 Servers and CI only hold the **public** keys (`VAULT_SIGNING_PUBLIC_KEYS`) and check the signature before the vault is loaded. This package verifies only; signing is done by the CLI.
 
 - Off by default: with `VAULT_SIGNATURE_MODE` unset nothing is read or checked, and a vault without signing files keeps working.
@@ -298,7 +298,7 @@ Servers and CI only hold the **public** keys (`VAULT_SIGNING_PUBLIC_KEYS`) and c
 
 Consequences worth knowing:
 
-- Any change to a signed environment makes its signature stale, including `config-vault access` and re-wraps (age output is random). The CLI and `vault:set` / `vault:remove` print a note when an environment that was in step becomes stale; run `config-vault sign {env}` (or Sign in `config-vault edit` / `tui`) after reviewing the diff. Comments are not signed: `vault:comment` never makes a signature stale.
+- Any change to a signed environment makes its signature stale, including `config-vault access` and re-wraps (age output is random). The CLI and `vault:set` / `vault:remove` / `vault:disable` / `vault:enable` print a note when an environment that was in step becomes stale; run `config-vault sign {env}` (or Sign in `config-vault edit` / `tui`) after reviewing the diff. Comments and the vault layout are not signed: `vault:comment`, sections, groups, headings, descriptions, notes and the position of a variable never make a signature stale. A parked definition (`#~ KEY=value`) is a comment, so it is not loaded and not signed; parking or restoring one changes what is loaded and does make the signature stale.
 - A broken variant layer blocks the other variants of the same environment, because they share one `.sig`.
 - `default.env` and `config.json` are part of every environment. Two pull requests that each touch `default.env` can both be valid alone and leave the merged vault stale: run `vault:verify` on the main branch.
 - `signed_at` in the file is informational and unauthenticated.

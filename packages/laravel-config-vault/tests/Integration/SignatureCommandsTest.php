@@ -307,6 +307,37 @@ describe('stale notes', function (): void {
             ->assertSuccessful();
     });
 
+    it('vault:disable and vault:enable note it: a parked definition is not loaded, a restored one is', function (): void {
+        $this->artisan('vault:disable', ['env' => 'staging', 'key' => 'APP_NAME'])
+            ->expectsOutputToContain('vault/staging.sig no longer matches the vault; review and run `config-vault sign staging`')
+            ->assertSuccessful();
+
+        vaultTestSign('staging');
+
+        $this->artisan('vault:enable', ['env' => 'staging', 'key' => 'APP_NAME'])
+            ->expectsOutputToContain('vault/staging.sig no longer matches')
+            ->assertSuccessful();
+    });
+
+    it('vault:disable on default notes every signed environment', function (): void {
+        vaultTestKeys('prod', withSecretFile: false);
+        file_put_contents(vaultTestDir().'/prod.env', "A=1\n");
+        file_put_contents(vaultTestDir().'/default.env', "SHARED=1\n");
+        vaultTestSign('prod');
+        vaultTestSign('staging');
+
+        $this->artisan('vault:disable', ['env' => 'default', 'key' => 'SHARED'])
+            ->expectsOutputToContain('vault/prod.sig no longer matches')
+            ->expectsOutputToContain('vault/staging.sig no longer matches')
+            ->assertSuccessful();
+    });
+
+    it('vault:comment with a description never notes: layout is not signed', function (): void {
+        $this->artisan('vault:comment', ['env' => 'staging', 'key' => 'APP_NAME', 'comment' => 'the app name'])
+            ->doesntExpectOutputToContain('no longer matches')
+            ->assertSuccessful();
+    });
+
     it('is silent without a .sig and when the vault was not in step before', function (): void {
         unlink(vaultTestDir().'/staging.sig');
         $this->artisan('vault:set', ['env' => 'staging', 'key' => 'NEW', 'value' => '1', '--plain' => true])
