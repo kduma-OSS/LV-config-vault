@@ -14,6 +14,14 @@ if [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+- ]]; then flags+=(--prerelea
 
 # the checkout may have peeled the annotated tag, so fetch the tag object itself
 git fetch --force --no-tags origin "+refs/tags/$tag:refs/tags/$tag"
+# --latest=false for a stable release below a higher stable one of the same package (a backport must not take the badge);
+# the checkout may not have the tags at all
+git fetch --force --tags -q origin
+if [[ $tag =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-([a-z-]+)$ ]]; then
+    ver=${BASH_REMATCH[1]} pkg=${BASH_REMATCH[2]}
+    higher=$(git tag -l "v*-$pkg" | sed -En "s/^v([0-9]+\.[0-9]+\.[0-9]+)-$pkg\$/\1/p" | { cat; echo "$ver"; } | sort -V | tail -n1)
+    if [[ $higher != "$ver" ]]; then flags+=(--latest=false); fi
+fi
 notes=$(mktemp)
 git tag -l --format='%(contents)' "$tag" >"$notes"
 if [[ -z $(tr -d '[:space:]' <"$notes") ]]; then

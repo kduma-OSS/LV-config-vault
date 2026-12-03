@@ -53,7 +53,7 @@ Every package is versioned and released separately; releases are cut with the **
 
 ### Cutting a release
 
-Actions -> **Prepare release** -> Run workflow (on `main`), inputs:
+Actions -> **Prepare release** -> Run workflow (on `main`, or a maintenance branch, see below), inputs:
 
 | Input | Meaning |
 | --- | --- |
@@ -108,7 +108,7 @@ What happens:
    - `config-vault-cli` ships a PHAR with the code of both packages, so it is released whenever either of them is, whatever the constraints say
      (`release (... (bundles config-vault v0.0.3))` in the plan). The same refusal applies: the PHAR embeds the current code, so it cannot be
      released while either package has unreleased changes outside the run. Releasing only `config-vault-cli` (its own changes, the others unchanged) creates just the tag.
-5. One commit `Release <package> vX.Y.Z, ...` by `github-actions[bot]` goes to `main` (only when a version file changed),
+5. One commit `Release <package> vX.Y.Z, ...` by `github-actions[bot]` goes to `main` (or to the maintenance branch, see below; only when a version file changed),
    then annotated tags (message: the reason and `git log --oneline` of the package since its previous tag), all in one atomic push.
 6. For every tag, in the order above, `gh workflow run release.yml --ref <tag>` is started. Tags pushed with `GITHUB_TOKEN` do not trigger
    workflows, hence the explicit dispatch.
@@ -133,7 +133,27 @@ for a version only within its `APPEND_WINDOW_HOURS` (24 h by default). Never use
 Registry versions are immutable, so a published version cannot be redone: release the next one. `main` must accept pushes from `github-actions[bot]`
 (no required PR for it), otherwise the push of the release commit fails and nothing is tagged. Two release runs never overlap (`concurrency`). The run also refuses when `main` moved while the tests ran (`local branch differs from origin/main`): just re-run the workflow.
 
-A real run (also locally with `--yes`) refuses to start with uncommitted tracked changes or when `HEAD` differs from `origin/main`, since the release commit would otherwise carry them; dry runs are always allowed.
+A real run (also locally with `--yes`) refuses to start with uncommitted tracked changes or when `HEAD` differs from the remote branch (`origin/main`, or `origin/X.Y.x` for a maintenance release), since the release commit would otherwise carry them; dry runs are always allowed.
+
+### Maintenance releases
+
+A patch for an older line (e.g. `0.7.x` while `main` is at 0.8) is released from a maintenance branch `X.Y.x`, cut from the line's last release tag (use the latest tag of that line; all packages of one release share a commit):
+
+```bash
+git branch 0.7.x v0.7.1-laravel-config-vault && git push origin 0.7.x
+```
+
+Fixes land on `main` first and are backported by PRs into `X.Y.x` (cherry-pick, or a hand port when the code moved). PRs into it run the tests; direct pushes to it do not (the push trigger of `tests.yml` is `main` only).
+
+Release: Actions -> **Prepare release** -> Run workflow, choosing the `X.Y.x` branch, with bump `patch` (or `custom` with `X.Y.Z`). `bin/release` then reads versions only from tags reachable from the branch (so the bump is `X.Y.(Z+1)`, not the next `0.8`), commits to `X.Y.x` (`RELEASE_BRANCH`) and tags as usual; the `config-vault-cli` bundle follows any released dependency. Locally:
+
+```bash
+RELEASE_BRANCH=0.7.x bin/release --package laravel-config-vault --bump patch --reason "..." --dry-run
+```
+
+The workflow runs only on `main` and on branches ending in `.x`. The branch needs the same rule as `main` allowing the workflow's bot pushes (no required PR for `github-actions[bot]`). A branch cut from a release older than this feature lacks it: cherry-pick the release-tooling commit first.
+
+A stable release lower than an existing stable release of the same package does not become the GitHub "Latest" release. When releasing several lines, release the older line first so the highest version is published last.
 
 ### Registry credential
 
