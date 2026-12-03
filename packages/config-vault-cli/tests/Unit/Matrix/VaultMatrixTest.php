@@ -364,3 +364,17 @@ it('shows a placeholder of default.env as a missing cell, keeps its row, and nev
         ->and($default->commentedCandidates)->toBe(['OLD'])
         ->and($matrix->layout()['drift'])->toBe([]);
 });
+
+it('builds the rows, the layout and the parked definitions from the snapshot of a frozen vault, whatever happens on disk afterwards', function (): void {
+    ($this->write)('default.env', "# == Core ==\n# the name\nAPP=a\n");
+    ($this->write)('production.env', "# == Core ==\nAPP=b\n#~ PARKED=1\n");
+    $frozen = $this->vault->frozen();
+    $expected = VaultMatrix::build($frozen)->toArray();
+
+    ($this->write)('default.env', "# == Other ==\n# changed\nAPP=changed\nNEW=1\n");
+    ($this->write)('production.env', "# == Other ==\nAPP=changed\nPARKED=2\n");
+    ($this->write)('staging.env', "# == Third ==\nAPP=x\n");
+
+    expect(VaultMatrix::build($frozen)->toArray())->toBe($expected)
+        ->and(VaultMatrix::build($this->vault)->toArray())->not->toBe($expected);
+});

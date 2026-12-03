@@ -597,3 +597,53 @@ it('enforces each key deadline on its own while another key is being unlocked', 
         ->and($resolver->isResolved())->toBeTrue(); // the signing clock is paused while it is being unlocked
     $unlock->shutdown();
 });
+
+it('does not make a signed environment stale for a layout-only save, whatever the layout changes', function (): void {
+    [$api, $token, , $matrix] = sgnApi($this, $this->env);
+    sgnCall($api, '/api/sign', sgnBody($matrix, ['dev', 'prod'], ['confirmReview' => true]), $token);
+    $etags = static fn (string $dir): array => array_combine(['default.env', 'dev.env', 'prod.env'], array_map(static fn (string $file): string => hash('sha256', (string) file_get_contents($dir.'/'.$file)), ['default.env', 'dev.env', 'prod.env']));
+    $document = ['version' => 1, 'sections' => [['name' => 'Core', 'note' => 'The *core*', 'items' => [['group' => 'Sub', 'items' => [['heading' => 'First', 'note' => 'A heading'], ['key' => 'A', 'description' => "The A\nvariable"]]]]]]];
+
+    [$status, $saved] = sgnCall($api, '/api/save', ['etags' => $etags($this->dir), 'changes' => [['op' => 'layout', 'document' => $document]]], null);
+
+    expect($status)->toBe(200, json_encode($saved))
+        ->and($saved['saved'])->toContain('dev.env')
+        ->and(file_get_contents($this->dir.'/dev.env'))->toContain('Core')->toContain('A=2')
+        ->and($saved['signatures']['envs']['dev'])->toMatchArray(['status' => 'valid', 'good' => true, 'sessionStale' => false])
+        ->and($saved['signatures']['envs']['prod'])->toMatchArray(['status' => 'valid', 'good' => true, 'sessionStale' => false])
+        ->and($saved['signatures']['attention'])->toBe(['session' => [], 'preexisting' => [], 'untrusted' => []]);
+
+    // a second layout save (a note and a description changed, the heading dropped) is as quiet
+    $document['sections'][0]['note'] = 'Another note';
+    $document['sections'][0]['items'][0]['items'] = [['key' => 'A', 'description' => 'Short']]; // the heading is dropped
+    [$status, $again] = sgnCall($api, '/api/save', ['etags' => $etags($this->dir), 'changes' => [['op' => 'layout', 'document' => $document]]], null);
+
+    expect($status)->toBe(200)
+        ->and($again['signatures']['attention']['session'])->toBe([])
+        ->and($again['signatures']['envs']['dev']['good'])->toBeTrue();
+});
+
+it('attributes parking and restoring a definition to the session, and signs the result', function (): void {
+    [$api, $token, , $matrix] = sgnApi($this, $this->env);
+    sgnCall($api, '/api/sign', sgnBody($matrix, ['dev', 'prod'], ['confirmReview' => true]), $token);
+    $etag = static fn (string $dir): array => ['dev.env' => hash('sha256', (string) file_get_contents($dir.'/dev.env'))];
+
+    [$status, $parked] = sgnCall($api, '/api/save', ['etags' => $etag($this->dir), 'changes' => [['op' => 'disable', 'column' => 'dev', 'name' => 'A']]], null);
+
+    expect($status)->toBe(200)
+        ->and(file_get_contents($this->dir.'/dev.env'))->toContain('#~ A=2')
+        ->and($parked['signatures']['envs']['dev'])->toMatchArray(['status' => 'stale', 'sessionStale' => true])
+        ->and($parked['signatures']['envs']['prod']['good'])->toBeTrue()
+        ->and($parked['signatures']['attention']['session'])->toBe(['dev']);
+
+    [, $signed] = sgnCall($api, '/api/sign', sgnBody(['signatures' => $parked['signatures']], ['dev']), $token);
+    expect($signed['signatures']['envs']['dev']['good'])->toBeTrue();
+
+    // the parked text is not signed: editing it by hand (outside the editor) keeps the signature
+    file_put_contents($this->dir.'/dev.env', str_replace('#~ A=2', '#~ A=other', (string) file_get_contents($this->dir.'/dev.env')));
+    [, $now] = sgnCall($api, '/api/matrix', null, null, 'GET');
+    expect($now['signatures']['envs']['dev']['good'])->toBeTrue();
+
+    [, $restored] = sgnCall($api, '/api/save', ['etags' => $etag($this->dir), 'changes' => [['op' => 'enable', 'column' => 'dev', 'name' => 'A']]], null);
+    expect($restored['signatures']['envs']['dev'])->toMatchArray(['status' => 'stale', 'sessionStale' => true]);
+});
