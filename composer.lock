@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "c76809c3bcd60e6461f89925d3112762",
+    "content-hash": "62199b55963bfff0651f6927f8d334ca",
     "packages": [],
     "packages-dev": [
         {
@@ -1593,11 +1593,11 @@
         },
         {
             "name": "kduma/config-vault",
-            "version": "0.7.0",
+            "version": "0.8.0-beta.1",
             "dist": {
                 "type": "path",
                 "url": "packages/config-vault",
-                "reference": "8bda0546ac292e52829faf3d4de3e3d6fba9fd2e"
+                "reference": "9ff0a446bce030f740aef4bbd1a6d8eda11fdbed"
             },
             "require": {
                 "ext-sodium": "*",
@@ -1645,18 +1645,18 @@
         },
         {
             "name": "kduma/laravel-config-vault",
-            "version": "0.7.0",
+            "version": "0.8.0-beta.1",
             "dist": {
                 "type": "path",
                 "url": "packages/laravel-config-vault",
-                "reference": "3f696775ee9dce85f889adcad25dfea73b1e703f"
+                "reference": "e7112e6b27bfc2eaa4d829227ab34ffb6ae88155"
             },
             "require": {
                 "ext-sodium": "*",
                 "illuminate/console": "^12.0 || ^13.0",
                 "illuminate/contracts": "^12.0 || ^13.0",
                 "illuminate/support": "^12.0 || ^13.0",
-                "kduma/config-vault": "^0.7.0",
+                "kduma/config-vault": "^0.8.0-beta.1",
                 "laravel/prompts": "^0.3",
                 "php": "^8.5",
                 "symfony/console": "^7.2",
@@ -10029,7 +10029,10 @@
     ],
     "aliases": [],
     "minimum-stability": "stable",
-    "stability-flags": {},
+    "stability-flags": {
+        "kduma/config-vault": 10,
+        "kduma/laravel-config-vault": 10
+    },
     "prefer-stable": true,
     "prefer-lowest": false,
     "platform": {
