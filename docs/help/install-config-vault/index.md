@@ -23,7 +23,7 @@ composer require --dev kduma/config-vault-cli
 vendor/bin/config-vault --version
 ```
 
-For a direct PHAR download, get `config-vault.phar` and `SHA256SUMS` from the same GitHub release. Verify the checksum and run `php config-vault.phar --version`.
+For a direct PHAR download, get `config-vault.phar` and `SHA256SUMS` for the same version from the [public mirror](../../../packages/config-vault-cli/README.md#direct-phar-download) when it carries the PHAR, or from GitHub Releases. Verify the checksum and run `php config-vault.phar --version`.
 
 The examples in this manual use `config-vault`. Use `vendor/bin/config-vault` in its place for a project-local Composer installation. Windows users can use the web editor on native Windows or run the terminal UI under WSL.
 

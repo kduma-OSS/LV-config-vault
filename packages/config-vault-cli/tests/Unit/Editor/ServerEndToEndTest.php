@@ -309,27 +309,29 @@ it('stops by itself when idle and exits with 0', function (): void {
 });
 
 it('does not count page loads and API requests without a valid page key as activity', function (): void {
-    [$this->process, $port, $token] = startEditorServer($this->dir, 3);
+    [$this->process, $port, $token] = startEditorServer($this->dir, 5);
     [$cookie] = editorSession($port, $token);
 
-    usleep(1_600_000);
+    // Four seconds after these requests allows for the server's one-second tick
+    // and is still shorter than a renewed five-second idle timeout.
+    sleep(3);
     expect(httpRequest($port, 'GET', '/')[0])->toBe(401)
         ->and(httpRequest($port, 'GET', '/', ['Cookie' => $cookie])[0])->toBe(200)
         ->and(httpRequest($port, 'GET', '/api/matrix', ['Cookie' => $cookie])[0])->toBe(401)
         ->and(httpRequest($port, 'GET', '/api/matrix', ['Cookie' => $cookie, 'X-Vault-Page' => 'wrong'])[0])->toBe(401)
-        ->and(waitForExit($this->process, 2.2))->toBeTrue()
+        ->and(waitForExit($this->process, 4))->toBeTrue()
         ->and($this->process->getExitCode())->toBe(0);
 });
 
 it('does not extend the idle timeout for unsuccessful authenticated API requests', function (): void {
-    [$this->process, $port, $token] = startEditorServer($this->dir, 3);
+    [$this->process, $port, $token] = startEditorServer($this->dir, 5);
     [$cookie, , $pageKey] = editorSession($port, $token);
     $headers = ['Cookie' => $cookie, 'X-Vault-Page' => $pageKey];
 
-    usleep(1_600_000);
+    sleep(3);
     expect(httpRequest($port, 'GET', '/api/unknown', $headers)[0])->toBe(404)
         ->and(httpRequest($port, 'POST', '/api/echo', $headers + ['Content-Type' => 'application/json'], '{}')[0])->toBe(403)
-        ->and(waitForExit($this->process, 2.2))->toBeTrue()
+        ->and(waitForExit($this->process, 4))->toBeTrue()
         ->and($this->process->getOutput())->toContain('Vault editor stopped (idle timeout).');
 });
 
