@@ -90,16 +90,16 @@ it('judges secrets by the public prefixes of vault/config.json', function (): vo
     expect($secret('MIX_X'))->toHaveCount(1);
 });
 
-it('parses comment changes: text, null to remove, normalised, in any column', function (): void {
+it('parses layer note changes: one line of text, null to remove, normalised, in any column', function (): void {
     $set = ChangeSet::parse([
-        ['op' => 'comment', 'column' => 'default', 'name' => 'A', 'comment' => "  hello\r\nworld  "],
+        ['op' => 'comment', 'column' => 'default', 'name' => 'A', 'comment' => "  hello world \t "],
         ['op' => 'comment', 'column' => 'production.web', 'name' => 'A', 'comment' => null],
         ['op' => 'comment', 'column' => 'staging', 'name' => 'A', 'comment' => ''],
     ], $this->vault);
     [$first, $second, $third] = $set->all();
 
     expect($first->op)->toBe(Change::COMMENT)
-        ->and($first->comment)->toBe("hello\nworld")
+        ->and($first->comment)->toBe('hello world')
         ->and($first->file)->toBe('default.env')
         ->and($second->comment)->toBeNull()
         ->and($second->file)->toBe('production.web.env')
@@ -119,5 +119,6 @@ it('rejects invalid comment changes without repeating the comment', function (ar
     'section header' => [['comment' => '== TOPSECRET ==']],
     'control character' => [['comment' => "TOPSECRET\x01"]],
     'too many lines' => [['comment' => str_repeat("TOPSECRET\n", 25)]],
+    'several lines' => [['comment' => "TOPSECRET\nTOPSECRET"]],
     'unknown field' => [['comment' => 'x', 'value' => 'TOPSECRET']],
 ]);

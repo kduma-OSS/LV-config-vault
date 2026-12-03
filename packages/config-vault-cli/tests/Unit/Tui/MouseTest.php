@@ -115,12 +115,12 @@ it('hits the right cell after scrolling both ways and after a resize', function 
         clickCell('V04', 'e2'), mouseCursor($b, $log),
         static fn (FakeTty $t) => $t->resize(100, 30), null,
         'G', B::END, null,
-        clickCell('V30', 'e5'), mouseCursor($b, $log),
+        clickCell('V30', 'e6'), mouseCursor($b, $log),
         'q',
     );
 
     expect($b->run())->toBe(MatrixView::QUIT)
-        ->and($log)->toBe(['V35/e7', 'V38/e7', 'V04/e2', 'V30/e5']);
+        ->and($log)->toBe(['V35/e7', 'V38/e7', 'V04/e2', 'V30/e6']);
 });
 
 it('opens the cell on a double click, not on a slow second click or a double click on a name', function (): void {
@@ -172,7 +172,7 @@ it('ignores releases, other buttons and every report while the mouse is off', fu
         'q',
     );
 
-    expect($b->run())->toBe(MatrixView::QUIT)->and($log)->toBe(['APP_NAME/default', 'APP_NAME/default']);
+    expect($b->run())->toBe(MatrixView::QUIT)->and($log)->toBe(['API_TOKEN/default', 'API_TOKEN/default']);
 });
 
 it('keeps the paste guard: a read of typed keys and a click is dropped whole, a click with one key is not', function (): void {
@@ -185,7 +185,7 @@ it('keeps the paste guard: a read of typed keys and a click is dropped whole, a 
         'q',
     );
 
-    expect($b->run())->toBe(MatrixView::QUIT)->and($log)->toBe(['MAIL_PORT/default', 'MAIL_PORT/default', 'EMPTY/default']);
+    expect($b->run())->toBe(MatrixView::QUIT)->and($log)->toBe(['MAIL_PORT/default', 'MAIL_PORT/default', 'APP_NAME/default']);
 });
 
 it('does not hit rows a long status message covers', function (): void {
@@ -202,7 +202,7 @@ it('does not hit rows a long status message covers', function (): void {
 });
 
 it('toggles mouse reporting with M, says so and switches the hints and the help', function (): void {
-    $b = B::open(TuiVault::sample(), mouse: true);
+    $b = B::open(TuiVault::sample(), rows: 28, mouse: true);
     $snaps = [];
     $snap = static function () use ($b, &$snaps): void {
         $snaps[] = $b->screen();
@@ -221,7 +221,7 @@ it('toggles mouse reporting with M, says so and switches the hints and the help'
 // ---------- lists, scroll views, fields ----------
 
 it('selects a picker entry on the first click and chooses it on a second click, however late', function (): void {
-    $b = B::open(TuiVault::sample(), mouse: true);
+    $b = B::open(TuiVault::sample(), rows: 28, mouse: true);
     $snaps = [];
     $b->tty->type(
         'c',

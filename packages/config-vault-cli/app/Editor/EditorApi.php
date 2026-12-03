@@ -127,11 +127,13 @@ final class EditorApi
         $column = $data['column'] ?? null;
         $name = $data['name'] ?? null;
 
-        if (array_diff(array_keys($data), ['column', 'name']) !== [] || ! is_string($column) || ! is_string($name) || $this->revealer === null || $this->unlock === null) {
+        $disabled = array_key_exists('disabled', $data) ? $data['disabled'] : false;
+
+        if (! is_bool($disabled) || array_diff(array_keys($data), ['column', 'name', 'disabled']) !== [] || ! is_string($column) || ! is_string($name) || $this->revealer === null || $this->unlock === null) {
             throw new VaultException('Vault: reveal needs a "column" and a "name" of a variable.');
         }
 
-        $env = $this->revealer->locate($column, $name)['env']; // validation comes before any key work
+        $env = $this->revealer->locate($column, $name, $disabled)['env']; // validation comes before any key work
 
         try {
             $job = $this->unlock->begin($env);
@@ -143,7 +145,7 @@ final class EditorApi
             return Response::json(202, ['pending' => true, 'job' => $job['job'], 'env' => $job['env']]);
         }
 
-        $value = $this->revealer->reveal($column, $name);
+        $value = $this->revealer->reveal($column, $name, $disabled);
         $data = ['column' => $column, 'name' => $name, 'value' => $value];
 
         if (! mb_check_encoding($value, 'UTF-8')) {
@@ -282,6 +284,19 @@ final class EditorApi
         if (str_starts_with(ltrim($request->body), '{')) {
             try {
                 $data = json_decode($request->body, true, 64, JSON_THROW_ON_ERROR);
+                // Preserve the object/list distinction inside layout documents.
+                if (is_array($data['changes'] ?? null) && array_is_list($data['changes'])) {
+                    $decoded = json_decode($request->body, false, 64, JSON_THROW_ON_ERROR);
+                    if (! is_array($decoded->changes ?? null)) {
+                        throw new VaultException('Vault: "changes" must be a list of change objects.');
+                    }
+
+                    foreach ($data['changes'] as $index => $change) {
+                        if (is_array($change) && ($change['op'] ?? null) === 'layout') {
+                            $data['changes'][$index]['document'] = $decoded->changes[$index]->document ?? null;
+                        }
+                    }
+                }
             } catch (\JsonException) {
                 $data = null;
             }

@@ -48,11 +48,22 @@ final class Navigation
      * The rows to display: variables grouped by section (the matrix's section order, then sections only the queue knows), with a
      * header row per group when there is more than one group or the only one is a named section.
      *
-     * @return list<array{header: bool, name: string}> a header's name is the section, "" for variables without one
+     * Headings and separators of the stored structure show as header rows without a cursor stop ("heading": the title, "separator": a rule)
+     * above the first variable of their run, while the variable is still where the stored structure has it.
+     *
+     * @return list<array{header: bool, name: string, subsection?: bool, note?: string, heading?: bool, separator?: bool}> a header's name is the section, "" for variables without one
      */
     public function rows(Matrix $matrix, PendingChanges $queue): array
     {
         $groups = [];
+        $positions = $queue->positions($matrix);
+        $subsections = [];
+        $notes = self::notes($matrix);
+        $marks = self::marks($matrix);
+
+        foreach ($matrix->rows() as $row) {
+            $subsections[$row->name] = $row->subsection;
+        }
 
         foreach ($queue->names($matrix) as $name => $section) {
             $name = (string) $name;
@@ -67,7 +78,7 @@ final class Navigation
         $keys = array_map(strval(...), array_keys($groups));
         $ordered = [];
 
-        foreach ([...array_map(strval(...), $matrix->sections()), ...$keys] as $section) {
+        foreach (['', ...$keys] as $section) {
             if (in_array($section, $keys, true) && ! in_array($section, $ordered, true)) {
                 $ordered[] = $section;
             }
@@ -77,15 +88,86 @@ final class Navigation
 
         foreach ($ordered as $section) {
             if (count($groups) > 1 || $section !== '') {
-                $rows[] = ['header' => true, 'name' => $section];
+                $rows[] = ['header' => true, 'name' => $section] + (isset($notes['S:'.$section]) ? ['note' => $notes['S:'.$section]] : []);
             }
 
+            $previous = null;
             foreach ($groups[$section] as $name) {
-                $rows[] = ['header' => false, 'name' => $name];
+                $subsection = isset($positions[$name]) ? $positions[$name]['subsection'] : ($subsections[$name] ?? null);
+                if ($subsection !== null && $subsection !== $previous) {
+                    $rows[] = ['header' => true, 'name' => $subsection, 'subsection' => true] + (isset($notes['U:'.$section."\0".$subsection]) ? ['note' => $notes['U:'.$section."\0".$subsection]] : []);
+                }
+                $previous = $subsection;
+
+                foreach ($marks[$name] ?? [] as $mark) {
+                    if ($mark['section'] === $section && $mark['subsection'] === $subsection) {
+                        $rows[] = ['header' => true, 'name' => (string) $mark['heading']] + ($mark['heading'] === null ? ['separator' => true] : ['heading' => true]);
+                    }
+                }
+                $rows[] = ['header' => false, 'name' => $name] + ($subsection === null ? [] : ['subsection' => true]);
             }
         }
 
         return $rows;
+    }
+
+    /**
+     * The headings and separators of the stored structure by the first variable after them.
+     *
+     * @return array<string, list<array{section: string, subsection: ?string, heading: ?string}>> key => marks in front of it (heading null = separator)
+     */
+    private static function marks(Matrix $matrix): array
+    {
+        $marks = [];
+
+        foreach ($matrix->layout()['document']['sections'] ?? [] as $section) {
+            $groups = [[null, $section['items']]];
+
+            foreach ($section['items'] as $item) {
+                if (isset($item['group'])) {
+                    $groups[] = [$item['group'], $item['items']];
+                }
+            }
+
+            foreach ($groups as [$subsection, $items]) {
+                $pending = [];
+
+                foreach ($items as $item) {
+                    if (isset($item['key'])) {
+                        $marks[$item['key']] = $pending;
+                        $pending = [];
+                    } elseif (isset($item['heading']) || isset($item['separator'])) {
+                        $pending[] = ['section' => $section['name'], 'subsection' => $subsection, 'heading' => $item['heading'] ?? null];
+                    }
+                }
+            }
+        }
+
+        return array_filter($marks);
+    }
+
+    /**
+     * The notes of the sections and subsections of the stored structure (shown read-only, as plain text).
+     *
+     * @return array<string, string> 'S:section' or 'U:section\0subsection' => note
+     */
+    private static function notes(Matrix $matrix): array
+    {
+        $notes = [];
+
+        foreach ($matrix->layout()['document']['sections'] ?? [] as $section) {
+            if (isset($section['note'])) {
+                $notes['S:'.$section['name']] = $section['note'];
+            }
+
+            foreach ($section['items'] as $item) {
+                if (isset($item['group'], $item['note'])) {
+                    $notes['U:'.$section['name']."\0".$item['group']] = $item['note'];
+                }
+            }
+        }
+
+        return $notes;
     }
 
     /** @return list<string> the variables shown, in display order (header rows left out) */
@@ -128,6 +210,24 @@ final class Navigation
         $names = $this->names($matrix, $queue);
         $this->name = $names === [] ? null : $names[max(0, min(count($names) - 1, $this->index($names, $this->name, $this->rowHint) + $by))];
         $this->place($names, $this->columnIds($matrix));
+    }
+
+    public function moveSection(Matrix $matrix, PendingChanges $queue, int $by): void
+    {
+        $sections = $queue->names($matrix);
+        $starts = [];
+
+        foreach ($this->names($matrix, $queue) as $name) {
+            $starts[$sections[$name] ?? ''] ??= $name;
+        }
+
+        $current = $sections[$this->name ?? ''] ?? '';
+        $at = array_search($current, array_map(strval(...), array_keys($starts)), true);
+        $name = $at === false ? null : (array_values($starts)[$at + $by] ?? null);
+
+        if ($name !== null) {
+            $this->select($matrix, $queue, $name);
+        }
     }
 
     /** Moves the cursor $by columns; stops at the first and last. */

@@ -24,6 +24,7 @@ final readonly class MatrixLayout
 
     private function __construct(
         public int $nameWidth,
+        public int $descriptionWidth,
         public int $cellWidth,
         /** First data column shown. */
         public int $left,
@@ -41,17 +42,19 @@ final readonly class MatrixLayout
      * @param  int  $top  first row shown last time (scrolling is kept stable, not re-centred)
      * @param  bool  $headerAbove  the row above the cursor is its section header, keep it in view too
      */
-    public static function fit(int $width, int $height, int $longestName, int $longestCell, int $columnCount, int $rowCount, int $cursorRow, int $cursorColumn, int $top, int $left, bool $headerAbove = false): self
+    public static function fit(int $width, int $height, int $longestName, int $longestCell, int $columnCount, int $rowCount, int $cursorRow, int $cursorColumn, int $top, int $left, bool $headerAbove = false, bool $descriptionBelow = false, bool $hasDescriptions = true): self
     {
         $nameWidth = min(28, max(8, $longestName));
-        $space = $width - $nameWidth - 1;
+        $descriptionWidth = $width >= 80 && $hasDescriptions ? 23 : 0;
+        $space = $width - $nameWidth - $descriptionWidth - 1;
         $cellWidth = max(12, min(24, $longestCell, intdiv($space, max(1, $columnCount)) - 3));
         $cellWidth = max(4, min($cellWidth, $space - 3));
         $columns = max(1, min($columnCount, intdiv($space, $cellWidth + 3)));
-        $rows = max(1, $height - self::CHROME);
+        $rows = max(1, $height - self::CHROME - (int) $descriptionBelow);
 
         return new self(
             $nameWidth,
+            $descriptionWidth,
             $cellWidth,
             self::follow($left, $cursorColumn, $columns, $columnCount),
             $columns,
@@ -63,7 +66,7 @@ final readonly class MatrixLayout
     /** Screen column where data column $index starts (its "│"). */
     public function x(int $index): int
     {
-        return $this->nameWidth + 1 + ($index - $this->left) * ($this->cellWidth + 3);
+        return $this->nameWidth + $this->descriptionWidth + 1 + ($index - $this->left) * ($this->cellWidth + 3);
     }
 
     /**
@@ -93,7 +96,21 @@ final readonly class MatrixLayout
             default => '',
         };
 
+        if ($cell?->disabled !== null) {
+            $text = '⊘'.($text === '' ? ' disabled' : ' '.$text);
+        }
+
         return Text::clip($text, max(1, $width - strlen($mark))).$mark;
+    }
+
+    /** @param array<string, mixed> $disabled */
+    public static function disabledText(array $disabled): string
+    {
+        if ($disabled['encrypted'] ?? false) {
+            return '🔒 '.($disabled['kid'] ?? '').' '.($disabled['fingerprint'] ?? '');
+        }
+
+        return ($disabled['binary'] ?? false) ? '(not UTF-8)' : (($disabled['value'] ?? '') === '' ? '(empty)' : (string) $disabled['value']);
     }
 
     /** The first visible index after scrolling as little as possible to show $cursor (and the item before it with $leadIn). */

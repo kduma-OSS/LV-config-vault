@@ -43,7 +43,7 @@ function tuiSeed(): KeyPair
 {
     $pair = vaultTestKeys('staging');
     $vault = app(Vault::class);
-    file_put_contents(vaultTestDir().'/default.env', "# == App ==\nAPP_NAME=Vault\n");
+    file_put_contents(vaultTestDir().'/default.env', "# == App ==\nAPP_NAME=Vault\n\n\n# == Mail ==\n");
     file_put_contents(vaultTestDir().'/staging.env', "# == Mail ==\nMAIL_HOST=smtp.example.com\nAPI_TOKEN=".$vault->encrypt('staging', 'API_TOKEN', TUI_SECRET)."\n");
 
     return $pair;
@@ -135,7 +135,7 @@ it('starts with mouse reporting on and says once how to select text', function (
     expect($code)->toBe(0)
         ->and($tty->mouseSwitches())->toBe([true])
         ->and($first)->toContain('Mouse on: hold Shift (Option on macOS) to select text, M turns it off.')
-        ->and($first)->toContain('Tab menu  q quit');
+        ->and($first)->toContain('Tab menu', 'q quit');
 });
 
 it('starts without mouse reporting with --no-mouse until M turns it on', function (): void {

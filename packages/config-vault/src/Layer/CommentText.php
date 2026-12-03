@@ -44,8 +44,39 @@ final class CommentText
         return $text;
     }
 
+    /**
+     * A group note (several lines, Markdown), same limits as a comment.
+     *
+     * @return ?string the normalised text, null when there is none
+     *
+     * @throws VaultException
+     */
+    public static function note(?string $note): ?string
+    {
+        return self::prepare($note);
+    }
+
+    /**
+     * A shared description of a variable: also refuses lines that look like a commented variable ("KEY=value"), they would
+     * be read as a commented-out variable, not as a part of the description.
+     *
+     * @return ?string the normalised text, null when there is none
+     *
+     * @throws VaultException
+     */
+    public static function description(?string $description): ?string
+    {
+        $text = self::normalise($description);
+
+        if ($text !== null) {
+            self::validate($text, true);
+        }
+
+        return $text;
+    }
+
     /** @throws VaultException */
-    public static function validate(string $text): void
+    public static function validate(string $text, bool $description = false): void
     {
         if (! mb_check_encoding($text, 'UTF-8')) {
             throw new VaultException('Vault: a comment must be valid UTF-8.');
@@ -76,6 +107,18 @@ final class CommentText
 
             if (LayerDocument::isSectionHeader(self::render($line))) {
                 throw new VaultException('Vault: a comment line must not look like a section header.');
+            }
+
+            if (LayerDocument::isBannerLike(self::render($line)) || LayerDocument::isBannerLike($line)) {
+                throw new VaultException('Vault: a comment line must not look like a banner.');
+            }
+
+            if (LayerDocument::isSubsectionMarker(self::render($line))) {
+                throw new VaultException('Vault: a comment line must not look like a subsection header.');
+            }
+
+            if ($description && LayerDocument::isCommentedVariable(self::render($line))) {
+                throw new VaultException('Vault: a description line must not look like a commented-out variable (KEY=value).');
             }
         }
     }

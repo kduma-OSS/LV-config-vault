@@ -165,7 +165,8 @@ it('reveals one own encrypted cell with the one-shot reveal key and leaks it now
         expect($response['status'])->toBe(422, $label)->and($response['body'])->not->toContain($this->secret);
     }
 
-    $etags = ['production.env' => json_decode(revealRequest($s['port'], 'GET', '/api/matrix', ['Cookie' => $s['cookie'], 'X-Vault-Page' => $s['pageKey']])['body'], true)['matrix']['columns'][1]['etag']];
+    $columns = json_decode(revealRequest($s['port'], 'GET', '/api/matrix', ['Cookie' => $s['cookie'], 'X-Vault-Page' => $s['pageKey']])['body'], true)['matrix']['columns'];
+    $etags = ['default.env' => $columns[0]['etag'], 'production.env' => $columns[1]['etag']];
     $others = [
         revealRequest($s['port'], 'GET', '/api/matrix', ['Cookie' => $s['cookie'], 'X-Vault-Page' => $s['pageKey']]),
         revealRequest($s['port'], 'GET', '/api/export.csv', ['Cookie' => $s['cookie'], 'X-Vault-Page' => $s['pageKey']]),

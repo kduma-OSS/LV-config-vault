@@ -104,7 +104,7 @@ it('places a new key without section outside the sections', function (): void {
     // no section at all: the end of the file
     ($this->write)('plain.env', "A=1\n");
     [$status] = ($this->post)('/api/save', [
-        'etags' => ['plain.env' => ($this->etag)('plain.env')],
+        'etags' => ['default.env' => ($this->etag)('default.env'), 'plain.env' => ($this->etag)('plain.env')],
         'changes' => [['op' => 'set', 'column' => 'plain', 'name' => 'B', 'value' => '2']],
     ]);
     expect($status)->toBe(200)->and(file_get_contents($this->dir.'/plain.env'))->toBe("A=1\nB=2\n");
@@ -112,7 +112,7 @@ it('places a new key without section outside the sections', function (): void {
     // entries above the first section: after the last of them
     ($this->write)('plain.env', "A=1\n# == Cache ==\nC=3\n");
     [$status] = ($this->post)('/api/save', [
-        'etags' => ['plain.env' => ($this->etag)('plain.env')],
+        'etags' => ['default.env' => ($this->etag)('default.env'), 'plain.env' => ($this->etag)('plain.env')],
         'changes' => [['op' => 'set', 'column' => 'plain', 'name' => 'B', 'value' => '2']],
     ]);
     expect($status)->toBe(200)->and(file_get_contents($this->dir.'/plain.env'))->toBe("A=1\nB=2\n# == Cache ==\nC=3\n");
@@ -120,7 +120,7 @@ it('places a new key without section outside the sections', function (): void {
     // only sections: before the first one
     ($this->write)('plain.env', "# == Cache ==\nC=3\n");
     [$status] = ($this->post)('/api/save', [
-        'etags' => ['plain.env' => ($this->etag)('plain.env')],
+        'etags' => ['default.env' => ($this->etag)('default.env'), 'plain.env' => ($this->etag)('plain.env')],
         'changes' => [['op' => 'set', 'column' => 'plain', 'name' => 'B', 'value' => '2']],
     ]);
     $content = (string) file_get_contents($this->dir.'/plain.env');
@@ -150,7 +150,7 @@ it('answers the keep-alive ping with an empty 204 and only to GET', function ():
 it('previews a diff without writing and reports problems', function (): void {
     $before = file_get_contents($this->dir.'/production.env');
     [$status, $data] = ($this->post)('/api/preview', [
-        'etags' => ['production.env' => ($this->etag)('production.env')],
+        'etags' => ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')],
         'changes' => [['op' => 'set', 'column' => 'production', 'name' => 'NEW', 'value' => '1']],
     ]);
 
@@ -166,7 +166,7 @@ it('answers 409 when a file changed on disk or was created meanwhile', function 
     ($this->write)('production.env', "APP=changed\n");
     $change = ['op' => 'set', 'column' => 'production', 'name' => 'X', 'value' => '1'];
 
-    [$status, $data] = ($this->post)('/api/save', ['etags' => ['production.env' => $etag], 'changes' => [$change]]);
+    [$status, $data] = ($this->post)('/api/save', ['etags' => ['default.env' => ($this->etag)('default.env'), 'production.env' => $etag], 'changes' => [$change]]);
 
     expect($status)->toBe(409)
         ->and($data)->toBe(['error' => 'conflict', 'files' => ['production.env']])
@@ -174,8 +174,8 @@ it('answers 409 when a file changed on disk or was created meanwhile', function 
 
     ($this->write)('staging.public.key', $this->pair->publicKey());
     $staging = ['op' => 'set', 'column' => 'staging', 'name' => 'X', 'value' => '1'];
-    [$ok] = ($this->post)('/api/save', ['etags' => ['staging.env' => null], 'changes' => [$staging]]);
-    [$conflict, $data] = ($this->post)('/api/save', ['etags' => ['staging.env' => null], 'changes' => [$staging]]);
+    [$ok] = ($this->post)('/api/save', ['etags' => ['default.env' => ($this->etag)('default.env'), 'staging.env' => null], 'changes' => [$staging]]);
+    [$conflict, $data] = ($this->post)('/api/save', ['etags' => ['default.env' => ($this->etag)('default.env'), 'staging.env' => null], 'changes' => [$staging]]);
 
     expect($ok)->toBe(200)
         ->and($conflict)->toBe(409)
@@ -184,7 +184,7 @@ it('answers 409 when a file changed on disk or was created meanwhile', function 
 
 it('saves despite existing problems and lists them in the preview', function (): void {
     ($this->write)('other.env', "A=1\nA=2\n");
-    $body = ['etags' => ['production.env' => ($this->etag)('production.env')], 'changes' => [['op' => 'set', 'column' => 'production', 'name' => 'X', 'value' => '1']]];
+    $body = ['etags' => ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], 'changes' => [['op' => 'set', 'column' => 'production', 'name' => 'X', 'value' => '1']]];
 
     [$status, $data] = ($this->post)('/api/preview', $body);
 
@@ -208,17 +208,17 @@ it('saves several files at once', function (): void {
     expect($status)->toBe(200)
         ->and($data['saved'])->toBe(['production.env', 'default.env'])
         ->and(file_get_contents($this->dir.'/production.env'))->toBe("APP=prod\nA=1\nC=3\n")
-        ->and(file_get_contents($this->dir.'/default.env'))->toStartWith("B=2\n\n# == Core ==\n");
+        ->and(file_get_contents($this->dir.'/default.env'))->toStartWith("B=2\n# A=\n# C=\n\n# == Core ==\n");
 });
 
 it('never puts the plaintext of a secret in any response', function (): void {
     $bodies = [];
-    $etags = ['production.env' => ($this->etag)('production.env')];
+    $etags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
     $changes = [['op' => 'set', 'column' => 'production', 'name' => 'API_KEY', 'value' => $this->secret, 'mode' => 'secret']];
 
     foreach (['/api/preview', '/api/save'] as $path) {
         $bodies[] = ($this->post)($path, ['etags' => $etags, 'changes' => $changes])[2]->body;
-        $etags = ['production.env' => ($this->etag)('production.env')];
+        $etags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
     }
     $bodies[] = apiCall($this->api, 'GET', '/api/matrix')[2]->body;
     // failures that carry the value in the request
@@ -237,7 +237,7 @@ it('never puts the plaintext of a secret in any response', function (): void {
 });
 
 it('rejects invalid changes with 422', function (array $change): void {
-    [$status, $data] = ($this->post)('/api/save', ['etags' => ['production.env' => ($this->etag)('production.env')], 'changes' => [$change]]);
+    [$status, $data] = ($this->post)('/api/save', ['etags' => ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], 'changes' => [$change]]);
 
     expect($status)->toBe(422)->and($data['error'])->toBe('invalid')->and($data['messages'])->toHaveCount(1);
 })->with([
@@ -312,7 +312,7 @@ it('does not read or write through symlinked layer files', function (): void {
         ->and($staging['reason'])->toContain('symbolic link')
         ->and($response->body)->not->toContain('leaked-value')->not->toContain('LEAKED_NAME');
 
-    [$status, $data] = ($this->post)('/api/save', ['etags' => ['staging.env' => null], 'changes' => [['op' => 'set', 'column' => 'staging', 'name' => 'X', 'value' => '1']]]);
+    [$status, $data] = ($this->post)('/api/save', ['etags' => ['default.env' => ($this->etag)('default.env'), 'staging.env' => null], 'changes' => [['op' => 'set', 'column' => 'staging', 'name' => 'X', 'value' => '1']]]);
 
     expect($status)->toBe(422)->and(file_get_contents($outside))->toBe("LEAKED_NAME=leaked-value\n");
 
@@ -365,7 +365,7 @@ it('serves the matrix with other layers intact when a value is not valid UTF-8',
 it('refuses to set or remove a key whose value is not valid UTF-8 and keeps the bytes', function (): void {
     $bytes = "APP=prod\nLATIN=caf\xE9\n";
     ($this->write)('production.env', $bytes);
-    $etags = ['production.env' => ($this->etag)('production.env')];
+    $etags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
 
     foreach ([
         ['op' => 'set', 'column' => 'production', 'name' => 'LATIN', 'value' => 'x'],
@@ -382,12 +382,12 @@ it('refuses to set or remove a key whose value is not valid UTF-8 and keeps the 
 
 it('previews a change in a file that has a value that is not valid UTF-8', function (): void {
     ($this->write)('production.env', "APP=prod\nLATIN=caf\xE9\n");
-    [$status, $data] = ($this->post)('/api/preview', ['etags' => ['production.env' => ($this->etag)('production.env')], 'changes' => [['op' => 'set', 'column' => 'production', 'name' => 'APP', 'value' => 'new']]]);
+    [$status, $data] = ($this->post)('/api/preview', ['etags' => ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], 'changes' => [['op' => 'set', 'column' => 'production', 'name' => 'APP', 'value' => 'new']]]);
 
     expect($status)->toBe(200)
         ->and($data['files'][0]['diff'])->toContain('+APP=new')->toContain("LATIN=caf\u{FFFD}");
 
-    [$status] = ($this->post)('/api/save', ['etags' => ['production.env' => ($this->etag)('production.env')], 'changes' => [['op' => 'set', 'column' => 'production', 'name' => 'APP', 'value' => 'new']]]);
+    [$status] = ($this->post)('/api/save', ['etags' => ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], 'changes' => [['op' => 'set', 'column' => 'production', 'name' => 'APP', 'value' => 'new']]]);
 
     expect($status)->toBe(200)
         ->and(file_get_contents($this->dir.'/production.env'))->toBe("APP=new\nLATIN=caf\xE9\n");
@@ -436,9 +436,9 @@ it('exports the matrix as csv without secret values', function (): void {
     expect($status)->toBe(200)
         ->and($response->header('Content-Type'))->toBe('text/csv; charset=utf-8')
         ->and($response->header('Content-Disposition'))->toBe('attachment; filename="vault.csv"')
-        ->and($response->body)->toStartWith("section,name,default,default comment,production,production comment\r\n")
-        ->and($response->body)->toContain("Core,APP,base,,prod,\r\n")
-        ->and($response->body)->toMatch('/TOKEN,,,encrypted kid=[0-9a-f]{8} fp=[0-9a-f]{8},\r\n/')
+        ->and($response->body)->toStartWith("section,name,default,default note,production,production note,subsection,heading,description,default disabled,production disabled\r\n")
+        ->and($response->body)->toContain("Core,APP,base,,prod,,,,,,\r\n")
+        ->and($response->body)->toMatch('/TOKEN,,,encrypted kid=[0-9a-f]{8} fp=[0-9a-f]{8},,,,,,\r\n/')
         ->and($response->body)->not->toContain($this->secret);
 });
 
@@ -458,21 +458,28 @@ it('marks values that are not valid UTF-8 in the csv and in a reveal', function 
     expect($response->status)->toBe(200)->and($data['notUtf8'])->toBeTrue()->and($data['value'])->toBe("s\u{FFFD}cret");
 });
 
-it('exposes the comment of every cell in /api/matrix', function (): void {
+it('exposes the layer note of every cell and the shared description of every row in /api/matrix', function (): void {
     ($this->write)('default.env', "# == Core ==\n# above\nAPP=base # inline\nDEBUG=false\n");
     ($this->write)('production.env', "DEBUG=true # prod only\n");
     [, $data] = apiCall($this->api, 'GET', '/api/matrix');
     $rows = array_column($data['matrix']['rows'], null, 'name');
 
-    expect($rows['APP']['cells']['default']['comment'])->toBe("above\ninline")
+    expect($rows['APP']['description'])->toBe('above')
+        ->and($rows['APP']['section'])->toBe('Core')
+        ->and($rows['APP']['cells']['default']['comment'])->toBe('inline')
         ->and($rows['APP']['cells']['production']['state'])->toBe('inherited')
-        ->and($rows['APP']['cells']['production']['comment'])->toBe("above\ninline")
+        ->and($rows['APP']['cells']['production']['comment'])->toBe('inline')
         ->and($rows['DEBUG']['cells']['default']['comment'])->toBeNull()
-        ->and($rows['DEBUG']['cells']['production']['comment'])->toBe('prod only');
+        ->and($rows['DEBUG']['cells']['production']['comment'])->toBe('prod only')
+        ->and($data['matrix']['layout']['source'])->toBe('layers')
+        ->and($data['matrix']['layout']['etags'])->toBe(['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')])
+        ->and($rows['DEBUG']['description'])->toBeNull() // an inline comment is only ever a layer note
+        ->and($data['matrix']['layout']['inlineCandidates'])->toBe(['DEBUG' => 'prod only'])
+        ->and($data['matrix']['layout']['document']['sections'][0]['name'])->toBe('Core');
 });
 
 it('previews and saves comment changes, also together with a set of a new key', function (): void {
-    $etags = ['production.env' => ($this->etag)('production.env')];
+    $etags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
 
     [$status, $data] = ($this->post)('/api/preview', ['etags' => $etags, 'changes' => [
         ['op' => 'comment', 'column' => 'production', 'name' => 'APP', 'comment' => 'Nazwa aplikacji'],
@@ -491,7 +498,7 @@ it('previews and saves comment changes, also together with a set of a new key', 
     $rows = array_column($matrix['matrix']['rows'], null, 'name');
     expect($rows['APP']['cells']['production']['comment'])->toBe('Nazwa aplikacji');
 
-    $etags = ['production.env' => ($this->etag)('production.env')];
+    $etags = ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
     [$status] = ($this->post)('/api/save', ['etags' => $etags, 'changes' => [
         ['op' => 'set', 'column' => 'production', 'name' => 'NEW_KEY', 'value' => 'v'],
         ['op' => 'comment', 'column' => 'production', 'name' => 'NEW_KEY', 'comment' => 'fresh'],
@@ -504,7 +511,7 @@ it('previews and saves comment changes, also together with a set of a new key', 
 it('rejects bad comment changes without echoing the comment text', function (array $changes): void {
     $marker = 'COMMENT-MARKER-'.bin2hex(random_bytes(4));
     $changes = array_map(fn (array $c): array => str_replace('%MARK%', $marker, $c), $changes);
-    [$status, $data, $response] = ($this->post)('/api/save', ['etags' => ['production.env' => ($this->etag)('production.env')], 'changes' => $changes]);
+    [$status, $data, $response] = ($this->post)('/api/save', ['etags' => ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], 'changes' => $changes]);
 
     expect($status)->toBe(422)
         ->and($response->body)->not->toContain($marker)
@@ -519,3 +526,165 @@ it('rejects bad comment changes without echoing the comment text', function (arr
     'too many lines' => [[['op' => 'comment', 'column' => 'production', 'name' => 'APP', 'comment' => str_repeat("%MARK%\n", 25)]]],
     'section header lookalike' => [[['op' => 'comment', 'column' => 'production', 'name' => 'APP', 'comment' => '== %MARK% ==']]],
 ]);
+
+function apiLayoutDocument(): array
+{
+    return ['version' => 1, 'sections' => [
+        ['name' => 'Core', 'note' => 'The *core*', 'items' => [['key' => 'APP', 'description' => "Application\nname"], ['key' => 'DEBUG']]],
+        ['name' => 'Mail', 'items' => [['key' => 'MAIL_HOST']]],
+    ]];
+}
+
+it('saves the structure into every layer and returns a conflict when another client changed one of them', function (): void {
+    $etags = fn (): array => ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')];
+    $request = ['etags' => $etags(), 'changes' => [['op' => 'layout', 'document' => apiLayoutDocument()]]];
+
+    [$status, $preview] = ($this->post)('/api/preview', $request);
+    expect($status)->toBe(200)->and(array_column($preview['files'], 'file'))->toBe(['default.env', 'production.env']);
+
+    [$status, $data] = ($this->post)('/api/save', $request);
+
+    expect($status)->toBe(200)
+        ->and($data['saved'])->toBe(['default.env', 'production.env'])
+        ->and($data['matrix']['layout']['document'])->toBe(apiLayoutDocument())
+        ->and($data['matrix']['layout']['drift'])->toBe([])
+        ->and(file_get_contents($this->dir.'/production.env'))->toContain("# Application\n# name\nAPP=prod\n")
+        ->and(file_get_contents($this->dir.'/default.env'))->toContain("# The *core*\n\n# Application\n# name\nAPP=base\n")
+        ->and(is_file($this->dir.'/layout.json'))->toBeFalse();
+
+    // the same request again: the etags are stale now
+    [$conflict, $data] = ($this->post)('/api/save', $request);
+    expect($conflict)->toBe(409)->and($data['files'])->toBe(['default.env', 'production.env']);
+
+    // one stale etag is enough
+    $request['etags'] = $etags();
+    $request['etags']['production.env'] = str_repeat('0', 64);
+    [$conflict, $data] = ($this->post)('/api/save', $request);
+    expect($conflict)->toBe(409)->and($data['files'])->toBe(['production.env']);
+});
+
+it('asks for the etag of every layer with a structure operation and refuses the retired layout.json etag', function (): void {
+    $changes = [['op' => 'layout', 'document' => apiLayoutDocument()]];
+
+    [$status, $data] = ($this->post)('/api/save', ['etags' => ['production.env' => ($this->etag)('production.env')], 'changes' => $changes]);
+    expect($status)->toBe(422)->and($data['messages'][0])->toContain('the etag of default.env is missing');
+
+    [$status, $data] = ($this->post)('/api/save', ['etags' => ['layout.json' => null, 'default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')], 'changes' => $changes]);
+    expect($status)->toBe(422)->and($data['messages'][0])->toContain('layout.json is no longer used')
+        ->and(file_get_contents($this->dir.'/production.env'))->toBe("APP=prod\n");
+});
+
+it('rejects object-shaped layout lists and inconsistent item discriminators', function (string $document): void {
+    [$status, $data] = apiCall(
+        $this->api,
+        'POST',
+        '/api/save',
+        '{"etags":{"default.env":null,"production.env":null},"changes":[{"op":"layout","document":'.$document.'}]}',
+    );
+    expect($status)->toBe(422)
+        ->and($data['error'])->toBe('invalid')
+        ->and(file_get_contents($this->dir.'/production.env'))->toBe("APP=prod\n");
+})->with([
+    ['{"version":1,"sections":{"0":{"name":"Storage","items":[]}}}'],
+    ['{"version":1,"sections":[{"name":"Storage","items":[{"key":"A","group":"FTP","items":[]}]}]}'],
+    ['{"version":1,"sections":[{"name":"Storage","note":"x\u0007","items":[]}]}'],
+]);
+
+it('answers 422 and names the key and the file when a layer has a comment that cannot be kept', function (): void {
+    ($this->write)('production.env', "# first line\n# second line\nAPP=prod\n");
+    $document = apiLayoutDocument();
+    $document['sections'][0]['items'][0]['description'] = 'Application';
+    ($this->write)('default.env', "# == Core ==\n# Application\nAPP=base\nDEBUG=false\n# == Mail ==\nMAIL_HOST=localhost\n");
+
+    [$status, $data] = ($this->post)('/api/save', [
+        'etags' => ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')],
+        'changes' => [['op' => 'layout', 'document' => $document]],
+    ]);
+
+    expect($status)->toBe(422)
+        ->and($data['messages'][0])->toContain('APP')->toContain('production.env')
+        ->and(file_get_contents($this->dir.'/production.env'))->toBe("# first line\n# second line\nAPP=prod\n");
+});
+
+it('keeps the matrix readable while refusing the structure of a vault with a layer that cannot be rewritten', function (): void {
+    ($this->write)('production.env', "APP=\"one\ntwo\"\n");
+    [$status, $matrix] = apiCall($this->api, 'GET', '/api/matrix');
+
+    expect($status)->toBe(200)
+        ->and($matrix['matrix']['layout']['writable'])->toBeFalse()
+        ->and($matrix['matrix']['layout']['reason'])->toContain('production.env')
+        ->and(array_column($matrix['matrix']['rows'], 'name'))->toContain('APP');
+
+    [$status] = ($this->post)('/api/save', [
+        'etags' => $matrix['matrix']['layout']['etags'],
+        'changes' => [['op' => 'layout', 'document' => apiLayoutDocument()]],
+    ]);
+
+    expect($status)->toBe(422)
+        ->and(file_get_contents($this->dir.'/production.env'))->toBe("APP=\"one\ntwo\"\n");
+});
+
+it('refuses the structure of a vault with a symlinked layer', function (): void {
+    $external = dirname($this->dir).'/external-layer.env';
+    file_put_contents($external, "LEAKED_NAME=1\n");
+    symlink('../external-layer.env', $this->dir.'/staging.env');
+
+    try {
+        [, $matrix, $response] = apiCall($this->api, 'GET', '/api/matrix');
+        expect($matrix['matrix']['layout']['writable'])->toBeFalse()
+            ->and($response->body)->not->toContain('LEAKED_NAME');
+
+        [$status] = ($this->post)('/api/save', ['etags' => $matrix['matrix']['layout']['etags'], 'changes' => [['op' => 'layout', 'document' => apiLayoutDocument()]]]);
+        expect($status)->toBe(422)->and(file_get_contents($external))->toBe("LEAKED_NAME=1\n");
+    } finally {
+        unlink($this->dir.'/staging.env');
+        unlink($external);
+    }
+});
+
+it('reveals only a valid parked ciphertext with an explicit boolean selector', function (): void {
+    $vault = new Vault($this->dir);
+    $ciphertext = $vault->encrypt('production', 'TOKEN', $this->secret);
+    ($this->write)('production.env', "#~ TOKEN=$ciphertext\n\n#~ BROKEN=vault:invalid\n");
+    $keys = new KeyResolver($this->dir, fn (string $name): ?string => $name === 'VAULT_DECRYPTION_KEY' ? $this->pair->secretKey() : null);
+    $api = new EditorApi($vault, keys: $keys);
+    [, $matrix, $matrixResponse] = apiCall($api, 'GET', '/api/matrix');
+    $reveal = fn (array $data) => $api->handle(new Request('POST', '/api/reveal', '/api/reveal', [], ['x-vault-reveal' => $matrix['revealKey']], json_encode($data)), 'csrf-token');
+    $selector = ['column' => 'production', 'name' => 'TOKEN'];
+
+    expect($matrixResponse->body)->not->toContain($ciphertext)->not->toContain($this->secret)
+        ->and($reveal($selector + ['disabled' => null])->status)->toBe(422)
+        ->and($reveal($selector)->status)->toBe(422)
+        ->and($reveal(['column' => 'production', 'name' => 'BROKEN', 'disabled' => true])->status)->toBe(422)
+        ->and($keys->isResolved('production'))->toBeFalse();
+
+    $response = $reveal($selector + ['disabled' => true]);
+    expect($response->status)->toBe(200)
+        ->and(json_decode($response->body, true)['value'])->toBe($this->secret);
+});
+
+it('lists conversion candidates per layer without adding matrix or CSV rows until conversion', function (): void {
+    ($this->write)('production.env', "APP=prod\n# CANDIDATE=original\n# DUPE=first\n# DUPE=second\n");
+    [, $matrix] = apiCall($this->api, 'GET', '/api/matrix');
+    [, , $csv] = apiCall($this->api, 'GET', '/api/export.csv');
+
+    expect($matrix['matrix']['columns'][1]['commentedCandidates'])->toBe(['CANDIDATE'])
+        ->and(array_column($matrix['matrix']['rows'], 'name'))->not->toContain('CANDIDATE', 'DUPE')
+        ->and($csv->body)->not->toContain('CANDIDATE', 'DUPE', 'original');
+
+    $save = function (array $ops): void {
+        [$status] = ($this->post)('/api/save', [
+            'etags' => ['default.env' => ($this->etag)('default.env'), 'production.env' => ($this->etag)('production.env')],
+            'changes' => array_map(static fn (string $op): array => ['op' => $op, 'column' => 'production', 'name' => 'CANDIDATE'], $ops),
+        ]);
+        expect($status)->toBe(200);
+    };
+    $path = $this->dir.'/production.env';
+
+    $save(['convert-commented']);
+    expect(file_get_contents($path))->toContain('#~ CANDIDATE=original');
+    $save(['enable']);
+    expect(file_get_contents($path))->toContain("\nCANDIDATE=original\n")->not->toContain('#~ CANDIDATE');
+    $save(['disable', 'remove-disabled']);
+    expect(file_get_contents($path))->not->toContain('CANDIDATE');
+});

@@ -82,6 +82,25 @@ function editorScenario(?string $binary): void
         ->and($file)->not->toContain($secret)
         ->and($editor->transcript)->not->toContain($secret);
 
+    expect(is_file($vault.'/layout.json'))->toBeFalse();
+    $layout = ['version' => 1, 'sections' => [['name' => 'Storage', 'note' => 'Where files go', 'items' => [
+        ['key' => 'PLAIN_ONE', 'description' => 'Primary filesystem'],
+        ['group' => 'FTP', 'items' => [['key' => 'SECRET_ONE']]],
+    ]]]];
+    $changes = [
+        ['op' => 'layout', 'document' => $layout],
+        ['op' => 'disable', 'column' => 'dev', 'name' => 'EXISTING'],
+    ];
+    $body = ['etags' => ['dev.env' => hash('sha256', $file)] + $data['matrix']['layout']['etags'], 'changes' => $changes];
+    expect($editor->post('/api/preview', $csrf, $body)['status'])->toBe(200);
+    $result = $editor->post('/api/save', $csrf, $body);
+    $saved = $project->read('vault/dev.env');
+    expect($result['status'])->toBe(200)
+        ->and(json_decode($result['body'], true)['matrix']['layout']['document']['sections'][0])->toBe($layout['sections'][0])
+        ->and($saved)->toContain('#~ EXISTING=old')
+        ->and($saved)->toContain("# Where files go\n\n# Primary filesystem\nPLAIN_ONE=hello\n")
+        ->and(is_file($vault.'/layout.json'))->toBeFalse();
+
     expect($editor->post('/api/quit', $csrf, [])['status'])->toBe(200);
 
     $editor->process->wait();
@@ -182,6 +201,7 @@ function yubikeyScenario(?string $binary = null): void
 function tuiPtyScenario(?string $binary, array $arguments, Closure $session): int
 {
     $project = seededProject($binary);
+    $project->write('vault/dev.env', "# == Storage ==\n# Filesystem\n".$project->read('vault/dev.env'));
     $out = tempnam(sys_get_temp_dir(), 'pty-');
     $pty = Pty::start(['sh', __DIR__.'/Fixtures/pty/around.sh', $out, ...$project->terminalCommand($arguments)], 100, 24, cwd: $project->path());
 
@@ -217,6 +237,8 @@ function tuiPtyKeys(Pty $pty, string ...$keys): void
 function tuiOpenScenario(?string $binary): void
 {
     $exit = tuiPtyScenario($binary, ['tui'], function (Pty $pty): void {
+        $pty->waitFor('Storage');
+        $pty->waitFor('Filesystem');
         $pty->waitFor('SECRET');
         $pty->waitFor('quit');
         tuiPtyKeys($pty, 'q');

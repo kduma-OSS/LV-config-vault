@@ -35,7 +35,7 @@ it('starts with all columns and the first cell, narrows to default + one environ
     $nav->reconcile($matrix, $queue);
     $ids = static fn (): array => array_map(static fn ($c): string => $c->id, $nav->columns($matrix));
 
-    expect($nav->name)->toBe('APP_NAME')->and($nav->column)->toBe('default')
+    expect($nav->name)->toBe('API_TOKEN')->and($nav->column)->toBe('default')
         ->and($ids())->toBe(['default', 'production', 'staging', 'staging.web']);
 
     $nav->shownAll = false;
@@ -50,7 +50,7 @@ it('clears the cursor when nothing is shown and finds it again when rows come ba
     $nav->reconcile($matrix, $queue);
     $nav->moveRow($matrix, $queue, 3);
     $nav->moveColumn($matrix, $queue, 2);
-    expect($nav->name)->toBe('LONG')->and($nav->column)->toBe('staging');
+    expect($nav->name)->toBe('EMPTY')->and($nav->column)->toBe('staging');
 
     $nav->missingIn = 'staging.web';
     $nav->reconcile($matrix, $queue);
@@ -62,7 +62,7 @@ it('clears the cursor when nothing is shown and finds it again when rows come ba
 
     $nav->missingIn = null;
     $nav->reconcile($matrix, $queue);
-    expect($nav->name)->toBe('LONG')->and($nav->column)->toBe('staging')
+    expect($nav->name)->toBe('EMPTY')->and($nav->column)->toBe('staging')
         ->and($nav->emptyMessage())->toBe('The vault has no variables yet.');
 
     // a filter column that no longer exists is dropped

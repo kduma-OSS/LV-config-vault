@@ -14,7 +14,8 @@ final readonly class MatrixCell
      * @param  ?string  $fingerprint  of the value (plain) or of the ciphertext (see KeyPair::fingerprint())
      * @param  ?string  $inheritedFrom  id of the column the effective value comes from
      * @param  bool  $binary  the plain value is not valid UTF-8: $value is null (it cannot go into JSON), the fingerprint is kept; edit the file by hand
-     * @param  ?string  $comment  comment of the layer the value comes from (lines above the entry and inline, joined by "\n"); public text, never a secret
+     * @param  array<string, mixed>|null  $disabled
+     * @param  ?string  $comment  layer note of the layer the value comes from (the inline comment of its entry line); public text, never a secret
      */
     public function __construct(
         public CellState $state,
@@ -25,6 +26,8 @@ final readonly class MatrixCell
         public ?string $inheritedFrom = null,
         public bool $binary = false,
         public ?string $comment = null,
+        public ?array $disabled = null,
+        public bool $commentedCandidate = false,
     ) {}
 
     /** @return array<string, mixed> */
@@ -38,6 +41,8 @@ final readonly class MatrixCell
             'fingerprint' => $this->fingerprint,
             'inheritedFrom' => $this->inheritedFrom,
             'binary' => $this->binary,
+            'disabled' => $this->disabled,
+            'commentedCandidate' => $this->commentedCandidate,
             'comment' => $this->comment,
         ];
     }

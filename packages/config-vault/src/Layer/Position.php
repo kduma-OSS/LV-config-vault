@@ -10,6 +10,8 @@ final readonly class Position
     private function __construct(
         public PositionKind $kind,
         public ?string $target = null,
+        public ?string $subsection = null,
+        public ?string $heading = null,
     ) {}
 
     /** The end of the file (in the last section, if there is one). */
@@ -34,5 +36,17 @@ final readonly class Position
     public static function after(string $key): self
     {
         return new self(PositionKind::After, $key);
+    }
+
+    /** Right after the header and note of a section (or of its subsection), before its first entry and that entry's description. */
+    public static function startOfGroup(string $section, ?string $subsection = null): self
+    {
+        return new self(PositionKind::StartOfGroup, $section, $subsection);
+    }
+
+    /** Right after a heading of a group, its note and the blank line that ends the note, before the first entry of its run. */
+    public static function afterHeading(string $section, ?string $subsection, string $heading): self
+    {
+        return new self(PositionKind::AfterHeading, $section, $subsection, $heading);
     }
 }

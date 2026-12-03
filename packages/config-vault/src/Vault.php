@@ -7,6 +7,9 @@ namespace KDuma\ConfigVault;
 use Dotenv\Exception\InvalidFileException;
 use Dotenv\Parser\Entry;
 use Dotenv\Parser\Parser;
+use KDuma\ConfigVault\Layer\LayerDocument;
+use KDuma\ConfigVault\Layer\LineKind;
+use KDuma\ConfigVault\Structure\VaultStructure;
 
 final readonly class Vault
 {
@@ -71,6 +74,12 @@ final readonly class Vault
     public function exists(): bool
     {
         return (glob($this->directory.'/*.env') ?: []) !== [] || (glob($this->directory.'/*.public.key') ?: []) !== [];
+    }
+
+    /** The structure (sections, notes, key order, descriptions) merged from every layer file. */
+    public function structure(): VaultStructure
+    {
+        return VaultStructure::read($this);
     }
 
     /** The committed vault settings (public prefixes and allowed references); not a layer. */
@@ -198,21 +207,76 @@ final readonly class Vault
         $entries = [];
 
         foreach ($this->parse($path) as $entry) {
-            $raw = $entry->getValue()->map(static fn ($value): string => $value->getChars())->getOrElse('');
-            $encrypted = self::isEncrypted($raw);
-
-            if ($encrypted && KeyPair::ciphertextKeyId($raw) === null) {
-                throw VaultException::invalidFile(basename($path), sprintf('%s starts with "vault:" but is not in the vault:v1:<kid>:<fp>:<base64> format', $entry->getName()));
-            }
-
-            if ($encrypted && basename($path) === 'default.env') {
-                throw VaultException::invalidFile('default.env', 'it belongs to all environments and must contain plain values only; move encrypted values to {env}.env');
-            }
-
-            $entries[$entry->getName()] = new VaultEntry($entry->getName(), $raw, $encrypted, basename($path), $entry);
+            $entries[$entry->getName()] = $this->toVaultEntry($entry, basename($path));
         }
 
         return $entries;
+    }
+
+    /** @return array<string, VaultEntry> */
+    public function readDisabledLayer(string $path): array
+    {
+        [$entries, $problems] = $this->disabledLayer($path);
+
+        if ($problems !== []) {
+            throw new VaultException($problems[0]);
+        }
+
+        return $entries;
+    }
+
+    /** @return array{array<string, VaultEntry>, list<string>} */
+    private function disabledLayer(string $path): array
+    {
+        $document = LayerDocument::read($path);
+        $entries = [];
+        $problems = [];
+        $seen = [];
+
+        foreach ($document->lines() as $index => $line) {
+            if ($line->kind !== LineKind::Disabled) {
+                continue;
+            }
+
+            if ($line->name === null) {
+                $problems[] = VaultException::invalidFile($document->file(), sprintf('invalid disabled assignment on line %d', $index + 1))->getMessage();
+
+                continue;
+            }
+
+            if (isset($seen[$line->name])) {
+                $problems[] = VaultException::invalidFile($document->file(), sprintf('%s has more than one disabled definition (line %d)', $line->name, $index + 1))->getMessage();
+
+                continue;
+            }
+
+            $seen[$line->name] = true;
+            $assignment = substr($line->text, strlen(LayerDocument::DISABLED_PREFIX));
+            $entry = (new Parser)->parse($assignment)[0];
+            try {
+                $entries[$line->name] = $this->toVaultEntry($entry, $document->file());
+            } catch (VaultException $e) {
+                $problems[] = sprintf('%s (disabled assignment on line %d)', $e->getMessage(), $index + 1);
+            }
+        }
+
+        return [$entries, $problems];
+    }
+
+    private function toVaultEntry(Entry $entry, string $file): VaultEntry
+    {
+        $raw = $entry->getValue()->map(static fn ($value): string => $value->getChars())->getOrElse('');
+        $encrypted = self::isEncrypted($raw);
+
+        if ($encrypted && KeyPair::ciphertextKeyId($raw) === null) {
+            throw VaultException::invalidFile($file, sprintf('%s starts with "vault:" but is not in the vault:v1:<kid>:<fp>:<base64> format', $entry->getName()));
+        }
+
+        if ($encrypted && $file === 'default.env') {
+            throw VaultException::invalidFile('default.env', 'it belongs to all environments and must contain plain values only; move encrypted values to {env}.env');
+        }
+
+        return new VaultEntry($entry->getName(), $raw, $encrypted, $file, $entry);
     }
 
     /** @return list<Entry> */
@@ -348,11 +412,21 @@ final readonly class Vault
                 $problems[] = sprintf('Vault: %s is defined more than once in %s (the last one wins).', $name, $file);
             }
 
+            try {
+                [$disabled, $disabledProblems] = $this->disabledLayer($path);
+                $problems = [...$problems, ...$disabledProblems];
+            } catch (VaultException $e) {
+                $disabled = [];
+                $problems[] = $e->getMessage();
+            }
+
             foreach ($entries as $entry) {
                 if ($entry->encrypted && self::startsWithAny($entry->name, $config->prefixes)) {
                     $problems[] = sprintf('Vault: %s (in %s)', $this->publicNameMessage($entry->name, $config->prefixes), $file);
                 }
+            }
 
+            foreach ([...array_values($entries), ...array_values($disabled)] as $entry) {
                 if (! $entry->encrypted || $layerEnv === null) {
                     continue;
                 }

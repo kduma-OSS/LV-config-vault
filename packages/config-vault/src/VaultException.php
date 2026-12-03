@@ -9,7 +9,7 @@ use Dotenv\Exception\InvalidFileException;
 /**
  * Messages may contain key names and file paths, never values or key material.
  */
-final class VaultException extends \RuntimeException
+class VaultException extends \RuntimeException
 {
     /** @var list<string> */
     private array $detail = [];

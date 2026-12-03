@@ -197,15 +197,19 @@ With `--reveal`, when the key comes from a key command (`VAULT_DECRYPTION_KEY_CO
 
 Shows the effective keys, their value fingerprint (see Value format), their source layer, an "Overridden by env" column (already defined in the environment or `.env`, so the vault will not override it) and a "Comment" column (the comment of that layer, lines joined by ⏎, truncated). `--reveal` decrypts (needs the key).
 
-### `vault:comment {env} {KEY} [{comment}] [--variant=]`
+### `vault:comment {env} {KEY} [{comment}] [--variant=] [--layer=]`
 
-Sets, changes or removes the comment of a defined variable in one layer. The value is not touched (a ciphertext included) and no private key is needed.
-An omitted or empty `{comment}` removes the comment. Style is kept: a comment that is only above the variable stays above it, otherwise one line goes inline (`KEY=value # text`) and several lines go above it.
-Comment text is public, never put secrets in it; it is validated like the core `CommentText` (valid UTF-8, no control characters, at most 20 lines of 500 characters and 2000 in total).
+Sets, changes or removes the **shared description** of a variable: the comment lines directly above it, written identically in every layer file that defines the key (`default.env`, environments and variants), so the layers stay in sync. The values (a ciphertext included), the layer notes and all other lines are not touched, and no private key is needed. `{env}` (and `--variant`) only has to name a layer that defines the key.
+An omitted or empty `{comment}` removes the description; it may have several lines. Every layer file that defines the key must be editable (no multi-line values).
+
+With `--layer=<id>` (`default`, an environment such as `production`, or a variant such as `production.web`) the command sets the **layer note** of that one file instead: the single-line trailing comment of the entry (`KEY=value # note`), leaving the description alone.
+
+Comment text is public, never put secrets in it; it is validated like the core `CommentText` (valid UTF-8, no control characters, at most 20 lines of 500 characters and 2000 in total, no line that looks like a section header or a commented-out `KEY=value`).
 
 ```bash
-php artisan vault:comment production MAIL_HOST "SMTP relay of the mailer"
-php artisan vault:comment production MAIL_HOST                  # no text: removes the comment
+php artisan vault:comment production MAIL_HOST "SMTP relay of the mailer"        # description in every layer with MAIL_HOST
+php artisan vault:comment production MAIL_HOST                                    # no text: removes the description
+php artisan vault:comment production MAIL_HOST "staging relay" --layer=production # layer note, one file only
 ```
 
 ### `vault:export {env} [--variant=] [--only=*] [--format=dotenv|json] [--public] [--strict] [--allow-ref=*] [--output=]`
@@ -259,8 +263,18 @@ Validates the vault files **without the private key**: every layer parses, `defa
 no duplicate keys in a file, no encrypted value with a public prefix (the vault's `public.prefixes`, `VITE_*`/`MIX_*` by default), and the same strict reference rule as `vault:export --public` for every public entry (per environment and variant): it may reference through `${VAR}` only other public entries or names given with `--allow-ref=NAME`, never an encrypted entry or a key.
 Names listed in `public.references` of `vault/config.json` (and `--allow-ref=NAME`, which adds to it) are allowed; the build and the CLI's editor and TUI read the same file, so no flags are needed in CI. Problems of `vault/config.json` are reported (those in `public` also fail the public export). An unknown environment is an error. Exits with 1 and lists problems; succeeds without a `vault/` directory. Safe in CI.
 
-With `--decrypt` (and no `{env}` it uses the application's `APP_ENV`) it also finds the private key (`--variant` or `VAULT_VARIANT` selects the layers) and decrypts every entry that would be loaded.
+With `--decrypt` (and no `{env}` it uses the application's `APP_ENV`) it also finds the private key (`--variant` or `VAULT_VARIANT` selects the layers) and decrypts every effective entry and each parked ciphertext in the selected layers.
 It writes nothing and does not touch the config cache; a missing/wrong key or missing variant file exits with 1. This is the deploy preflight.
+
+### Disable or enable a layer definition
+
+```bash
+php artisan vault:disable production FILESYSTEM_FTP_HOST --variant=import
+php artisan vault:enable production FILESYSTEM_FTP_HOST --variant=import
+php artisan vault:disable production FILESYSTEM_FTP_HOST --everywhere
+```
+
+The first command parks the original assignment with the `#~ ` marker. The variant then inherits its effective value from production or the default layer. Enabling restores the assignment. Use `default` by itself as the environment to edit the shared layer. Use `--everywhere` with a named environment to edit its base layer and variants. Use `--variant` to address a single variant. An active definition in the same file must be removed before enabling a parked value.
 
 ## Authoring with the CLI
 

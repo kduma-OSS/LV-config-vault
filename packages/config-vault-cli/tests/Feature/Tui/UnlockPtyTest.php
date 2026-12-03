@@ -29,7 +29,6 @@ it('asks the PIN of the age envelope in the editor\'s masked field, shows the se
     try {
         // markers are single words: a frame repositions the cursor at every blank
         $pty->waitFor('API_TOKEN', 20);
-        $pty->send('jjjj'); // APP_NAME, APP_DEBUG, EMPTY, LONG, API_TOKEN
         $pty->waitFor('API_TOKEN');
         $pty->send('ll'); // default, production, staging
         $pty->waitFor('staging:');
@@ -72,7 +71,6 @@ it('keeps the raw stderr of age off the terminal while the panel is open, and sh
 
     try {
         $pty->waitFor('API_TOKEN', 20);
-        $pty->send('jjjj');
         $pty->waitFor('API_TOKEN');
         $pty->send('ll');
         $pty->waitFor('staging:');

@@ -3,9 +3,12 @@
 declare(strict_types=1);
 
 use App\Editor\ChangeSet;
+use App\Editor\EditorApi;
+use App\Editor\Http\Request;
 use App\Editor\SavePlan;
 use App\Editor\SaveRejected;
 use App\Editor\SaveResult;
+use App\Matrix\VaultMatrix;
 use App\Tui\Style;
 use KDuma\ConfigVault\Vault;
 use Tests\Tui\Browser as B;
@@ -154,7 +157,7 @@ it('offers exactly the actions of an encrypted cell, in order, and no reveal wit
     $s->run();
 
     expect($panel)->toContain('API_TOKEN in staging')->toContain("Secret: \u{1F512} ")->and($panel)->not->toContain('Reveal')
-        ->and(S::entries($panel))->toBe(['› Set a plain value', 'Replace the secret', 'Remove from this layer', 'Add a comment', 'Back'])
+        ->and(S::entries($panel))->toBe(['› Set a plain value', 'Replace the secret', 'Remove from this layer', 'Add a layer note', 'Remove from every layer', 'Disable in this layer', 'Edit variable description', 'Move variable to section', 'Back'])
         ->and($s->tty->transcript())->not->toContain(TuiVault::SEED_SECRET);
 });
 
@@ -177,18 +180,18 @@ it('offers the reveal action under the old conditions and hands it the column, t
         ->and($s->reveals)->toBe([['staging', 'API_TOKEN', 'staging'], ['staging', 'API_TOKEN', 'staging']]);
 });
 
-it('shows the value, a pending change and the comment in the panel note', function (): void {
+it('shows the value, a pending change and the layer note in the panel note', function (): void {
     $s = editor(['staging.env' => "# == Mail ==\nMAIL_HOST=smtp.example.com # old\n", 'staging.web.env' => "OTHER=1\n"]);
-    $s->keys($s->open('MAIL_HOST', 'staging'), $s->snap($stored), S::choose('Remove the comment'));
+    $s->keys($s->open('MAIL_HOST', 'staging'), $s->snap($stored), S::choose('Remove the layer note'));
     $s->keys($s->open('MAIL_HOST', 'staging'), $s->snap($removal), B::ESC);
     $s->keys($s->open('MAIL_HOST', 'staging.web'), $s->snap($inherited), B::ESC);
     $s->keys(typeValue($s, 'APP_NAME', 'default', ''), $s->open('APP_NAME', 'default'), $s->snap($pending), B::ESC);
     $s->keys(S::QUIT, S::YES);
     $s->run();
 
-    expect($stored)->toContain('Plain value: smtp.example.com', 'Comment: old')
-        ->and($removal)->toContain('Comment: will be removed (pending).', 'Undo the pending comment change')
-        ->and($inherited)->toContain('Inherited from staging: smtp.example.com', 'Comment (from staging): old')->and($inherited)->not->toContain('Remove from this layer')->and($inherited)->not->toContain('Add a comment')
+    expect($stored)->toContain('Plain value: smtp.example.com', 'Layer note: old')
+        ->and($removal)->toContain('Layer note: will be removed (pending).', 'Undo the pending layer note change')
+        ->and($inherited)->toContain('Inherited from staging: smtp.example.com', 'Layer note (from staging): old')->and($inherited)->not->toContain('Remove from this layer')->and($inherited)->not->toContain('Add a layer note')
         ->and($pending)->toContain('Plain value: Vault', 'Pending: (empty)', 'Undo the pending change');
 });
 
@@ -221,13 +224,13 @@ it('refuses to edit a non-UTF-8 value in its own layer and leaves the file alone
     // old: refuses to edit a non-UTF-8 value in its own layer and leaves the file alone
     $s = editor(['default.env' => "LATIN=\"caf\xE9 ol\xE9\"\nAPP_NAME=Vault\n"]);
     $bytes = $s->file('default.env');
-    $s->keys($s->open('LATIN', 'default'), $s->snap($panel), B::ENTER);
+    $s->keys($s->open('LATIN', 'default'), $s->snap($panel), B::ESC);
     $s->keys($s->open('LATIN', 'staging'), $s->snap($inherited), B::ESC);
     $s->keys(S::QUIT);
 
     expect($s->run())->toBe(0)
         ->and($panel)->toContain('LATIN in default is not valid UTF-8; edit the file by hand.', 'Plain value: (not UTF-8)', 'Back')
-        ->and($panel)->not->toContain('plain value')->and($panel)->not->toContain('Remove')->and($panel)->not->toContain('comment')
+        ->and($panel)->not->toContain('Change the plain value', 'Remove from this layer', 'Add a layer note')
         ->and($inherited)->toContain('Set a plain value')
         ->and($s->tty->transcript())->not->toContain('Value of LATIN')
         ->and($s->file('default.env'))->toBe($bytes);
@@ -246,7 +249,7 @@ it('labels a non-UTF-8 value, also when inherited, and does not count it as miss
 it('shows why a read-only column cannot be edited and offers only Back (or the reveal) there', function (): void {
     // old: prints the reason of every read-only column (the columns were unreachable there; the panel is new)
     $s = editor(['staging.web.env' => "ML=\"one\ntwo\"\n"], reveal: true);
-    $s->keys($s->snap($matrix), $s->open('MAIL_HOST', 'staging.web'), $s->snap($panel), B::ENTER);
+    $s->keys($s->snap($matrix), $s->open('MAIL_HOST', 'staging.web'), $s->snap($panel), B::ESC);
     $s->keys($s->open('API_TOKEN', 'staging.web'), $s->snap($secret), B::ESC, S::QUIT);
     $s->run();
 
@@ -360,16 +363,18 @@ it('puts a value set on an inherited or missing cell into the variable\'s sectio
     }), S::SAVE, B::ENTER, S::YES, S::QUIT);
 
     expect($s->run())->toBe(0)
-        ->and(array_map(static fn (array $c): string => $c['name'].'/'.$c['column'].': '.($c['section'] ?? '-'), $queued))->toBe([
-            'APP_NAME/staging: App',
-            'MAIL_HOST/default: Mail',
+        ->and(array_map(static fn (array $c): string => $c['name'].'/'.$c['column'].': '.($c['section'] ?? '-'), array_values(array_filter($queued, static fn (array $c): bool => $c['op'] === 'set'))))->toBe([
+            'APP_NAME/staging: -',
+            'MAIL_HOST/default: -',
             'MAIL_HOST/staging: -',
-            'NEW_ONE/default: Fresh',
-            'NEW_ONE/staging: Fresh',
+            'NEW_ONE/default: -',
+            'NEW_ONE/staging: -',
         ]);
 
-    expect($s->file('default.env'))->toBe("# == App ==\nAPP_NAME=Vault\n\n# == Mail ==\nMAIL_HOST=smtp.default.test\n\n# == Fresh ==\nNEW_ONE=v\n")
-        ->and($s->file('staging.env'))->toMatch('/^# == Mail ==\nMAIL_HOST=own\.test\nAPI_TOKEN=vault:v1:\S+\n\n# == App ==\nAPP_NAME=Staged\n\n# == Fresh ==\nNEW_ONE=w\n$/');
+    expect($s->file('default.env'))->toContain('APP_NAME=Vault', 'MAIL_HOST=smtp.default.test', 'NEW_ONE=v')
+        ->and($s->file('default.env'))->not->toContain('# == Mail ==', '# == Fresh ==')
+        ->and($s->file('staging.env'))->toContain('MAIL_HOST=own.test', 'APP_NAME=Staged', 'NEW_ONE=w')
+        ->and($s->file('staging.env'))->not->toContain('# == App ==', '# == Fresh ==');
 });
 
 it('takes a pasted line without its trailing line break and refuses a paste with a line break inside', function (): void {
@@ -480,64 +485,63 @@ it('does not count a removed override as missing while an ancestor still defines
         ->and($filtered)->not->toContain('DB');
 });
 
-it('adds and changes comments and saves them', function (): void {
+it('adds and changes layer notes and saves them', function (): void {
     // old: adds, changes and removes comments through the editor and saves them
     $s = editor(['staging.env' => "# == Mail ==\nMAIL_HOST=smtp.example.com # old\nMAIL_PORT=25\n"]);
-    $s->keys($s->open('MAIL_HOST', 'staging'), $s->snap($panel), S::choose('Change the comment'), $s->snap($field), B::BACKSPACE, B::BACKSPACE, B::BACKSPACE, 'SMTP server', S::CTRL_S);
-    $s->keys($s->open('MAIL_PORT', 'staging'), S::choose('Add a comment'), 'Port', S::CTRL_S, $s->snap($matrix));
+    $s->keys($s->open('MAIL_HOST', 'staging'), $s->snap($panel), S::choose('Change the layer note'), $s->snap($field), B::BACKSPACE, B::BACKSPACE, B::BACKSPACE, 'SMTP server', B::ENTER);
+    $s->keys($s->open('MAIL_PORT', 'staging'), S::choose('Add a layer note'), 'Port', B::ENTER, $s->snap($matrix));
     $s->keys(S::SAVE, B::ENTER, S::YES, S::QUIT);
 
     expect($s->run())->toBe(0)
-        ->and($panel)->toContain('Comment: old')
-        ->and($field)->toContain('Comment on MAIL_HOST in staging', 'old', 'Public text, never put secrets here. Up to 20 lines.')
+        ->and($panel)->toContain('Layer note: old')
+        ->and($field)->toContain('Layer note on MAIL_HOST in staging', 'old', 'One line of public text, never put secrets here.')
         ->and($matrix)->toContain('25 *')
         ->and($s->file('staging.env'))->toBe("# == Mail ==\nMAIL_HOST=smtp.example.com # SMTP server\nMAIL_PORT=25 # Port\n");
 });
 
-it('keeps "<" in the comment field and replaces the stored comment', function (): void {
+it('keeps "<" in the layer note field and replaces the stored note', function (): void {
     // old: starts the comment field from a sanitised default when the stored comment has unsafe characters ("<" no longer is)
     $s = editor(['staging.env' => "MAIL_HOST=smtp.example.com # use <b>x</b>\n"]);
-    $s->keys($s->open('MAIL_HOST', 'staging'), S::choose('Change the comment'), $s->snap($field), array_fill(0, 12, B::BACKSPACE), 'plain', S::CTRL_S, S::SAVE, B::ENTER, S::YES, S::QUIT);
+    $s->keys($s->open('MAIL_HOST', 'staging'), S::choose('Change the layer note'), $s->snap($field), array_fill(0, 12, B::BACKSPACE), 'plain', B::ENTER, S::SAVE, B::ENTER, S::YES, S::QUIT);
 
     expect($s->run())->toBe(0)
         ->and($field)->toContain('use <b>x</b>')->and($field)->not->toContain('The field differs')
         ->and($s->file('staging.env'))->toBe("MAIL_HOST=smtp.example.com # plain\n");
 });
 
-it('starts the comment field from a sanitised copy when the stored comment has control characters, keeping its lines', function (): void {
-    $s = editor(['staging.env' => "# first line\n# bell \x07 here\nMAIL_HOST=smtp.example.com\n", 'default.env' => "# one\n# two\nAPP_NAME=Vault\n"]);
-    $s->keys($s->open('MAIL_HOST', 'staging'), S::choose('Change the comment'), $s->snap($unsafe), B::ESC);
-    $s->keys($s->open('APP_NAME', 'default'), S::choose('Change the comment'), $s->snap($multiline), B::ESC, S::QUIT);
+it('starts the layer note field from a sanitised copy when the stored note has control characters', function (): void {
+    $s = editor(['staging.env' => "MAIL_HOST=smtp.example.com # bell \x07 here\n"]);
+    $s->keys($s->open('MAIL_HOST', 'staging'), S::choose('Change the layer note'), $s->snap($unsafe), B::ESC);
+    $s->keys(B::ESC, S::QUIT);
     $s->run();
 
-    expect(preg_replace('/\s*│?\n\s*│\s*/u', ' ', (string) $unsafe))->toContain('The field differs from the stored comment (unsafe characters shown as "?"); saving it replaces the stored text. Current comment: first line bell ? here')
-        ->and($multiline)->not->toContain('The field differs')->toContain('one')->toContain('two');
+    expect(preg_replace('/\s*│?\n\s*│\s*/u', ' ', (string) $unsafe))->toContain('The field differs from the stored note (unsafe characters shown as spaces); saving it replaces the stored text.')->toContain('bell   here');
 });
 
-it('validates a comment: required, at most 20 lines', function (): void {
+it('validates a layer note: required, one line of at most 500 characters', function (): void {
     $s = editor();
-    $s->keys($s->open('MAIL_HOST', 'staging'), S::choose('Add a comment'), S::CTRL_S, $s->snap($required));
-    $s->keys("\e[200~".implode("\n", range(1, 21))."\e[201~", S::CTRL_S, $s->snap($tooLong), B::ESC, S::QUIT);
+    $s->keys($s->open('MAIL_HOST', 'staging'), S::choose('Add a layer note'), B::ENTER, $s->snap($required));
+    $s->keys("\e[200~".str_repeat('x', 501)."\e[201~", B::ENTER, $s->snap($tooLong), B::ESC, S::QUIT);
 
     expect($s->run())->toBe(0)
-        ->and($required)->toContain('Enter a comment, or use "Remove the comment".')
-        ->and($tooLong)->toContain('Vault: a comment can have at most 20 lines.')
+        ->and($required)->toContain('Enter a note, or use "Remove the layer note".')
+        ->and($tooLong)->toContain('Vault: a line of a comment can have at most 500 characters.')
         ->and($s->queue()->isEmpty())->toBeTrue();
 });
 
-it('removes a comment through the editor', function (): void {
+it('removes a layer note through the editor and keeps the description', function (): void {
     // old: removes a comment through the editor
     $s = editor(['staging.env' => "# above\nMAIL_HOST=smtp.example.com # old\n"]);
-    $s->keys($s->open('MAIL_HOST', 'staging'), S::choose('Remove the comment'), S::SAVE, B::ENTER, S::YES, S::QUIT);
+    $s->keys($s->open('MAIL_HOST', 'staging'), S::choose('Remove the layer note'), S::SAVE, B::ENTER, S::YES, S::QUIT);
 
     expect($s->run())->toBe(0)
-        ->and($s->file('staging.env'))->toBe("MAIL_HOST=smtp.example.com\n");
+        ->and($s->file('staging.env'))->toBe("# above\nMAIL_HOST=smtp.example.com\n");
 });
 
-it('drops a pending comment when the variable is queued for removal', function (): void {
+it('drops a pending layer note when the variable is queued for removal', function (): void {
     // old: drops a pending comment when the variable is queued for removal; labels a comment change without its text
     $s = editor();
-    $s->keys($s->open('MAIL_HOST', 'staging'), S::choose('Add a comment'), 'tell-nobody', S::CTRL_S);
+    $s->keys($s->open('MAIL_HOST', 'staging'), S::choose('Add a layer note'), 'tell-nobody', B::ENTER);
     $s->keys(S::UNDO, $s->snap($undo), S::choose('Back'));
     $s->keys($s->open('MAIL_HOST', 'staging'), $s->snap($panel), S::choose('Remove from'), $s->step(function (S $s) use (&$queued): void {
         $queued = $s->queue()->all();
@@ -545,8 +549,8 @@ it('drops a pending comment when the variable is queued for removal', function (
     $s->keys(S::SAVE, B::ENTER, S::YES, S::QUIT);
 
     expect($s->run())->toBe(0)
-        ->and($undo)->toContain('Comment on MAIL_HOST in staging')->and($undo)->not->toContain('tell-nobody')
-        ->and($panel)->toContain('Comment (pending): tell-nobody')
+        ->and($undo)->toContain('Layer note on MAIL_HOST in staging')->and($undo)->not->toContain('tell-nobody')
+        ->and($panel)->toContain('Layer note (pending): tell-nobody')
         ->and(array_column($queued, 'op'))->toBe(['remove'])
         ->and($s->file('staging.env'))->not->toContain('MAIL_HOST')->and($s->file('staging.env'))->not->toContain('tell-nobody');
 });
@@ -560,24 +564,24 @@ it('says there is nothing to undo, discard or review on an empty queue', functio
     expect($s->run())->toBe(0)->and($status)->toContain('There are no pending changes.');
 })->with(['undo' => [S::UNDO], 'discard' => [S::DISCARD], 'review' => [S::SAVE]]);
 
-it('undoes a cell change from the panel, a queued set dropping its comment along', function (): void {
+it('undoes a cell change from the panel, a queued set dropping its layer note along', function (): void {
     $s = editor();
-    $s->keys(typeValue($s, 'APP_NAME', 'staging', 'Staged'), $s->open('APP_NAME', 'staging'), S::choose('Add a comment'), 'note', S::CTRL_S);
+    $s->keys(typeValue($s, 'APP_NAME', 'staging', 'Staged'), $s->open('APP_NAME', 'staging'), S::choose('Add a layer note'), 'note', B::ENTER);
     $s->keys($s->open('APP_NAME', 'staging'), $s->snap($panel), S::choose('Undo the pending change'), $s->step(function (S $s) use (&$afterUndo): void {
         $afterUndo = $s->queue()->count();
     }));
-    $s->keys($s->open('MAIL_HOST', 'staging'), S::choose('Add a comment'), 'c', S::CTRL_S, $s->open('MAIL_HOST', 'staging'), S::choose('Undo the pending comment change'));
+    $s->keys($s->open('MAIL_HOST', 'staging'), S::choose('Add a layer note'), 'c', B::ENTER, $s->open('MAIL_HOST', 'staging'), S::choose('Undo the pending layer note change'));
     $s->keys(S::QUIT);
 
     expect($s->run())->toBe(0)
-        ->and($panel)->toContain('Undo the pending change', 'Undo the pending comment change', 'Change the comment', 'Remove the comment')
+        ->and($panel)->toContain('Undo the pending change', 'Undo the pending layer note change', 'Change the layer note', 'Remove the layer note')
         ->and($afterUndo)->toBe(0);
 });
 
 it('shows pending section operations in the undo list and undoes them, then quits without a prompt', function (): void {
     // old: shows pending section operations and lets any queued change be undone; lists the queued changes with undo and quits without a prompt after the undo
     $s = editor();
-    $s->keys(S::SECTIONS, S::choose('Add a section'), S::choose('staging'), 'Queue', B::ENTER, $s->snap($footer));
+    $s->keys(S::SECTIONS, S::choose('Advanced'), S::choose('Add a section'), S::choose('staging'), 'Queue', B::ENTER, $s->snap($footer));
     $s->keys(S::UNDO, $s->snap($undo), B::ENTER, $s->snap($after), S::QUIT);
 
     expect($s->run())->toBe(0)
@@ -618,9 +622,12 @@ it('adds a variable in a new section', function (): void {
         ->and($column)->toContain('Column', '› default', 'staging')
         ->and($section)->toContain('Section', '› (no section)', 'New section...')
         ->and($kind)->toContain('Kind of value', 'Plain value', 'Secret (encrypted)')
-        ->and($comment)->toContain('Comment on CACHE_TTL in staging (optional)', 'Public text, never put secrets here; leave empty for none')
+        ->and($comment)->toContain('Layer note on CACHE_TTL in staging (optional)', 'One line of public text, never put secrets here; leave empty for none')
         ->and($matrix)->toContain('§ Cache', 'CACHE_TTL in staging: 60 *')
-        ->and($s->file('staging.env'))->toMatch('/# == Cache ==\nCACHE_TTL=60 # Cache TTL\n/');
+        ->and($s->file('staging.env'))->toContain('CACHE_TTL=60 # Cache TTL', '###### Cache ######')
+        ->and($s->file('default.env'))->toContain('###### Cache ######')
+        ->and($s->file('default.env'))->toContain("# CACHE_TTL=\n")
+        ->and(is_file($s->dir.'/layout.json'))->toBeFalse();
 });
 
 it('adds a secret and moves the cursor to it', function (): void {
@@ -655,35 +662,36 @@ it('validates the new name, the section name and the value', function (): void {
         ->and($blank)->toContain('Give the section a name.')
         ->and($bad)->toContain('Invalid section name (no control characters, no "==", at most 200 bytes).')
         ->and($vault)->toContain('A plain value cannot start with "vault:" (that prefix marks encrypted values).')
-        ->and(array_column($queued, 'section', 'name'))->toBe(['OTHER' => 'Spaced']);
+        ->and(array_column($queued, 'section', 'name'))->toBe([])
+        ->and(array_column($queued, 'op'))->toBe(['set', 'set', 'layout-add', 'layout-move']);
 });
 
-it('offers a queued add-section in "Add a variable" for the chosen column only, and no kind for default.env', function (): void {
+it('offers the shared layout sections for a new variable in any column, and no kind for default.env', function (): void {
     // old: offers a queued add-section in "Add a variable" for the chosen column only
     $s = editor();
-    $s->keys(S::SECTIONS, S::choose('Add a section'), S::choose('staging'), 'Queue', B::ENTER);
+    $s->keys(S::SECTIONS, S::choose('Advanced'), S::choose('Add a section'), S::choose('staging'), 'Queue', B::ENTER);
     $s->keys(S::ADD, 'JOB_TTL', B::ENTER, S::choose('staging'), $s->snap($staging), B::ENTER, S::choose('Plain value'), '5', B::ENTER, B::ENTER);
     $s->keys(S::ADD, 'OTHER_TTL', B::ENTER, S::choose('default'), $s->snap($default), B::ENTER, $s->snap($value), '5', B::ENTER, B::ENTER);
     $s->keys(S::QUIT, $s->snap($quit), S::YES);
 
     expect($s->run())->toBe(0)
-        ->and(S::entries($staging))->toBe(['› (no section)', 'New section...', 'Mail', 'Queue'])
-        ->and(S::entries($default))->toBe(['› (no section)', 'New section...', 'App'])
+        ->and(S::entries($staging))->toBe(['› (no section)', 'New section...', 'App', 'Mail'])
+        ->and(S::entries($default))->toBe(['› (no section)', 'New section...', 'App', 'Mail'])
         ->and($value)->toContain('Value of OTHER_TTL in default')
         ->and(substr_count($s->tty->transcript(), 'Kind of value') > 0)->toBeTrue()
         ->and($quit)->toContain('Discard 3 pending change(s) and quit?');
 });
 
-it('offers a saved empty section for its own column only', function (): void {
+it('offers a section that only has a heading in a layer file, like any section of the structure', function (): void {
     // old: offers a saved empty section for its own column only
-    $s = editor(['staging.env' => "# == Mail ==\nMAIL_HOST=smtp.example.com\n# == Empty ==\n"]);
+    $s = editor(['staging.env' => "# == Mail ==\nMAIL_HOST=smtp.example.com\n\n# == Empty ==\n"]);
     $s->keys(S::ADD, 'JOB_TTL', B::ENTER, S::choose('staging'), $s->snap($staging), B::ENTER, S::choose('Plain value'), '5', B::ENTER, B::ENTER);
     $s->keys(S::ADD, 'OTHER_TTL', B::ENTER, S::choose('default'), $s->snap($default), B::ENTER, '5', B::ENTER, B::ENTER);
     $s->keys(S::QUIT, $s->snap($quit), S::YES);
 
     expect($s->run())->toBe(0)
-        ->and(S::entries($staging))->toBe(['› (no section)', 'New section...', 'Mail', 'Empty'])
-        ->and(S::entries($default))->toBe(['› (no section)', 'New section...', 'App'])
+        ->and(S::entries($staging))->toBe(['› (no section)', 'New section...', 'App', 'Mail', 'Empty'])
+        ->and(S::entries($default))->toBe(['› (no section)', 'New section...', 'App', 'Mail', 'Empty'])
         ->and($quit)->toContain('Discard 2 pending change(s) and quit?');
 });
 
@@ -736,7 +744,7 @@ it('says no layer file can be edited when every column is read-only', function (
     $dir = TuiVault::make(['real.txt' => "APP_NAME=Vault\n"]);
     symlink($dir.'/real.txt', $dir.'/default.env');
     $s = new S($dir);
-    $s->keys(S::ADD, 'NEW_VAR', B::ENTER, $s->snap($add), S::SECTIONS, S::choose('Add a section'), $s->snap($sections), S::QUIT);
+    $s->keys(S::ADD, 'NEW_VAR', B::ENTER, $s->snap($add), S::SECTIONS, S::choose('Advanced'), S::choose('Add a section'), $s->snap($sections), S::QUIT);
 
     try {
         expect($s->run())->toBe(0)
@@ -751,9 +759,9 @@ it('says no layer file can be edited when every column is read-only', function (
 
 it('adds and removes sections in a layer file', function (): void {
     $s = editor(['staging.env' => "# == Mail ==\n# == Empty ==\nMAIL_HOST=x\n"], environments: ['production']);
-    $s->keys(S::SECTIONS, $s->snap($menu), S::choose('Add a section'), $s->snap($layers), S::choose('default'), 'Zed', B::ENTER);
-    $s->keys(S::SECTIONS, S::choose('Remove an empty'), S::choose('staging'), $s->snap($remove), S::choose('Mail'));
-    $s->keys(S::SECTIONS, S::choose('Remove an empty'), S::choose('production'), $s->snap($none));
+    $s->keys(S::SECTIONS, S::choose('Advanced'), $s->snap($menu), S::choose('Add a section'), $s->snap($layers), S::choose('default'), 'Zed', B::ENTER);
+    $s->keys(S::SECTIONS, S::choose('Advanced'), S::choose('Remove an empty'), S::choose('staging'), $s->snap($remove), S::choose('Mail'));
+    $s->keys(S::SECTIONS, S::choose('Advanced'), S::choose('Remove an empty'), S::choose('production'), $s->snap($none));
     $s->keys(S::SECTIONS, S::choose('Back'), $s->step(function (S $s) use (&$queued): void {
         $queued = $s->queue()->all();
     }));
@@ -768,13 +776,13 @@ it('adds and removes sections in a layer file', function (): void {
             ['op' => 'add-section', 'column' => 'default', 'name' => 'Zed'],
             ['op' => 'remove-section', 'column' => 'staging', 'name' => 'Mail'],
         ])
-        ->and($s->file('default.env'))->toBe("# == App ==\nAPP_NAME=Vault\n\n# == Zed ==\n")
+        ->and($s->file('default.env'))->toBe("# == App ==\nAPP_NAME=Vault\n\n\n# == Mail ==\n# MAIL_HOST=\n# API_TOKEN=\n\n# == Zed ==\n")
         ->and($s->file('staging.env'))->toBe("# == Empty ==\nMAIL_HOST=x\n");
 });
 
 it('says a layer file has no sections', function (): void {
     $s = editor(['staging.env' => "MAIL_HOST=x\n"]);
-    $s->keys(S::SECTIONS, S::choose('Remove an empty'), S::choose('staging'), $s->snap($status), S::QUIT);
+    $s->keys(S::SECTIONS, S::choose('Advanced'), S::choose('Remove an empty'), S::choose('staging'), $s->snap($status), S::QUIT);
 
     expect($s->run())->toBe(0)->and($status)->toContain('staging.env has no sections.');
 });
@@ -899,10 +907,142 @@ it('never draws a stored secret without a reveal closure, whatever is opened', f
     $s = editor(['staging.web.env' => "OTHER=1\n"]);
     $s->keys($s->open('API_TOKEN', 'staging'), S::choose('plain value'), $s->snap($field), B::ESC);
     $s->keys($s->open('API_TOKEN', 'staging.web'), $s->snap($inherited), B::ESC);
-    $s->keys($s->open('API_TOKEN', 'staging'), S::choose('Add a comment'), B::ESC, S::QUIT);
+    $s->keys($s->open('API_TOKEN', 'staging'), S::choose('Add a layer note'), B::ESC, S::QUIT);
     $s->run();
 
     expect($field)->toMatch('/│ > {10}/u')->and($field)->not->toContain('Current value')
         ->and($inherited)->not->toContain('Reveal')
         ->and($s->tty->transcript())->not->toContain(TuiVault::SEED_SECRET)->and($s->tty->transcript())->not->toContain('Reveal');
+});
+
+it('disables and enables an override while displaying the inherited effective value', function (): void {
+    $s = editor(['default.env' => "APP_NAME=base\n", 'staging.env' => "export APP_NAME='stage' # note\n"]);
+    $original = $s->file('staging.env');
+    $s->keys($s->open('APP_NAME', 'staging'), S::choose('Disable in this layer'), S::SAVE, B::ENTER, S::YES);
+    $s->keys($s->open('APP_NAME', 'staging'), $s->snap($disabled), S::choose('Enable in this layer'), S::SAVE, B::ENTER, S::YES, S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($disabled)->toContain('Inherited from default: base', 'Disabled definition: stage')
+        ->and($s->file('staging.env'))->toBe($original);
+});
+
+it('edits the structure created through the editor API and undoes just one structure edit', function (): void {
+    $dir = TuiVault::seed([]);
+    $api = new EditorApi(new Vault($dir));
+    $document = ['version' => 1, 'sections' => [
+        ['name' => 'Storage', 'note' => 'Where files go', 'items' => [['group' => 'Import', 'items' => [['key' => 'MAIL_HOST', 'description' => 'FTP endpoint'], ['key' => 'API_TOKEN']]]]],
+    ]];
+    $request = new Request('POST', '/api/save', '/api/save', [], [], json_encode([
+        'etags' => VaultMatrix::build(new Vault($dir))->layout()['etags'],
+        'changes' => [['op' => 'layout', 'document' => $document]],
+    ], JSON_THROW_ON_ERROR));
+    expect($api->handle($request, 'csrf-token')->status)->toBe(200);
+
+    $s = new S($dir);
+    $staging = $s->file('staging.env');
+    $s->keys('/', S::choose('FTP endpoint'), $s->snap($matrix));
+    $s->keys('d', S::CTRL_U, 'Import server', B::ENTER, 'd', S::CTRL_U, 'Edited again', B::ENTER);
+    $s->keys(S::UNDO, B::HOME, B::ENTER, S::SAVE, $s->snap($review), B::ENTER, S::YES, S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($matrix)->toContain('Storage', 'Import', 'FTP endpoint', 'Where files go')
+        ->and($review)->toContain('staging.env', 'Edited again')->and($review)->not->toContain('Import server')->and($review)->not->toContain('layout.json')
+        ->and($s->file('staging.env'))->toContain('# Edited again')->and($s->file('staging.env'))->not->toContain('Import server')->and($s->file('staging.env'))->toContain('# Where files go')
+        ->and($s->file('default.env'))->not->toBe($staging)
+        ->and(is_file($dir.'/layout.json'))->toBeFalse();
+});
+
+it('converts a commented override and removes active and disabled definitions together', function (): void {
+    $s = editor(['default.env' => "APP_NAME=base\n", 'staging.env' => "# APP_NAME=stage\n"]);
+    $s->keys('C', S::choose('staging.env'), S::choose('APP_NAME'), S::SAVE, B::ENTER, S::YES);
+    $s->keys($s->step(static function (S $session): void {
+        expect($session->file('staging.env'))->toContain('#~ APP_NAME=stage');
+    }));
+    $s->keys($s->open('APP_NAME', 'staging'), S::choose('Remove from every layer'), S::YES, S::SAVE, B::ENTER, S::YES, S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($s->file('default.env'))->not->toContain('APP_NAME')
+        ->and($s->file('staging.env'))->not->toContain('APP_NAME');
+});
+
+it('puts an inserted value in its canonical slot: the group of the structure, created or filled in place', function (): void {
+    $s = editor(['default.env' => "# == App ==\nAPP_NAME=base\nOTHER=end\n"]);
+    $s->keys(typeValue($s, 'MAIL_HOST', 'default', 'localhost'), S::SAVE, B::ENTER, S::YES, S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($s->file('default.env'))->toContain("APP_NAME=base\nOTHER=end\n")
+        ->and($s->file('default.env'))->toMatch('/^#+ Mail #+$/m')
+        ->and($s->file('default.env'))->toContain(str_repeat('#', 60)."\nMAIL_HOST=localhost\n\n\n# == App ==\n");
+});
+
+it('imports the layer notes that agree as descriptions and only counts the ones that differ', function (): void {
+    $s = editor(['default.env' => "# == Storage ==\nAPP_NAME=base # Application name\nMAIL_HOST=localhost # Import server\n", 'staging.env' => "# == Storage ==\nAPP_NAME=stage # Staged name\n"]);
+    $s->keys(S::SECTIONS, S::choose('Copy layer notes to descriptions'), $s->snap($status), S::SAVE, B::ENTER, S::YES, S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($status)->toContain('Queued descriptions: 1. Skipped invalid notes: 0. Variables whose notes differ between layers: 1.')
+        ->and($s->file('default.env'))->toContain("# Import server\nMAIL_HOST=localhost\n")
+        ->and($s->file('default.env'))->toContain('APP_NAME=base # Application name')
+        ->and($s->file('staging.env'))->toContain('APP_NAME=stage # Staged name')
+        ->and(is_file($s->dir.'/layout.json'))->toBeFalse();
+});
+
+it('skips layer notes that cannot be descriptions when copying', function (): void {
+    $s = editor(['default.env' => "# == Storage ==\nAPP_NAME=base # ".str_repeat('x', 600)."\nMAIL_HOST=localhost # ok\n"]);
+    $s->keys(S::SECTIONS, S::choose('Copy layer notes to descriptions'), $s->snap($status), S::QUIT, S::YES);
+
+    expect($s->run())->toBe(0)
+        ->and($status)->toContain('Queued descriptions: 1. Skipped invalid notes: 1.');
+});
+
+it('undoes a queued disable from its cell and replaces disable with remove', function (): void {
+    $s = editor(['default.env' => "APP_NAME=one\n"]);
+    $s->keys($s->open('APP_NAME', 'default'), S::choose('Disable in this layer'), $s->snap($marker));
+    $s->keys($s->open('APP_NAME', 'default'), $s->snap($pending), S::choose('Undo pending disable'));
+    $s->keys($s->open('APP_NAME', 'default'), S::choose('Disable in this layer'));
+    $s->keys($s->open('APP_NAME', 'default'), S::choose('Remove from this layer'), S::SAVE, B::ENTER, S::YES, S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($marker)->toContain('disable *')
+        ->and($pending)->toContain('Undo pending disable')
+        ->and($s->file('default.env'))->not->toContain('APP_NAME');
+});
+
+it('converts a commented-only key through the per-layer picker', function (): void {
+    $s = editor(['default.env' => "# COMMENTED_ONLY=value\n\nAPP_NAME=one\n"]);
+    $s->keys($s->snap($before), 'C', S::choose('default.env'), S::choose('COMMENTED_ONLY'));
+    $s->keys(S::SAVE, B::ENTER, S::YES, $s->snap($after), S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($before)->not->toContain('COMMENTED_ONLY')
+        ->and($after)->toContain('COMMENTED_ONLY')
+        ->and($s->file('default.env'))->toContain('#~ COMMENTED_ONLY=value');
+});
+
+it('discards the unsaved layout placement when the only queued definition is undone', function (): void {
+    $s = editor();
+    $s->keys(S::ADD, 'NEW_DRAFT', B::ENTER, S::choose('default'), S::choose('New section'), 'Draft group', B::ENTER, 'value', B::ENTER, B::ENTER);
+    $s->keys(B::ENTER, S::choose('Undo the pending change'), $s->snap($after), S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($after)->toContain('No pending changes')
+        ->and($after)->not->toContain('Draft group', 'NEW_DRAFT')
+        ->and(is_file($s->dir.'/layout.json'))->toBeFalse();
+});
+
+it('detects a competing move in a derived layout when the layout etag remains null', function (): void {
+    $s = editor();
+    $s->keys($s->at('APP_NAME', 'default'), 'v', S::choose('Mail'), S::choose('End of group'));
+    $s->keys(typeValue($s, 'APP_NAME', 'default', 'updated'));
+    $s->keys($s->step(static function (S $session): void {
+        $path = $session->dir.'/default.env';
+        $raw = (string) file_get_contents($path);
+        file_put_contents($path, str_replace('# == App ==', '# == External ==', $raw));
+    }));
+    $s->keys(S::SAVE, $s->snap($conflict), B::ENTER, S::SAVE, B::ENTER, S::YES, S::QUIT);
+
+    expect($s->run())->toBe(0)
+        ->and($conflict)->toContain('This field changed on disk.')
+        ->and($s->file('default.env'))->toContain('# == External ==', 'APP_NAME=updated')
+        ->and(is_file($s->dir.'/layout.json'))->toBeFalse();
 });

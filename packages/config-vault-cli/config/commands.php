@@ -5,7 +5,9 @@ declare(strict_types=1);
 use App\Commands\AccessCommand;
 use App\Commands\CheckCommand;
 use App\Commands\CommentCommand;
+use App\Commands\DisableCommand;
 use App\Commands\EditCommand;
+use App\Commands\EnableCommand;
 use App\Commands\ExportCommand;
 use App\Commands\KeysCommand;
 use App\Commands\RemoveCommand;
@@ -29,6 +31,8 @@ return [
         KeysCommand::class,
         SetCommand::class,
         CommentCommand::class,
+        EnableCommand::class,
+        DisableCommand::class,
         RemoveCommand::class,
         ShowCommand::class,
         ExportCommand::class,

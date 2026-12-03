@@ -199,13 +199,17 @@ final class FakeTty implements Tty
      * Takes script items until a string (the line; any string counts) or the end of the script (closed input, as PosixTty does on
      * end of file); null items are skipped, closures run (one may call interrupt(), which ends the wait like Ctrl+C).
      */
-    public function readLine(): void
+    public function readLine(?string $prompt = null): void
     {
         if (! $this->suspended) {
             throw new \LogicException('FakeTty::readLine() works only inside suspend().');
         }
 
         $this->interruptedLine = false;
+
+        if ($prompt !== null) {
+            $this->print($prompt);
+        }
 
         while ($this->script !== []) {
             $item = array_shift($this->script);

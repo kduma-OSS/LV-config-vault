@@ -28,7 +28,7 @@ it('browses a vault in a real terminal, follows a resize and quits with the term
 
     try {
         // the cursor row's name is drawn bold and underlined
-        $selected = "\e[0;1;4mAPP_DEBUG";
+        $selected = "\e[0;1;4mAPP_NAME";
         $pty->waitFor('MAIL_HOST');
         $pty->send("\e[B");
         $pty->waitFor($selected);

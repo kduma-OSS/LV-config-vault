@@ -186,7 +186,7 @@ jobs:
           vendor/bin/config-vault check
           vendor/bin/config-vault list --format=json --no-ansi > commands.json
           jq -r '.commands[] | select(.hidden == false) | .name' commands.json > actual-commands
-          printf '%s\n' access check comment completion edit export help keys list remove set show tui yubikey > expected-commands
+          printf '%s\n' access check comment completion disable edit enable export help keys list remove set show tui yubikey > expected-commands
           diff -u expected-commands actual-commands
 
       - name: Install the published archive next to laravel/framework
@@ -295,6 +295,44 @@ jobs:
       - run: npm ci
 
       - run: npm test
+
+  editor-browser:
+    name: Editor (Chrome)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: sodium, mbstring
+          coverage: none
+          tools: composer:v2
+
+      - name: Get Composer cache directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: composer-cli-${{ hashFiles('packages/config-vault-cli/composer.lock') }}
+          restore-keys: composer-cli-
+
+      - name: Install the CLI
+        working-directory: packages/config-vault-cli
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # ubuntu-latest ships Google Chrome (/usr/bin/google-chrome)
+      - name: Browser tests of the web editor
+        run: npm run test:editor
 
   release-script:
     name: bin/release

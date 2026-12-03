@@ -418,3 +418,37 @@ it('describes a dotenv syntax error without the offending text and without a dan
     expect($message("A B=hunter2\n"))->toBe('Vault: invalid file default.env: Failed to parse dotenv file. Encountered an invalid name.')
         ->and($message("A='hunter2' x\n"))->toBe('Vault: invalid file default.env: Failed to parse dotenv file. Encountered unexpected whitespace.');
 });
+
+it('checks disabled syntax, duplicates, shared ciphertexts and stale key IDs', function (): void {
+    $vault = new Vault($this->dir);
+    $live = KeyPair::generate();
+    $stale = KeyPair::generate();
+    $path = $this->dir.'/production.env';
+    file_put_contents($this->dir.'/production.public.key', $live->publicKey());
+    file_put_contents($path, "#~ this is not dotenv\n");
+
+    expect(implode("\n", $vault->check()))->toContain('invalid disabled assignment on line 1');
+
+    file_put_contents($path, "#~ EXAMPLE=one\n#~ EXAMPLE=two\n");
+    expect(implode("\n", $vault->check()))->toContain('EXAMPLE has more than one disabled definition');
+
+    $sealed = KeyPair::seal('production', 'SECRET', 'value', $stale->publicKey());
+    file_put_contents($path, "#~ SECRET=$sealed\n");
+    file_put_contents($this->dir.'/default.env', "#~ SECRET=$sealed\n");
+    expect(implode("\n", $vault->check()))
+        ->toContain('SECRET in production.env was encrypted with a different key')
+        ->toContain('default.env')
+        ->toContain('must contain plain values only');
+});
+
+it('identifies malformed parked assignments by file and line without including their values', function (): void {
+    $path = $this->dir.'/production.env';
+    file_put_contents($path, "ACTIVE=ordinary\n#~ KEY=\"hidden-marker-value\n#~ TOKEN=vault:hidden-ciphertext\n");
+    $vault = new Vault($this->dir);
+
+    $problems = implode("\n", $vault->check());
+    expect($problems)->toContain('production.env', 'invalid disabled assignment on line 2', 'disabled assignment on line 3')
+        ->not->toContain('hidden-marker-value', 'hidden-ciphertext')
+        ->and(array_keys($vault->readLayer($path)))->toBe(['ACTIVE'])
+        ->and(fn () => $vault->readDisabledLayer($path))->toThrow(VaultException::class, 'invalid disabled assignment on line 2');
+});

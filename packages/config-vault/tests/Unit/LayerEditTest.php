@@ -6,8 +6,12 @@ use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\Layer\AddSection;
+use KDuma\ConfigVault\Layer\ConvertCommentedKey;
+use KDuma\ConfigVault\Layer\DisableKey;
+use KDuma\ConfigVault\Layer\EnableKey;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\Position;
+use KDuma\ConfigVault\Layer\RemoveDisabled;
 use KDuma\ConfigVault\Layer\RemoveKey;
 use KDuma\ConfigVault\Layer\RemoveSection;
 use KDuma\ConfigVault\Layer\SetValue;
@@ -436,4 +440,97 @@ it('removes the comment lines above a key only when asked to', function (): void
         ->and(($this->render)($content, [new RemoveKey('A', withComments: true)]))->toBe("# keep me\nX=1\n\nB=2 # inline\n")
         ->and(($this->render)($content, [new RemoveKey('B', withComments: true)]))->toBe("# keep me\nX=1\n\n# above A\n# more\nA=1\n")
         ->and(($this->render)("# a\nA=1\n# b\nA=2\n", [new RemoveKey('A', true)]))->toBe('');
+});
+
+it('parks a raw assignment without attaching it to the next key and restores every byte', function (string $content): void {
+    $disabled = ($this->render)($content, [new DisableKey('A')]);
+    $doc = LayerDocument::parse('production.env', $disabled);
+
+    expect($doc->entry('A'))->toBeNull()
+        ->and($doc->disabledEntries()[0]->comment())->toBe("above\ninline")
+        ->and(($this->render)($disabled, [new EnableKey('A')]))->toBe($content);
+
+    if ($doc->entry('B') !== null) {
+        expect($doc->entry('B')->comment())->toBe('next')
+            ->and(($this->render)($disabled, [new RemoveKey('B', true)]))->toContain('#~ ');
+    }
+})->with([
+    "  # above\r\n \texport A = 'a b' # inline\r\n\r\n# next\r\nB=2",
+    "# above\nexport A = 'a b' # inline",
+]);
+
+it('requires an explicit conversion and allows a new active value beside the parked value', function (): void {
+    $original = "# == Section ==\n# explain\n# A='a b'\n";
+    $doc = LayerDocument::parse('production.env', $original);
+
+    expect($doc->disabledEntries())->toBe([])
+        ->and($doc->commentedCandidates()[0]->name)->toBe('A');
+
+    $parked = ($this->render)($original, [new ConvertCommentedKey('A'), new SetValue('A', 'new')]);
+
+    expect($parked)->toContain("#~ A='a b'")->toContain('A=new')
+        ->and(fn () => ($this->render)($parked, [new EnableKey('A')]))->toThrow(VaultException::class, 'active definition')
+        ->and(fn () => ($this->render)($parked, [new DisableKey('A')]))->toThrow(VaultException::class, 'disabled definition')
+        ->and(($this->render)($parked, [new RemoveDisabled('A')]))->not->toContain('#~');
+});
+
+it('ignores disabled-looking lines inside multiline values', function (): void {
+    $doc = LayerDocument::parse('production.env', "A=\"first\n#~ B=2\nlast\"\n#~ C=3\n");
+
+    expect($doc->editable())->toBeFalse()
+        ->and(array_column($doc->disabledEntries(), 'name'))->toBe(['C']);
+});
+
+it('restores earlier layers after an everywhere rename fails', function (): void {
+    $vault = new Vault($this->dir);
+    $base = $vault->layerPath('production', null);
+    $variant = $vault->layerPath('production', 'web');
+    file_put_contents($base, "KEY=base\r\n");
+    file_put_contents($variant, 'KEY=web');
+    $attempts = [];
+    $writer = new VaultWriter($vault, beforeRename: function (string $path) use (&$attempts, $base, $variant): void {
+        $attempts[] = basename($path);
+        if ($path === $variant) {
+            expect(file_get_contents($base))->toBe("#~ KEY=base\r\n");
+            throw VaultException::invalidFile(basename($path), 'cannot write file');
+        }
+    });
+
+    expect(fn () => $writer->disable('production', 'KEY', everywhere: true))->toThrow(VaultException::class, 'cannot write file')
+        ->and($attempts)->toBe(['production.env', 'production.web.env'])
+        ->and(file_get_contents($base))->toBe("KEY=base\r\n")
+        ->and(file_get_contents($variant))->toBe('KEY=web')
+        ->and(glob($this->dir.'/.vault-*'))->toBe([]);
+});
+
+it('refuses enabling everywhere when any layer has a malformed parked assignment', function (): void {
+    $vault = new Vault($this->dir);
+    $base = $vault->layerPath('production', null);
+    $variant = $vault->layerPath('production', 'web');
+    $baseBytes = "#~ KEY=base\r\n";
+    $variantBytes = "#~ KEY=web\n#~ BROKEN=\"unclosed\n";
+    file_put_contents($base, $baseBytes);
+    file_put_contents($variant, $variantBytes);
+
+    $writer = new VaultWriter($vault);
+    expect(fn () => $writer->enable('production', 'KEY', everywhere: true))->toThrow(VaultException::class, 'invalid disabled assignment on line 2')
+        ->and(fn () => $writer->enable('production', 'BROKEN', 'web'))->toThrow(VaultException::class, 'invalid disabled assignment on line 2')
+        ->and(file_get_contents($base))->toBe($baseBytes)
+        ->and(file_get_contents($variant))->toBe($variantBytes);
+});
+
+it('removes only the definition and own description of a disabled key, not a neighbouring commented candidate', function (): void {
+    $original = "# OTHER=example\n# opis A\n#~ A=old\n";
+    $out = ($this->render)($original, [new RemoveDisabled('A')]);
+
+    expect($out)->toBe("# OTHER=example\n");
+});
+
+it('removes a section together with its empty subsections and their notes, and refuses when a subsection has entries', function (): void {
+    $empty = "A=1\n\n# == Mail ==\n# mail note\n\n# -- Smtp --\n# smtp note\n\n# -- Imap --\n\n# == App ==\nB=2\n";
+
+    expect(($this->render)($empty, [new RemoveSection('Mail')]))->toBe("A=1\n\n# == App ==\nB=2\n")
+        ->and(fn () => ($this->render)("# == Mail ==\n# -- Smtp --\nHOST=1\n", [new RemoveSection('Mail')]))->toThrow(VaultException::class, 'entries');
+
+    expect(($this->render)("# == Mail ==\n# -- Smtp --\n# == App ==\n# -- Smtp --\nB=2\n", [new RemoveSection('Mail')]))->toBe("# == App ==\n# -- Smtp --\nB=2\n");
 });

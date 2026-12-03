@@ -9,6 +9,7 @@ use App\Tui\Frame;
 use App\Tui\MatrixLayout;
 use App\Tui\MatrixView;
 use App\Tui\Style;
+use KDuma\ConfigVault\Structure\StructureWriter;
 use Tests\Tui\Browser as B;
 use Tests\Tui\FakeTty;
 use Tests\Tui\TuiVault;
@@ -52,7 +53,7 @@ it('moves the cursor in every direction, skips section headers and stops at the 
         $at(),
         B::UP, B::LEFT, $at(),
         B::DOWN, B::DOWN, B::DOWN, $at(),
-        B::DOWN, $at(),          // over "§ (no section)"
+        B::DOWN, $at(),          // over "§ Unassigned"
         'j', $at(),              // over "§ Mail"
         'l', $at(),
         B::END, $at(),
@@ -60,7 +61,7 @@ it('moves the cursor in every direction, skips section headers and stops at the 
         'h', $at(),
         B::HOME, $at(),
         'G', B::DOWN, $at(),
-        'k', 'k', $at(),         // back over "§ Mail" and "§ (no section)"
+        'k', 'k', $at(),         // back over "§ Mail" and "§ Unassigned"
         'g', 'k', $at(),
         B::PAGE_DOWN, $at(),
         B::PAGE_UP, $at(),
@@ -69,10 +70,10 @@ it('moves the cursor in every direction, skips section headers and stops at the 
 
     expect($b->run())->toBe(MatrixView::QUIT)
         ->and($log)->toBe([
-            'APP_NAME/default',
-            'APP_NAME/default',
-            'LONG/default',
             'API_TOKEN/default',
+            'API_TOKEN/default',
+            'EMPTY/default',
+            'LONG/default',
             'MAIL_HOST/default',
             'MAIL_HOST/production',
             'MAIL_HOST/staging.web',
@@ -80,16 +81,16 @@ it('moves the cursor in every direction, skips section headers and stops at the 
             'MAIL_HOST/staging',
             'MAIL_HOST/default',
             'MAIL_PORT/default',
+            'LONG/default',
             'API_TOKEN/default',
-            'APP_NAME/default',
             'MAIL_PORT/default',
-            'APP_NAME/default',
+            'API_TOKEN/default',
         ]);
 });
 
 it('shows every variable grouped by section with the read-only marker, the cell line and the footer', function (): void {
     $dir = TuiVault::sample();
-    file_put_contents($dir.'/staging.web.env', "MAIL_HOST=\"two\nlines\"\n");
+    file_put_contents($dir.'/staging.web.env', "# == Mail ==\nMAIL_HOST=\"two\nlines\"\n");
     $b = B::open($dir, 120);
     $b->tty->type(B::END, 'q');
     $b->run();
@@ -97,11 +98,12 @@ it('shows every variable grouped by section with the read-only marker, the cell 
     $screen = $b->screen();
     expect($screen)->toContain('Name')
         ->toContain('│ default')
-        ->toContain('│ staging.web (read-only)')
+        ->toContain('│ staging.web (read')
         ->toContain('§ App')
-        ->toContain('§ (no section)')
+        ->toContain('§ Unassigned')
         ->toContain('§ Mail')
         ->toContain('staging.web is read-only: ')
+        ->toContain('Structure read-only: staging.web.env')
         ->toContain('No pending changes')
         ->toContain('q quit')
         ->and($b->tty->screen()[0])->toStartWith('Name');
@@ -206,7 +208,7 @@ it('tells "0", "" and a missing value apart on screen and shows a secret only by
 
     expect($row('APP_DEBUG'))->toMatch('/│ 0 +│ ↑ default +│ 1 +│ ↑ staging/')
         ->and($row('EMPTY'))->toMatch('/│ \(empty\) +│/')
-        ->and($row('API_TOKEN'))->toMatch('/^API_TOKEN +│ +│ +│ 🔒 [0-9a-f]+ [0-9a-f]/')
+        ->and($row('API_TOKEN'))->toMatch('/^API_TOKEN +│ +│ +│ 🔒 [0-9a-f]+ /')
         ->and($b->tty->transcript())->not->toContain(TuiVault::SECRET);
 });
 
@@ -224,7 +226,7 @@ it('marks pending cells, shows queue-only names in their section and counts the 
 
     expect($screen)->toContain('new.example *')
         ->toContain('x removed *')
-        ->toContain("\u{1F512} new secret *")
+        ->toContain("\u{1F512} new sec")
         ->toContain('Demo *')
         ->toContain('5 pending change(s)')
         ->toMatch('/§ Mail\nMAIL_HOST .*\nMAIL_PORT .*\nNEW_VAR +│ +│ +│ 1 \*/')
@@ -235,7 +237,7 @@ it('marks pending cells, shows queue-only names in their section and counts the 
 
 it('highlights the cursor cell, its row name and its column header', function (): void {
     $b = B::open(TuiVault::sample());
-    $b->tty->type('j', 'l', 'l', 'q');
+    $b->tty->type('j', 'j', 'l', 'l', 'q');
     $b->run();
     $bytes = lastFrame($b)->diff(null);
 
@@ -253,7 +255,7 @@ it('shows section headers only when there is more than one group or a named sect
 })->with([
     'no section at all' => [['default.env' => "A=1\nB=2\n"], []],
     'one named section' => [['default.env' => "# == Only ==\nA=1\n"], ['§ Only']],
-    'unnamed and named' => [['default.env' => "A=1\n# == Later ==\nB=2\n"], ['§ (no section)', '§ Later']],
+    'unnamed and named' => [['default.env' => "A=1\n# == Later ==\nB=2\n"], ['§ Unassigned', '§ Later']],
 ]);
 
 it('keeps an all-digit name and an environment named "0" as strings', function (): void {
@@ -287,7 +289,7 @@ it('narrows the columns to default + one environment and back to all', function 
 
     expect($picker)->toContain('All columns')->toContain('default + production and its variants')->toContain('default + staging and its variants')
         ->and($b->tty->screen()[0])->toContain('default')->toContain('staging.web')->and($b->tty->screen()[0])->not->toContain('production')
-        ->and($b->cursor())->toBe('APP_NAME/staging.web')
+        ->and($b->cursor())->toBe('API_TOKEN/staging.web')
         ->and($b->screen())->toContain('default + staging');
 
     $b->tty->type('c', B::HOME, B::ENTER, 'q');
@@ -349,7 +351,7 @@ it('finds a variable by typing part of its name, and Esc stays where it was', fu
 
 it('lists every key in the help, including the ones later stages bind', function (): void {
     $b = B::open(TuiVault::sample());
-    $b->tty->type('?', fn () => null, B::ENTER, 'q');
+    $b->tty->type('?', B::PAGE_DOWN, fn () => null, B::ENTER, 'q');
     $b->run();
     $help = implode("\n", array_map(static fn (Frame $f): string => implode("\n", $f->lines()), array_filter($b->tty->frames(), static fn (Frame $f): bool => str_contains(implode('', $f->lines()), 'Keys'))));
 
@@ -361,7 +363,7 @@ it('lists every key in the help, including the ones later stages bind', function
         expect(array_column(MatrixView::BINDINGS, 'label'))->toContain($label);
     }
 
-    expect($b->cursor())->toBe('APP_NAME/default');
+    expect($b->cursor())->toBe('API_TOKEN/default');
 });
 
 it('returns the editing keys to the controller and keeps its state between runs', function (): void {
@@ -399,7 +401,7 @@ it('ignores pastes and mixed multi-character bursts on the matrix', function ():
     $b->tty->type('jkj', "q\r", 'jq', "\e[200~q\e[201~", 'j', 'q');
 
     expect($b->run())->toBe(MatrixView::QUIT)
-        ->and($b->cursor())->toBe('APP_DEBUG/default');
+        ->and($b->cursor())->toBe('APP_NAME/default');
 });
 
 it('lets one character repeated in one read through (key repeat over a laggy link)', function (): void {
@@ -407,12 +409,12 @@ it('lets one character repeated in one read through (key repeat over a laggy lin
     $b->tty->type('jjj', 'q');
 
     expect($b->run())->toBe(MatrixView::QUIT)
-        ->and($b->cursor())->toBe('LONG/default');
+        ->and($b->cursor())->toBe('EMPTY/default');
 
     // repeated, but mixed with another key: still a paste
     $b->tty->type("jj\r", 'q');
     expect($b->run())->toBe(MatrixView::QUIT)
-        ->and($b->cursor())->toBe('LONG/default');
+        ->and($b->cursor())->toBe('EMPTY/default');
 });
 
 it('reloads into a new matrix and keeps or repairs the cursor', function (): void {
@@ -423,8 +425,9 @@ it('reloads into a new matrix and keeps or repairs the cursor', function (): voi
     expect($b->cursor())->toBe('MAIL_HOST/staging');
 
     // the variable is gone after a "save": the cursor lands on the row now at its place
-    file_put_contents($dir.'/staging.env', "APP_DEBUG=1\n# == Mail ==\nMAIL_PORT=587\n");
+    file_put_contents($dir.'/staging.env', "# == App ==\nAPP_DEBUG=1\n# == Mail ==\nMAIL_PORT=587\n");
     file_put_contents($dir.'/staging.web.env', '');
+    file_put_contents($dir.'/default.env', str_replace(["# MAIL_HOST=\n", "# MAIL_PORT=\n"], '', (string) file_get_contents($dir.'/default.env')));
     $b->model->replace(TuiVault::matrix($dir));
     expect($b->cursor())->toBe('MAIL_PORT/staging');
 
@@ -456,4 +459,57 @@ it('never puts the plaintext of a secret into any frame while browsing', functio
     foreach ($b->tty->frames() as $frame) {
         expect($frame->diff(null))->not->toContain(TuiVault::SECRET);
     }
+});
+
+it('follows the active section and displays descriptions at the appropriate width', function (int $width): void {
+    $dir = TuiVault::make(['default.env' => "FREE=free\n\n\n# == Start ==\n\n# -- First group --\n# Source endpoint\nFIRST=one\n\n\n# == Finish ==\nLAST=two\n"]);
+
+    $browser = B::open($dir, $width);
+    $browser->tty->type(']', 'q');
+    expect($browser->run())->toBe(MatrixView::QUIT)
+        ->and($browser->cursor())->toBe('FIRST/default')
+        ->and($browser->screen())->toContain('Start', 'First group', 'Source endpoint')
+        ->and(str_contains($browser->tty->screen()[0], 'Description'))->toBe($width >= 80);
+    $browser->tty->type(']', 'q');
+    expect($browser->run())->toBe(MatrixView::QUIT)->and($browser->cursor())->toBe('LAST/default');
+})->with([[40], [79], [80], [120]]);
+
+it('indents subsection members and returns to the section level without showing an empty description column', function (): void {
+    $dir = TuiVault::make(['default.env' => "# == Section ==\nDIRECT=one\n\n# -- Subsection --\nGROUPED=two\n\n\n# == Next ==\nTRAILING=three\n"]);
+    $browser = B::open($dir, 120);
+    $browser->tty->type('j', 'q');
+
+    expect($browser->run())->toBe(MatrixView::QUIT)
+        ->and($browser->cursor())->toBe('GROUPED/default')
+        ->and($browser->screen())->toMatch('/^  GROUPED\s/m')
+        ->and($browser->screen())->toMatch('/^TRAILING\s/m')
+        ->and($browser->tty->screen()[0])->not->toContain('Description');
+});
+
+it('shows the first line of a section note read-only next to its header and the number of structure warnings in the footer', function (): void {
+    $dir = TuiVault::make([
+        'default.env' => "# == Storage ==\n# Where **files** go\n# more\n\n# Driver\nDRIVER=s3\n\n# -- FTP --\n# Import server\n\nHOST=h\n",
+        'staging.env' => "# == Storage ==\n# Driver\nDRIVER=file\n",
+    ], ['staging']);
+    $browser = B::open($dir, 120);
+    $browser->tty->type('q');
+
+    expect($browser->run())->toBe(MatrixView::QUIT)
+        ->and($browser->screen())->toContain('§ Storage', 'Where **files** go')
+        ->and($browser->screen())->not->toContain('more')
+        ->and($browser->screen())->toContain('└ FTP', 'Import server')
+        ->and($browser->screen())->toContain('1 structure warning(s)');
+});
+
+it('shows the headings of a group as dim lines and its separators as a thin rule', function (): void {
+    $heading = (new StructureWriter)->heading('Dane logowania');
+    $dir = TuiVault::make(['default.env' => "# == Mail ==\nA=1\n\n".$heading."\nB=2\n\n".str_repeat('#', 60)."\nC=3\n"]);
+    $b = B::open($dir, 100);
+    $b->tty->type(B::END, 'q');
+    $b->run();
+    $screen = $b->screen();
+
+    expect($screen)->toContain('§ Mail', '· Dane logowania', '╌╌╌╌')
+        ->and(strpos($screen, '· Dane logowania'))->toBeGreaterThan((int) strpos($screen, 'A '))
+        ->and(strpos($screen, '· Dane logowania'))->toBeLessThan((int) strpos($screen, 'B '));
 });

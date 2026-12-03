@@ -17,6 +17,7 @@ use App\Matrix\MatrixColumn;
 use App\Matrix\VaultMatrix;
 use KDuma\ConfigVault\Layer\CommentText;
 use KDuma\ConfigVault\Layer\LayerDocument;
+use KDuma\ConfigVault\Layout\Layout;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use KDuma\LaravelConfigVault\Commands\OutputSafe;
@@ -44,12 +45,14 @@ final class TuiEditor
     /** A quit was declined: the next Ctrl+C on the matrix discards the queue and quits. */
     private bool $armed = false;
 
+    private int $nextLayoutId = 0;
+
     /** @var list<array{level: string, text: string}> */
     private array $messages = [];
 
     /**
      * @param  \Closure(SavePlan, array<string, ?string>, ChangeSet): (SaveResult|list<string>)  $persist  writes the plan (TuiCommand::persist())
-     * @param  ?\Closure(string, string, ?string): void  $reveal  reveals one secret: column, name, environment of the column; null: no reveal action
+     * @param  ?\Closure(string, string, ?string, bool): void  $reveal  reveals one secret: column, name, environment of the column; null: no reveal action
      */
     public function __construct(
         private readonly Screen $screen,
@@ -103,7 +106,11 @@ final class TuiEditor
                     $quit = match ($action) {
                         MatrixView::OPEN => $this->openCell(),
                         MatrixView::ADD => $this->addVariable(),
-                        MatrixView::SECTIONS => $this->sections(),
+                        MatrixView::SECTIONS => $this->layoutMenu(),
+                        MatrixView::DESCRIPTION => $this->rowLayoutAction('description'),
+                        MatrixView::MOVE => $this->rowLayoutAction('move'),
+                        MatrixView::LAYER_STATE => $this->openCell(true),
+                        MatrixView::CONVERT => $this->convertCommented(),
                         MatrixView::UNDO => $this->undoPending(),
                         MatrixView::DISCARD => $this->confirmDiscard(),
                         MatrixView::SAVE => $this->review(),
@@ -153,7 +160,7 @@ final class TuiEditor
 
     // ---------- the cell panel ----------
 
-    private function openCell(): bool
+    private function openCell(bool $stateOnly = false): bool
     {
         $name = $this->model->nav->name;
         $columnId = $this->model->nav->column;
@@ -167,7 +174,10 @@ final class TuiEditor
         $state = $cell->state ?? CellState::Missing;
         $queue = $this->model->queue;
         $binary = $state === CellState::Plain && $cell?->binary === true;
+        $disabledOperation = $queue->disabledOperation($columnId, $name);
         $editable = $column->editable && ! $binary;
+        $defined = $queue->defines($this->model->matrix, $columnId, $name);
+        $active = $state === CellState::Plain || $state === CellState::Encrypted;
         $options = [];
 
         // a queued change can always be undone, even when a reload made the column read-only meanwhile
@@ -176,7 +186,7 @@ final class TuiEditor
         }
 
         if ($queue->pendingComment($columnId, $name) !== null) {
-            $options['undo-comment'] = 'Undo the pending comment change';
+            $options['undo-comment'] = 'Undo the pending layer note change';
         }
 
         if ($editable) {
@@ -186,7 +196,7 @@ final class TuiEditor
                 $options['secret'] = $state === CellState::Encrypted ? 'Replace the secret' : 'Set a secret';
             }
 
-            if ($state === CellState::Plain || $state === CellState::Encrypted) {
+            if ($active && ($queue->pending($columnId, $name)['op'] ?? null) !== Change::REMOVE) {
                 $options['remove'] = 'Remove from this layer';
             }
         }
@@ -197,12 +207,52 @@ final class TuiEditor
             $options['reveal'] = $revealIn === $columnId ? 'Reveal the secret (shown once)' : 'Reveal the secret in '.$revealIn.' (shown once)';
         }
 
-        if ($editable && $this->canComment($name, $column, $cell)) {
+        if ($editable && $defined) {
             $hasComment = $this->currentComment($name, $column, $cell) !== null;
-            $options['comment'] = $hasComment ? 'Change the comment' : 'Add a comment';
+            $options['comment'] = $hasComment ? 'Change the layer note' : 'Add a layer note';
 
             if ($hasComment) {
-                $options['uncomment'] = 'Remove the comment';
+                $options['uncomment'] = 'Remove the layer note';
+            }
+        }
+
+        if (! $stateOnly && $this->canRemoveEverywhere($name)) {
+            $options['remove-everywhere'] = 'Remove from every layer';
+        }
+
+        $layerState = [];
+        if ($disabledOperation !== null) {
+            $layerState['undo-state'] = 'Undo pending '.$disabledOperation;
+        }
+        if ($column->editable) {
+            if ($cell?->disabled !== null) {
+                if (! $active && $disabledOperation !== Change::ENABLE) {
+                    $layerState['enable'] = 'Enable in this layer';
+                }
+                if ($disabledOperation !== Change::REMOVE_DISABLED) {
+                    $layerState['remove-disabled'] = 'Remove disabled definition';
+                }
+            } elseif ($active && $disabledOperation !== Change::DISABLE) {
+                $layerState['disable'] = 'Disable in this layer';
+            }
+        }
+
+        if ($this->reveal !== null && ($cell?->disabled['encrypted'] ?? false)) {
+            $layerState['reveal-disabled'] = 'Reveal disabled secret (shown once)';
+        }
+
+        if ($stateOnly && $layerState === []) {
+            $this->screen->status('There are no enable, disable or conversion actions for this cell.');
+
+            return false;
+        }
+
+        $options = $stateOnly ? $layerState : [...$options, ...$layerState];
+        if (! $stateOnly && ($this->model->matrix->layout()['writable'] ?? false)) {
+            $options['description'] = 'Edit variable description';
+            $options['move'] = 'Move variable to section';
+            if ($active && $cell?->comment !== null && $cell->comment !== $this->model->row($name)?->description) {
+                $options['copy-description'] = 'Use the layer note as the description';
             }
         }
 
@@ -212,12 +262,18 @@ final class TuiEditor
         $action = $this->screen->pick($name.' in '.$columnId, $options, null, $this->cellNote($name, $column, $cell), deliberate: true);
 
         match ($action) {
+            'remove-everywhere' => $this->removeEverywhere($name),
+            'description', 'move' => $this->rowLayoutAction($action),
+            'copy-description' => $this->rowLayoutAction($action, $cell?->comment),
+            'disable', 'enable', 'remove-disabled', 'convert-commented' => $queue->enqueue(['op' => $action, 'column' => $columnId, 'name' => $name]),
+            'reveal-disabled' => $this->revealSecret($columnId, $name, true),
+            'undo-state' => $queue->undoState($this->model->matrix, $columnId, $name),
             'undo' => $queue->undo($this->model->matrix, $columnId, $name),
             'undo-comment' => $queue->undoComment($columnId, $name),
             'comment' => $this->askComment($name, $column, $cell),
             'uncomment' => $queue->enqueue(['op' => Change::COMMENT, 'column' => $columnId, 'name' => $name, 'comment' => null]),
             'value' => $this->askPlain($name, $column, $cell),
-            'secret' => $this->askSecret($name, $column, $cell),
+            'secret' => $this->askSecret($name, $column),
             'remove' => $queue->enqueue(['op' => Change::REMOVE, 'column' => $columnId, 'name' => $name]),
             'reveal' => $this->revealSecret((string) $revealIn, $name),
             default => null,
@@ -226,15 +282,85 @@ final class TuiEditor
         return false;
     }
 
-    /** Hands the reveal to the stage that owns the key and the value view; the environment picks the key. */
-    private function revealSecret(string $column, string $name): void
+    private function convertCommented(): bool
     {
-        if ($this->reveal !== null) {
-            ($this->reveal)($column, $name, ChangeSet::columns($this->vault)[$column][0] ?? null);
+        $columns = [];
+        $labels = [];
+        foreach ($this->model->matrix->columns() as $column) {
+            if ($column->editable && $column->commentedCandidates !== []) {
+                $columns['column:'.$column->id] = $column;
+                $labels['column:'.$column->id] = $column->file;
+            }
+        }
+        if ($columns === []) {
+            $this->screen->status('No commented definitions can be converted.');
+
+            return false;
+        }
+
+        $column = $columns[$this->screen->pick('Layer with commented definitions', $labels)];
+        $options = [];
+        foreach ($column->commentedCandidates as $name) {
+            if ($this->model->queue->disabledOperation($column->id, $name) !== Change::CONVERT_COMMENTED) {
+                $options['key:'.$name] = $name;
+            }
+        }
+        if ($options === []) {
+            $this->screen->status('Conversions are already queued for this layer.');
+
+            return false;
+        }
+
+        $name = substr($this->screen->pick('Convert a commented definition to disabled', $options), 4);
+        $this->model->queue->enqueue(['op' => Change::CONVERT_COMMENTED, 'column' => $column->id, 'name' => $name]);
+
+        return false;
+    }
+
+    private function canRemoveEverywhere(string $name): bool
+    {
+        $found = false;
+        foreach ($this->model->matrix->columns() as $column) {
+            $cell = $this->model->cell($name, $column->id);
+            if ($cell?->disabled !== null || in_array($cell?->state, [CellState::Plain, CellState::Encrypted], true)) {
+                if (! $column->editable) {
+                    return false;
+                }
+                $found = true;
+            }
+
+        }
+
+        return $found;
+    }
+
+    private function removeEverywhere(string $name): void
+    {
+        if (! $this->screen->confirm('Remove '.$name.' from every layer?')) {
+            return;
+        }
+
+        $model = $this->model;
+        foreach ($model->matrix->columns() as $column) {
+            $cell = $model->cell($name, $column->id);
+            if (in_array($cell?->state, [CellState::Plain, CellState::Encrypted], true)) {
+                $model->queue->enqueue(['op' => Change::REMOVE, 'column' => $column->id, 'name' => $name]);
+            }
+            if ($cell?->disabled !== null) {
+                $model->queue->enqueue(['op' => 'remove-disabled', 'column' => $column->id, 'name' => $name]);
+            }
         }
     }
 
-    /** What the panel says above its actions: the value, a queued change, the comment and why the cell cannot be edited. */
+    /** Hands the reveal to the stage that owns the key and the value view; the environment picks the key. */
+    private function revealSecret(string $column, string $name, bool $disabled = false): void
+    {
+        if ($this->reveal !== null) {
+            ($this->reveal)($column, $name, ChangeSet::columns($this->vault)[$column][0] ?? null, $disabled);
+        }
+    }
+
+    /** What the panel says above its actions: the value, a queued change, the layer note and why the cell cannot be edited. */
     private function cellNote(string $name, MatrixColumn $column, ?MatrixCell $cell): string
     {
         $lines = [match ($cell?->state) {
@@ -253,6 +379,18 @@ final class TuiEditor
                 ($pending['value'] ?? '') === '' => '(empty)',
                 default => Text::clip((string) $pending['value'], 60),
             };
+        }
+
+        if ($cell?->disabled !== null) {
+            $lines[] = 'Disabled definition: '.MatrixLayout::disabledText($cell->disabled);
+        }
+        if (($disabledOperation = $this->model->queue->disabledOperation($column->id, $name)) !== null) {
+            $lines[] = 'Pending: '.$disabledOperation;
+        }
+
+        $description = $this->model->description($name);
+        if ($description !== '') {
+            $lines[] = 'Description: '.$description;
         }
 
         $comment = $this->commentNotice($name, $column, $cell);
@@ -281,13 +419,13 @@ final class TuiEditor
         };
     }
 
-    /** The comment line of the panel (TuiCommand::noteComment()); a comment keeps its lines, control characters become "?". */
+    /** The layer note line of the panel; control characters become "?". */
     private function commentNotice(string $name, MatrixColumn $column, ?MatrixCell $cell): ?string
     {
         $queued = $this->model->queue->pendingComment($column->id, $name);
 
         if ($queued !== null) {
-            return $queued['comment'] === null ? 'Comment: will be removed (pending).' : 'Comment (pending): '.OutputSafe::clean((string) $queued['comment']);
+            return $queued['comment'] === null ? 'Layer note: will be removed (pending).' : 'Layer note (pending): '.OutputSafe::clean((string) $queued['comment']);
         }
 
         if ($cell?->comment === null) {
@@ -296,7 +434,7 @@ final class TuiEditor
 
         $from = $cell->state === CellState::Inherited && $cell->inheritedFrom !== null && $cell->inheritedFrom !== $column->id ? ' (from '.$cell->inheritedFrom.')' : '';
 
-        return 'Comment'.$from.': '.OutputSafe::clean(mb_scrub($cell->comment, 'UTF-8'));
+        return 'Layer note'.$from.': '.OutputSafe::clean(mb_scrub($cell->comment, 'UTF-8'));
     }
 
     /** The column whose secret the reveal action shows: this one when encrypted, the defining one for an inherited secret. */
@@ -313,19 +451,7 @@ final class TuiEditor
         };
     }
 
-    /** A comment can go on a variable the layer file defines (or is about to define), unless the entry is being removed. */
-    private function canComment(string $name, MatrixColumn $column, ?MatrixCell $cell): bool
-    {
-        $pending = $this->model->queue->pending($column->id, $name);
-
-        if ($pending !== null) {
-            return $pending['op'] === Change::SET;
-        }
-
-        return in_array($cell?->state, [CellState::Plain, CellState::Encrypted], true);
-    }
-
-    /** The comment the entry has in this layer file once the queue is applied (null: none). */
+    /** The layer note the entry has in this layer file once the queue is applied (null: none). */
     private function currentComment(string $name, MatrixColumn $column, ?MatrixCell $cell): ?string
     {
         $queued = $this->model->queue->pendingComment($column->id, $name);
@@ -337,7 +463,7 @@ final class TuiEditor
         return in_array($cell?->state, [CellState::Plain, CellState::Encrypted], true) ? $cell->comment : null;
     }
 
-    // ---------- values and comments ----------
+    // ---------- values and layer notes ----------
 
     private function askPlain(string $name, MatrixColumn $column, ?MatrixCell $cell): void
     {
@@ -368,7 +494,7 @@ final class TuiEditor
             $mode = $this->askMode($pending !== null ? (($pending['mode'] ?? '') === Change::EXPRESSION ? Change::EXPRESSION : Change::LITERAL) : ($cell?->expression === true ? Change::EXPRESSION : Change::LITERAL));
         }
 
-        $this->queueSet($name, $column, $cell, $value, $mode);
+        $this->queueSet($name, $column, $value, $mode);
     }
 
     private function askMode(?string $default = null): string
@@ -379,9 +505,9 @@ final class TuiEditor
         ], $default);
     }
 
-    private function askSecret(string $name, MatrixColumn $column, ?MatrixCell $cell): void
+    private function askSecret(string $name, MatrixColumn $column): void
     {
-        $this->queueSet($name, $column, $cell, $this->secretField($name, $column), Change::SECRET);
+        $this->queueSet($name, $column, $this->secretField($name, $column), Change::SECRET);
     }
 
     private function secretField(string $name, MatrixColumn $column): string
@@ -393,36 +519,27 @@ final class TuiEditor
         );
     }
 
-    /** A set on a cell the layer does not define yet lands in the variable's section (a new name: the section chosen for it). */
-    private function queueSet(string $name, MatrixColumn $column, ?MatrixCell $cell, #[\SensitiveParameter] string $value, string $mode, ?string $section = null): void
+    private function queueSet(string $name, MatrixColumn $column, #[\SensitiveParameter] string $value, string $mode): void
     {
-        $change = ['op' => Change::SET, 'column' => $column->id, 'name' => $name, 'value' => $value, 'mode' => $mode];
-        $section ??= ($cell === null || $cell->state === CellState::Missing || $cell->state === CellState::Inherited) ? ($this->model->queue->names($this->model->matrix)[$name] ?? null) : null;
-
-        if ($section !== null) {
-            $change['section'] = $section;
-        }
-
-        $this->model->queue->enqueue($change);
+        $this->model->queue->enqueue(['op' => Change::SET, 'column' => $column->id, 'name' => $name, 'value' => $value, 'mode' => $mode]);
     }
 
     private function askComment(string $name, MatrixColumn $column, ?MatrixCell $cell): void
     {
         $default = $this->currentComment($name, $column, $cell) ?? '';
         $note = null;
-        // a comment keeps its line breaks (and tabs); only other control characters and invalid UTF-8 cannot be edited in place
-        $safe = OutputSafe::clean(mb_scrub($default, 'UTF-8'));
+        $safe = OutputSafe::clean(mb_scrub($default, 'UTF-8'), ' ', false);
 
         if ($safe !== $default) {
-            $note = "The field differs from the stored comment (unsafe characters shown as \"?\");\nsaving it replaces the stored text. Current comment:\n".$safe;
+            $note = "The field differs from the stored note (unsafe characters shown as spaces);\nsaving it replaces the stored text. Current note:\n".$safe;
             $default = $safe;
         }
 
-        $comment = $this->screen->textarea(
-            'Comment on '.$name.' in '.$column->id,
+        $comment = $this->screen->text(
+            'Layer note on '.$name.' in '.$column->id,
             $default,
-            static fn (string $v): ?string => $v === '' ? 'Enter a comment, or use "Remove the comment".' : self::commentProblem($v),
-            'Public text, never put secrets here. Up to '.CommentText::MAX_LINES.' lines.',
+            static fn (string $v): ?string => $v === '' ? 'Enter a note, or use "Remove the layer note".' : self::commentProblem($v),
+            'One line of public text, never put secrets here.',
             $note,
         );
 
@@ -432,7 +549,9 @@ final class TuiEditor
     private static function commentProblem(string $comment): ?string
     {
         try {
-            CommentText::prepare($comment);
+            if (str_contains((string) CommentText::prepare($comment), "\n")) {
+                return 'A layer note is a single line.';
+            }
         } catch (VaultException $e) {
             return OutputSafe::clean($e->getMessage());
         }
@@ -466,19 +585,21 @@ final class TuiEditor
             return false;
         }
 
-        $sections = $model->queue->sectionsFor($column);
-        $options = ['none' => '(no section)', 'new' => 'New section...'];
-
-        foreach ($sections as $i => $section) {
-            $options['s'.$i] = Text::clip($section, 40);
+        $draft = $model->queue->draft($model->matrix);
+        $writable = (bool) ($model->matrix->layout()['writable'] ?? false);
+        $placement = '';
+        $section = null;
+        $newSection = null;
+        if ($writable) {
+            $groups = $draft->groups(true);
+            $placement = $this->screen->pick('Section', ['none' => '(no section)', 'new' => 'New section...', ...$groups], 'none');
+            if ($placement === 'new') {
+                $newSection = $this->askSectionName();
+                $placement = 'new:'.++$this->nextLayoutId;
+                $draft = $draft->withEdit(['op' => 'layout-add', 'id' => $placement, 'text' => $newSection]);
+            }
+            $section = $draft->groups(true)[$placement] ?? null;
         }
-
-        $choice = $this->screen->pick('Section', $options, 'none');
-        $section = match (true) {
-            $choice === 'none' => null,
-            $choice === 'new' => $this->askSectionName(),
-            default => $sections[(int) substr($choice, 1)],
-        };
 
         $kinds = ['plain' => 'Plain value'];
 
@@ -489,11 +610,18 @@ final class TuiEditor
         $kind = count($kinds) > 1 ? $this->screen->pick('Kind of value', $kinds) : 'plain';
 
         if ($kind === 'secret') {
-            $this->queueSet($name, $column, null, $this->secretField($name, $column), Change::SECRET, $section);
+            $this->queueSet($name, $column, $this->secretField($name, $column), Change::SECRET);
         } else {
             $value = $this->screen->text('Value of '.$name.' in '.$column->id, '', static fn (string $v): ?string => Vault::isEncrypted($v) ? self::VAULT_PREFIX : null);
             $mode = str_contains($value, '${') ? $this->askMode() : Change::LITERAL;
-            $this->queueSet($name, $column, null, $value, $mode, $section);
+            $this->queueSet($name, $column, $value, $mode);
+        }
+
+        if ($newSection !== null) {
+            $this->queueLayout(['op' => 'layout-add', 'id' => $placement, 'text' => $newSection, 'draft' => $name, 'label' => 'Add layout group '.$newSection]);
+        }
+        if ($section !== null) {
+            $this->queueLayout(['op' => 'layout-move', 'id' => $placement, 'name' => $name, 'label' => 'Place '.$name.' in '.$section]);
         }
 
         // the variable is queued: the cursor goes to it, and a cancelled comment step keeps it (as before)
@@ -503,14 +631,14 @@ final class TuiEditor
         return false;
     }
 
-    /** The optional comment of a variable that is being added; empty means none. */
+    /** The optional layer note of a variable that is being added; empty means none. */
     private function askOptionalComment(string $name, MatrixColumn $column): void
     {
         $comment = $this->screen->text(
-            'Comment on '.$name.' in '.$column->id.' (optional)',
+            'Layer note on '.$name.' in '.$column->id.' (optional)',
             '',
             self::commentProblem(...),
-            'Public text, never put secrets here; leave empty for none',
+            'One line of public text, never put secrets here; leave empty for none',
         );
         $text = CommentText::prepare($comment);
 
@@ -551,6 +679,197 @@ final class TuiEditor
     }
 
     // ---------- sections ----------
+
+    private function layoutMenu(): bool
+    {
+        $matrix = $this->model->matrix;
+        $options = ['select' => 'Go to a section', 'headers' => 'Advanced: layer file headers', 'back' => 'Back'];
+        if ($matrix->layout()['writable'] ?? false) {
+            $options = ['select' => $options['select'], 'add' => 'New section', 'subsection' => 'New subsection',
+                'rename' => 'Rename a section or subsection', 'reorder' => 'Reorder a section or subsection',
+                'remove' => 'Remove an empty section or subsection', 'copy' => 'Copy layer notes to descriptions', ...$options];
+        }
+
+        $reason = $matrix->layout()['reason'] ?? null;
+        $action = $this->screen->pick('Structure', $options, note: is_string($reason) ? OutputSafe::clean($reason) : null);
+        if ($action === 'headers') {
+            return $this->sections();
+        }
+        if ($action === 'select') {
+            $names = $this->model->queue->names($matrix);
+            $sections = [];
+            foreach ($this->model->nav->names($matrix, $this->model->queue) as $name) {
+                $sections['navigate:'.($names[$name] ?? '')] ??= ['label' => $names[$name] ?? 'Unassigned', 'name' => $name];
+            }
+
+            if ($sections !== []) {
+                $picked = $this->screen->pick('Go to a section', array_map(static fn (array $s): string => $s['label'], $sections));
+                $this->model->nav->select($matrix, $this->model->queue, $sections[$picked]['name']);
+            }
+
+            return false;
+        }
+        if ($action === 'back') {
+            return false;
+        }
+        if ($action === 'copy') {
+            $this->copyDescriptions();
+
+            return false;
+        }
+        $draft = $this->model->queue->draft($matrix);
+        $groups = $draft->groups($action === 'subsection');
+        if ($action !== 'add' && $groups === []) {
+            $this->screen->status('There are no sections.');
+
+            return false;
+        }
+
+        if ($action === 'add' || $action === 'subsection') {
+            $parent = $action === 'subsection' ? $this->screen->pick('Parent section', $groups) : '';
+            $name = $this->askSectionName();
+            $this->queueLayout(['op' => 'layout-add', 'id' => 'new:'.++$this->nextLayoutId, 'parent' => $parent, 'text' => $name, 'label' => 'Add layout group '.$name]);
+
+            return false;
+        }
+
+        $id = $this->screen->pick('Choose a layout group', $groups);
+        $text = match ($action) {
+            'rename' => $this->askSectionName(),
+            'reorder' => $this->screen->pick('Move '.$groups[$id], ['-1' => 'Earlier', '1' => 'Later']),
+            default => '',
+        };
+
+        $this->queueLayout(['op' => 'layout-'.$action, 'id' => $id, 'parent' => $draft->parent($id), 'text' => $text, 'label' => ucfirst($action).' layout group '.$groups[$id]]);
+
+        return false;
+    }
+
+    /**
+     * Imports the layer notes as descriptions where it loses nothing: a variable without a shared description whose notes are the
+     * same text in every layer that has one gets it. Variables whose notes differ are only counted.
+     */
+    private function copyDescriptions(): void
+    {
+        $model = $this->model;
+        $positions = $model->queue->positions($model->matrix);
+        $candidates = $model->matrix->layout()['inlineCandidates'] ?? [];
+        $count = 0;
+        $invalid = 0;
+        $differ = 0;
+
+        foreach ($model->matrix->rows() as $row) {
+            if (($positions[$row->name]['description'] ?? null) !== null) {
+                continue;
+            }
+
+            if (! isset($candidates[$row->name])) {
+                $differ += (int) array_any($model->matrix->columns(), static fn (MatrixColumn $column): bool => $model->matrix->cell($row->name, $column->id)->comment !== null
+                    && in_array($model->matrix->cell($row->name, $column->id)->state, [CellState::Plain, CellState::Encrypted], true));
+
+                continue;
+            }
+
+            if (self::descriptionProblem($candidates[$row->name]) !== null) {
+                $invalid++;
+
+                continue;
+            }
+
+            $this->queueLayout(['op' => 'layout-description', 'name' => $row->name, 'text' => $candidates[$row->name], 'label' => 'Copy a layer note for '.$row->name]);
+            $count++;
+        }
+
+        $this->screen->status('Queued descriptions: '.$count.'. Skipped invalid notes: '.$invalid.'. Variables whose notes differ between layers: '.$differ.'.');
+    }
+
+    private function rowLayoutAction(string $action, ?string $copied = null): bool
+    {
+        $model = $this->model;
+        $name = $model->nav->name;
+        if ($name === null || ! ($model->matrix->layout()['writable'] ?? false)) {
+            return false;
+        }
+
+        $draft = $model->queue->draft($model->matrix);
+        $id = '';
+        if ($action === 'move' || ! isset($model->queue->positions($model->matrix)[$name])) {
+            $groups = $draft->groups();
+            if ($groups === []) {
+                $this->screen->status('Create a section in Layout first.');
+
+                return false;
+            }
+            $id = $this->screen->pick('Place '.$name.' in section', $groups);
+        }
+
+        $before = null;
+        if ($action === 'move') {
+            $options = ['end' => 'End of group'];
+            foreach ($draft->keysIn($id) as $key) {
+                if ($key !== $name) {
+                    $options['before:'.$key] = 'Before '.$key;
+                }
+            }
+            if (count($options) > 1) {
+                $target = $this->screen->pick('Position in '.$draft->groups()[$id], $options);
+                $before = $target === 'end' ? null : substr($target, 7);
+            }
+        }
+
+        $text = match ($action) {
+            'description' => $this->askDescription($name, $model->queue->positions($model->matrix)[$name]['description'] ?? ''),
+            'copy-description' => $copied ?? '',
+            default => '',
+        };
+        if ($action === 'copy-description' && ($problem = self::descriptionProblem($text)) !== null) {
+            $this->screen->status($problem, Screen::ERROR);
+
+            return false;
+        }
+
+        $op = $action === 'copy-description' ? 'description' : $action;
+        $this->queueLayout(['op' => 'layout-'.$op, 'name' => $name, 'id' => $id, 'parent' => $draft->parent($id), 'text' => $text, 'before' => $before, 'label' => ucfirst($op).' '.$name.' in layout']);
+
+        return false;
+    }
+
+    /** One line: a description with several lines can be edited in the web editor. */
+    private function askDescription(string $name, string $current): string
+    {
+        $multi = str_contains($current, "\n");
+
+        return $this->screen->text(
+            'Description for '.$name,
+            $multi ? '' : $current,
+            self::descriptionProblem(...),
+            $multi ? 'A single line replaces the description of several lines; leave it empty to remove it.' : null,
+            $multi ? "The description has several lines (shown with ' / '):\n".OutputSafe::clean(str_replace("\n", ' / ', $current), ' ', false) : null,
+        );
+    }
+
+    private static function descriptionProblem(string $description): ?string
+    {
+        try {
+            Layout::validateDescription($description);
+
+            return null;
+        } catch (VaultException $e) {
+            return $e->getMessage();
+        }
+    }
+
+    /** @param array<string, string|null> $edit */
+    private function queueLayout(array $edit): void
+    {
+        if (in_array($edit['op'], ['layout-description', 'layout-move'], true)) {
+            $position = $this->model->queue->positions($this->model->matrix)[(string) $edit['name']] ?? null;
+            $edit['expected'] = PendingChanges::layoutField($edit, $position);
+        }
+        $this->model->queue->draft($this->model->matrix)->withEdit($edit);
+        $this->model->queue->enqueue($edit);
+        $this->model->reconcile();
+    }
 
     private function sections(): bool
     {
@@ -651,8 +970,14 @@ final class TuiEditor
             return false;
         }
 
+        $rejected = $queue->pruneLayout($this->model->matrix, compareExpected: false);
+        if ($rejected !== []) {
+            $this->problems($rejected);
+
+            return false;
+        }
         $etags = $queue->etags($this->model->matrix);
-        $set = ChangeSet::parse($queue->all(), $this->vault);
+        $set = ChangeSet::parse($queue->payload($this->model->matrix), $this->vault);
         $plan = new SavePlan($this->vault);
 
         try {
@@ -749,7 +1074,16 @@ final class TuiEditor
 
     private function conflict(SaveConflict $e): void
     {
+        $previous = $this->model->matrix->layout();
         $this->model->replace(VaultMatrix::build($this->vault));
+        $current = $this->model->matrix->layout();
+        $changed = ($previous['etag'] ?? null) !== ($current['etag'] ?? null)
+            || ($previous['document'] ?? null) !== ($current['document'] ?? null);
+        $rejected = $this->model->queue->pruneLayout($this->model->matrix, compareExpected: $changed);
+        $this->model->queue->rebaselineLayout($this->model->matrix);
+        if ($rejected !== []) {
+            $this->problems($rejected);
+        }
         $this->screen->status('Files changed on disk since they were read: '.OutputSafe::clean(implode(', ', $e->files)).'. Nothing was written. The vault is reloaded; your pending changes are kept, review them again.', Screen::ERROR);
     }
 

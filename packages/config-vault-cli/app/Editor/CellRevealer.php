@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Editor;
 
+use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 
@@ -29,7 +31,7 @@ final readonly class CellRevealer
      *
      * @throws VaultException
      */
-    public function locate(string $column, string $name): array
+    public function locate(string $column, string $name, bool $disabled = false): array
     {
         $columns = ChangeSet::columns($this->vault);
 
@@ -48,6 +50,15 @@ final readonly class CellRevealer
             throw new VaultException(sprintf('Vault: the file of column "%s" is a symbolic link; the editor does not read through it.', $column));
         }
 
+        if ($disabled) {
+            $entries = array_values(array_filter(LayerDocument::read($path)->disabledEntries(), static fn ($entry): bool => $entry->name === $name));
+            if (count($entries) !== 1 || KeyPair::ciphertextKeyId($entries[0]->value) === null) {
+                throw new VaultException(sprintf('Vault: %s has no unambiguous disabled secret in column "%s".', $name, $column));
+            }
+
+            return ['env' => $env, 'name' => $name, 'rawValue' => $entries[0]->value];
+        }
+
         $entry = is_file($path) ? ($this->vault->readLayer($path)[$name] ?? null) : null;
 
         if ($entry === null) {
@@ -62,9 +73,9 @@ final readonly class CellRevealer
     }
 
     /** @throws VaultException */
-    public function reveal(string $column, string $name): string
+    public function reveal(string $column, string $name, bool $disabled = false): string
     {
-        ['env' => $env, 'rawValue' => $rawValue] = $this->locate($column, $name);
+        ['env' => $env, 'rawValue' => $rawValue] = $this->locate($column, $name, $disabled);
 
         $key = $this->keys->resolve($env)
             ?? throw VaultException::missingKey($env, [$name], $this->keys->ignoredGenericKey($env), $this->keys->envelopeHint($env));

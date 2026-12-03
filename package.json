@@ -5,9 +5,11 @@
     "packages/vite-plugin-config-vault"
   ],
   "scripts": {
-    "test": "npm test --workspaces"
+    "test": "npm test --workspaces",
+    "test:editor": "node --test \"packages/config-vault-cli/tests/Browser/*.test.mjs\""
   },
   "devDependencies": {
+    "puppeteer-core": "^25.19.0",
     "vite": "^7.0.0"
   }
 }

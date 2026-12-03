@@ -11,7 +11,7 @@ class CheckCommand extends VaultCommand
 {
     #[\Override]
     protected $signature = 'vault:check {env? : Check only this environment (with --decrypt defaults to APP_ENV)}
-        {--decrypt : Also resolve the key and decrypt every entry that would be loaded (preflight before config:cache)}
+        {--decrypt : Also resolve the key and decrypt every effective and disabled entry (preflight before config:cache)}
         {--variant= : Variant for --decrypt (default: VAULT_VARIANT)}
         {--allow-ref=* : Name a public (VITE_*/MIX_*) entry may reference without being exported; keep in sync with the build (repeatable)}';
 
@@ -50,6 +50,10 @@ class CheckCommand extends VaultCommand
             $vault->assertLoadable($env, $variant);
             $this->noteKeyResolution($env);
             $count = count($vault->decrypt($env, $vault->entries($env, $variant), $this->resolver()));
+
+            foreach ($vault->layerPaths($env, $variant) as $path) {
+                $count += count($vault->decrypt($env, $vault->readDisabledLayer($path), $this->resolver()));
+            }
 
             $this->components->info(sprintf('Decrypted %d entries of "%s"%s.', $count, $env, $variant !== null ? sprintf(' (variant "%s")', $variant) : ''));
 

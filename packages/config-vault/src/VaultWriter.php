@@ -5,10 +5,15 @@ declare(strict_types=1);
 namespace KDuma\ConfigVault;
 
 use KDuma\ConfigVault\Layer\CommentText;
+use KDuma\ConfigVault\Layer\DisableKey;
+use KDuma\ConfigVault\Layer\EnableKey;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\SetComment;
+use KDuma\ConfigVault\Layer\SetDescription;
+use KDuma\ConfigVault\Layer\SetNote;
 use KDuma\ConfigVault\Layer\SetValue;
 use KDuma\ConfigVault\Layer\ValueMode;
+use KDuma\ConfigVault\Structure\VaultStructure;
 
 /**
  * Sets values in a layer file: name rules, plain vs. encrypted, overlap with other layers.
@@ -16,9 +21,11 @@ use KDuma\ConfigVault\Layer\ValueMode;
  */
 final readonly class VaultWriter
 {
+    /** @param  ?\Closure(string): void  $beforeRename  runs before replacing a layer (for testing rollback) */
     public function __construct(
         private Vault $vault,
         private VaultFileEditor $editor = new VaultFileEditor,
+        private ?\Closure $beforeRename = null,
     ) {}
 
     /**
@@ -105,6 +112,203 @@ final readonly class VaultWriter
         $this->editor->apply($path, [new SetComment($name, CommentText::prepare($comment))]);
 
         return $path;
+    }
+
+    /**
+     * Sets the shared description of a key in every layer file that defines it (also as a disabled definition), so the
+     * layers stay in sync (null or empty removes it). Values, layer notes and the other lines are not touched; no private
+     * key is needed. All files are checked before the first one is replaced.
+     *
+     * @return list<string> the layer files changed
+     *
+     * @throws VaultException when no layer defines the key or a layer that does cannot be edited
+     */
+    public function describe(string $name, ?string $description): array
+    {
+        $description = CommentText::description($description);
+        $rendered = [];
+        $found = false;
+
+        foreach ($this->layerFiles() as $path) {
+            $document = LayerDocument::read($path);
+
+            if (! array_any($document->groups(), static fn ($group): bool => array_any($group->blocks, static fn ($block): bool => $block->key === $name))) {
+                continue;
+            }
+            $found = true;
+            $content = $this->editor->renderEdits($path, [new SetDescription($name, $description)]);
+
+            if ($content !== $document->content()) {
+                $rendered[$path] = $content;
+            }
+        }
+
+        if (! $found) {
+            throw VaultException::invalidFile('vault', sprintf('%s is not defined in any layer', $name));
+        }
+
+        return $this->replace($rendered);
+    }
+
+    /**
+     * Sets the layer note (the trailing "# note", one line) of a key in one layer (null or empty removes it); the value,
+     * also a ciphertext, and the description are not touched and no private key is needed.
+     *
+     * @param  string  $layer  "default", an environment ("production") or a variant layer ("production.web")
+     * @return string the layer file
+     *
+     * @throws VaultException
+     */
+    public function note(string $layer, string $name, ?string $note): string
+    {
+        $parts = $layer === 'default' ? [] : explode('.', $layer);
+
+        if ($layer !== 'default' && (count($parts) > 2 || array_any($parts, static fn (string $part): bool => ! Vault::isValidName($part) || $part === 'default'))) {
+            throw VaultException::invalidName('layer', $layer);
+        }
+
+        $path = $layer === 'default' ? $this->vault->defaultPath() : $this->vault->layerPath($parts[0], $parts[1] ?? null);
+
+        if (! is_file($path)) {
+            throw VaultException::invalidFile(basename($path), 'the layer does not exist');
+        }
+
+        $this->editor->apply($path, [new SetNote($name, $note)]);
+
+        return $path;
+    }
+
+    /** @return list<string> */
+    private function layerFiles(): array
+    {
+        return VaultStructure::layerPaths($this->vault);
+    }
+
+    /**
+     * @param  array<string, string>  $rendered  path => content
+     * @return list<string> the files written
+     */
+    private function replace(array $rendered): array
+    {
+        $staged = [];
+        $written = [];
+
+        try {
+            foreach ($rendered as $path => $content) {
+                $staged[$path] = AtomicFile::stage($path, $content);
+            }
+
+            foreach ($staged as $path => $tmp) {
+                AtomicFile::commit($tmp, $path);
+                unset($staged[$path]);
+                $written[] = $path;
+            }
+        } finally {
+            array_map(AtomicFile::discard(...), $staged);
+        }
+
+        return $written;
+    }
+
+    /** @return list<string> files changed */
+    public function disable(string $env, string $name, ?string $variant = null, bool $everywhere = false): array
+    {
+        return $this->toggle($env, $name, $variant, $everywhere, new DisableKey($name));
+    }
+
+    /** @return list<string> files changed */
+    public function enable(string $env, string $name, ?string $variant = null, bool $everywhere = false): array
+    {
+        return $this->toggle($env, $name, $variant, $everywhere, new EnableKey($name));
+    }
+
+    /** @return list<string> files changed */
+    private function toggle(string $env, string $name, ?string $variant, bool $everywhere, DisableKey|EnableKey $edit): array
+    {
+        if (! Vault::isValidVariableName($name)) {
+            throw VaultException::invalidName('key', $name);
+        }
+
+        if (($everywhere && $variant !== null) || ($env === 'default' && ($variant !== null || $everywhere))) {
+            throw new VaultException('Vault: choose a single layer or all layers of an environment.');
+        }
+
+        if ($env !== 'default' && ! $this->vault->isKnownEnvironment($env)) {
+            throw VaultException::unknownEnvironment($env);
+        }
+
+        $paths = $everywhere
+            ? $this->vault->environmentLayerPaths($env)
+            : [$env === 'default' ? $this->vault->defaultPath() : $this->vault->layerPath($env, $variant)];
+        $rendered = [];
+        $originals = [];
+
+        foreach ($paths as $path) {
+            if (is_link($path)) {
+                throw VaultException::invalidFile(basename($path), 'it is a symbolic link; edit it by hand');
+            }
+
+            $source = $edit instanceof EnableKey ? $this->vault->readDisabledLayer($path) : ($everywhere ? $this->vault->readLayer($path) : []);
+
+            if ($everywhere && ! isset($source[$name])) {
+                continue;
+            }
+
+            $originals[$path] = LayerDocument::read($path)->content();
+            $rendered[$path] = $this->editor->renderEdits($path, [$edit]);
+        }
+
+        if ($rendered === []) {
+            throw new VaultException(sprintf('Vault: no matching definitions of %s in %s.', $name, $env));
+        }
+
+        $staged = [];
+        $replaced = [];
+
+        try {
+            foreach ($rendered as $path => $contents) {
+                $staged[$path] = AtomicFile::stage($path, $contents);
+            }
+
+            foreach ($staged as $path => $temporary) {
+                ($this->beforeRename)?->__invoke($path);
+                if (is_link($path) || LayerDocument::read($path)->content() !== $originals[$path]) {
+                    throw VaultException::invalidFile(basename($path), 'it changed during the edit');
+                }
+
+                AtomicFile::commit($temporary, $path);
+                unset($staged[$path]);
+                $replaced[] = $path;
+            }
+        } catch (\Throwable $e) {
+            $restoreFailed = false;
+
+            foreach (array_reverse($replaced) as $path) {
+                try {
+                    if (is_link($path) || LayerDocument::read($path)->content() !== $rendered[$path]) {
+                        $restoreFailed = true;
+
+                        continue;
+                    }
+
+                    AtomicFile::write($path, $originals[$path]);
+                } catch (VaultException) {
+                    $restoreFailed = true;
+                }
+            }
+
+            if ($restoreFailed) {
+                throw new VaultException('Vault: the edit failed and some layers could not be restored; check the vault files.');
+            }
+
+            throw $e;
+        } finally {
+            foreach ($staged as $temporary) {
+                AtomicFile::discard($temporary);
+            }
+        }
+
+        return array_keys($rendered);
     }
 
     /**

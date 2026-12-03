@@ -5,19 +5,25 @@ declare(strict_types=1);
 namespace App\Editor;
 
 use KDuma\ConfigVault\Layer\CommentText;
+use KDuma\ConfigVault\Layout\Layout;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 
 /**
  * The validated, typed form of the JSON "changes" of a request. Nothing is encrypted or written here.
  * To add an operation add it to OPERATIONS, a case in parseOne() and a matching edit in SavePlan.
- * Operations: set, remove, comment (text or null to remove, public text, any column), add-section, remove-section.
+ * Operations: set, remove, comment (the layer note: one line of public text or null to remove, any column), add-section, remove-section,
+ * disable/enable/remove-disabled/convert-commented, and layout (the structure document, validated by Layout::parse and written into every layer).
  *
  * @implements \IteratorAggregate<int, Change>
  */
 final readonly class ChangeSet implements \Countable, \IteratorAggregate
 {
     private const array OPERATIONS = [
+        Change::DISABLE => ['op', 'column', 'name'],
+        Change::ENABLE => ['op', 'column', 'name'],
+        Change::REMOVE_DISABLED => ['op', 'column', 'name'],
+        Change::CONVERT_COMMENTED => ['op', 'column', 'name'],
         Change::SET => ['op', 'column', 'name', 'value', 'mode', 'section', 'after'],
         Change::REMOVE => ['op', 'column', 'name'],
         Change::COMMENT => ['op', 'column', 'name', 'comment'],
@@ -28,7 +34,7 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
     private const array MODES = [Change::LITERAL, Change::EXPRESSION, Change::SECRET];
 
     /** @param  list<Change>  $changes */
-    private function __construct(private array $changes) {}
+    private function __construct(private array $changes, private ?Layout $layout) {}
 
     /**
      * @throws VaultException with a message that never contains a value
@@ -46,11 +52,26 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
         $columns = self::columns($vault);
         $changes = [];
 
+        $layout = null;
+
         foreach ($raw as $index => $item) {
+            if (is_array($item) && ($item['op'] ?? null) === 'layout') {
+                if ($layout !== null || array_diff(array_keys($item), ['op', 'document']) !== []) {
+                    throw new VaultException('Vault: expected one layout operation with a document.');
+                }
+
+                $layout = Layout::parse($item['document'] ?? null);
+                if ($layout->reason !== null) {
+                    throw new VaultException('Vault: '.$layout->reason);
+                }
+
+                continue;
+            }
+
             $changes[] = self::parseOne($item, $index + 1, $columns, $vault);
         }
 
-        return new self($changes);
+        return new self($changes, $layout);
     }
 
     /** @return list<Change> */
@@ -59,9 +80,14 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
         return $this->changes;
     }
 
+    public function layout(): ?Layout
+    {
+        return $this->layout;
+    }
+
     public function count(): int
     {
-        return count($this->changes);
+        return count($this->changes) + (int) ($this->layout !== null);
     }
 
     public function getIterator(): \ArrayIterator
@@ -120,6 +146,10 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
             return new Change($op, $column, basename($path), $path, $env, (string) $name, before: $before);
         }
 
+        if (in_array($op, [Change::DISABLE, Change::ENABLE, Change::REMOVE_DISABLED, Change::CONVERT_COMMENTED], true)) {
+            return new Change($op, $column, basename($path), $path, $env, (string) $name);
+        }
+
         if ($op !== Change::COMMENT) { // a comment never touches the value
             self::assertEditable($vault, $path, (string) $name, $where);
         }
@@ -130,13 +160,17 @@ final readonly class ChangeSet implements \Countable, \IteratorAggregate
 
         if ($op === Change::COMMENT) {
             if (! array_key_exists('comment', $item) || $item['comment'] !== null && ! is_string($item['comment'])) {
-                throw new VaultException(sprintf('Vault: %s needs a string or null "comment".', $where));
+                throw new VaultException(sprintf('Vault: %s needs a string or null "comment" (the layer note).', $where));
             }
 
             try {
                 $comment = CommentText::prepare($item['comment']);
+
+                if ($comment !== null && str_contains($comment, "\n")) {
+                    throw new VaultException('Vault: a layer note must be a single line.');
+                }
             } catch (VaultException $e) {
-                throw new VaultException(sprintf('Vault: %s has an invalid comment: %s', $where, preg_replace('/^Vault: /', '', $e->getMessage())));
+                throw new VaultException(sprintf('Vault: %s has an invalid layer note: %s', $where, preg_replace('/^Vault: /', '', $e->getMessage())));
             }
 
             return new Change($op, $column, basename($path), $path, $env, (string) $name, comment: $comment);
