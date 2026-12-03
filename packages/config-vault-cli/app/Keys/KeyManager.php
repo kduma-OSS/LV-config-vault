@@ -20,10 +20,12 @@ use Symfony\Component\Process\Process;
  */
 final readonly class KeyManager
 {
+    /** @param  (\Closure(): void)|null  $beforeLock */
     public function __construct(
         private Vault $vault,
         private KeyResolver $keys,
         private VaultFileEditor $editor = new VaultFileEditor,
+        private ?\Closure $beforeLock = null,
     ) {}
 
     /**
@@ -37,22 +39,23 @@ final readonly class KeyManager
     public function generate(string $env, bool $rotate = false, bool $force = false, array $ageRecipients = [], ?\Closure $confirmOverwrite = null, ?Recipients $managed = null): ?KeyResult
     {
         $vault = $this->vault;
+        $state = $this->keyState($env);
 
         if ($managed !== null) {
             $ageRecipients = $managed->values();
         } else {
-            $this->assertUnmanaged($env);
+            $this->assertUnmanaged($env, $state['manifest'] !== null);
         }
 
-        $publicPath = $vault->publicKeyPath($env);
-        $exists = is_file($publicPath);
+        $exists = $state['public'] !== null;
+        $hadOldKey = $state['private'] !== null;
         $age = null;
 
         if ($ageRecipients !== []) {
             $age = $this->requireAge($ageRecipients);
         }
 
-        if (($rotate || $force) && $ageRecipients === [] && is_file($vault->directory().'/'.$env.'.decrypt.key.age')) {
+        if (($rotate || $force) && $ageRecipients === [] && $state['envelope'] !== null) {
             throw new VaultException(sprintf('%s.decrypt.key.age would keep the old key. Pass --wrap-age again (same recipients) or delete it first.', $env));
         }
 
@@ -62,7 +65,7 @@ final readonly class KeyManager
 
         if ($exists && ! $rotate) {
             if (! $force) {
-                throw new VaultException(sprintf('%s already exists. Use --rotate to re-encrypt with a new key (safe), or --force to overwrite.', basename($publicPath)));
+                throw new VaultException(sprintf('%s.public.key already exists. Use --rotate to re-encrypt with a new key (safe), or --force to overwrite.', $env));
             }
 
             if ($confirmOverwrite !== null && ! $confirmOverwrite()) {
@@ -71,7 +74,7 @@ final readonly class KeyManager
         }
 
         if ($age !== null && ! $exists) {
-            $this->assertNoShadowingKey($env);
+            $this->assertNoPlainKey($env, $hadOldKey);
         }
 
         if ($rotate) {
@@ -81,15 +84,47 @@ final readonly class KeyManager
         }
 
         $vault->ensureGitignore(); // before any private key lands in the directory, and before the lock file is created
+        ($this->beforeLock)?->__invoke();
         $lock = VaultLock::acquire($vault->directory());
 
         try {
-            $this->assertManifestUnchanged($env, $managed, $exists);
+            if ($this->keyState($env) !== $state) {
+                throw new VaultException(sprintf('Vault: key files for "%s" changed by another process; nothing was written, run the command again.', $env));
+            }
 
-            return $this->write($env, $rotate, $exists, $ageRecipients, $age, $managed);
+            $this->assertManagedManifest($env, $managed, $exists, $state['manifest']);
+
+            return $this->write($env, $rotate, $exists, $ageRecipients, $age, $managed, $hadOldKey);
         } finally {
             $lock->release();
         }
+    }
+
+    /** @return array{public: ?string, private: ?string, envelope: ?string, manifest: ?string} */
+    private function keyState(string $env): array
+    {
+        $vault = $this->vault;
+        $decryptPath = $vault->directory().'/'.$env.'.decrypt.key';
+
+        return [
+            'public' => $this->fileSha256($vault->publicKeyPath($env)),
+            'private' => $this->fileSha256($decryptPath),
+            'envelope' => $this->fileSha256($decryptPath.'.age'),
+            'manifest' => $this->fileSha256($vault->recipientsPath($env)),
+        ];
+    }
+
+    private function fileSha256(string $path): ?string
+    {
+        clearstatcache(true, $path);
+
+        if (! is_file($path)) {
+            return null;
+        }
+
+        $hash = @hash_file('sha256', $path);
+
+        return $hash !== false ? $hash : throw VaultException::invalidFile(basename($path), 'cannot read the file');
     }
 
     /**
@@ -101,29 +136,30 @@ final readonly class KeyManager
      */
     public function assertNoShadowingKey(string $env): void
     {
-        if (is_file($this->vault->directory().'/'.$env.'.decrypt.key')) {
+        $this->assertNoPlainKey($env, is_file($this->vault->directory().'/'.$env.'.decrypt.key'));
+    }
+
+    private function assertNoPlainKey(string $env, bool $exists): void
+    {
+        if ($exists) {
             throw new VaultException(sprintf('Vault: vault/%s.decrypt.key exists without %s.public.key; the new key pair would be shadowed by it, and deleting it could lose the key of existing values. Restore %s.public.key, or delete vault/%s.decrypt.key if it is no longer needed, then run the command again.', $env, $env, $env, $env));
         }
     }
 
     /**
-     * Under the lock: the manifest is the file the plan was made against (it may have changed during a prompt or a
-     * confirmation), and when an existing key is replaced it is consistent with its envelope (nothing was edited behind our back).
+     * Under the lock, verify the caller's manifest against the file and check its envelope before replacing an existing key.
      */
-    private function assertManifestUnchanged(string $env, ?Recipients $managed, bool $exists): void
+    private function assertManagedManifest(string $env, ?Recipients $managed, bool $exists, ?string $manifestSha256): void
     {
         if ($managed === null) {
             return;
         }
 
-        $path = $this->vault->recipientsPath($env);
-        $now = is_file($path) ? hash('sha256', (string) file_get_contents($path)) : null;
-
-        if ($now !== $managed->fileSha256()) {
+        if ($manifestSha256 !== $managed->fileSha256()) {
             throw new VaultException(sprintf('Vault: vault/%s.recipients.json changed while the command was running; nothing was written, run it again.', $env));
         }
 
-        if ($exists && $now !== null && ($problem = Recipients::consistencyProblem($env, Recipients::read($path), $this->vault->directory().'/'.$env.'.decrypt.key.age')) !== null) {
+        if ($exists && $manifestSha256 !== null && ($problem = Recipients::consistencyProblem($env, Recipients::read($this->vault->recipientsPath($env)), $this->vault->directory().'/'.$env.'.decrypt.key.age')) !== null) {
             throw new VaultException($problem.' Nothing was written.');
         }
     }
@@ -131,7 +167,7 @@ final readonly class KeyManager
     /**
      * @param  list<string>  $ageRecipients
      */
-    private function write(string $env, bool $rotate, bool $exists, array $ageRecipients, ?string $age, ?Recipients $managed): KeyResult
+    private function write(string $env, bool $rotate, bool $exists, array $ageRecipients, ?string $age, ?Recipients $managed, bool $hadOldKey): KeyResult
     {
         $vault = $this->vault;
         $publicPath = $vault->publicKeyPath($env);
@@ -151,10 +187,15 @@ final readonly class KeyManager
         ];
 
         $backup = $decryptPath.'.bak';
-        $hadOldKey = is_file($decryptPath);
 
         if ($hadOldKey) {
-            AtomicFile::write($backup, (string) file_get_contents($decryptPath), 0600);
+            $oldKey = @file_get_contents($decryptPath);
+
+            if ($oldKey === false) {
+                throw VaultException::invalidFile(basename($decryptPath), 'cannot read the file');
+            }
+
+            AtomicFile::write($backup, $oldKey, 0600);
         }
 
         try {
@@ -167,7 +208,7 @@ final readonly class KeyManager
 
         $removedStaleKey = false;
 
-        if ($wrapped !== null && $exists && is_file($decryptPath)) {
+        if ($wrapped !== null && $exists && $hadOldKey) {
             unlink($decryptPath);
             $removedStaleKey = true;
         }
@@ -190,7 +231,7 @@ final readonly class KeyManager
      */
     public function rewrap(string $env, array $ageRecipients, KeyResolver $keys): WrappedKey
     {
-        $this->assertUnmanaged($env);
+        $this->assertUnmanaged($env, is_file($this->vault->recipientsPath($env)));
         $pair = $this->resolveKey($env, $ageRecipients, $keys); // may wait for a PIN or touch: not under the lock
         $this->vault->ensureGitignore();
         $lock = VaultLock::acquire($this->vault->directory());
@@ -248,9 +289,9 @@ final readonly class KeyManager
         return $wrapped;
     }
 
-    private function assertUnmanaged(string $env): void
+    private function assertUnmanaged(string $env, bool $manifestExists): void
     {
-        if (is_file($this->vault->recipientsPath($env))) {
+        if ($manifestExists) {
             throw new VaultException(sprintf('Vault: vault/%s.recipients.json exists, so the recipients of "%s" are managed: change them with `config-vault access` (AccessManager), rotate with the manifest.', $env, $env));
         }
     }

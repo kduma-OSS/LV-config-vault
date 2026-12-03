@@ -81,8 +81,26 @@ it('refuses to rotate a managed environment when the manifest changed while the 
     });
 
     expect(fn () => (new KeyManager(new Vault($this->dir), $keys))->generate('staging', rotate: true, managed: $managed))
-        ->toThrow(VaultException::class, 'changed while the command was running')
+        ->toThrow(VaultException::class, 'changed by another process; nothing was written')
         ->and([file_get_contents($this->dir.'/staging.env'), file_get_contents($this->dir.'/staging.public.key'), file_get_contents($this->dir.'/staging.decrypt.key.age')])->toBe($before);
+});
+
+it('refuses to overwrite with a managed manifest that was already stale when generation started', function (): void {
+    $envelope = "-----BEGIN AGE ENCRYPTED FILE-----\nseed\n";
+    $path = $this->dir.'/staging.recipients.json';
+    file_put_contents($this->dir.'/staging.decrypt.key.age', $envelope);
+    file_put_contents($path, RecipientsEditor::render(Recipients::fromMap(['alice' => 'age1aaa']), $envelope));
+    $managed = Recipients::read($path);
+    $updated = RecipientsEditor::render(Recipients::fromMap(['bob' => 'age1bbb']), $envelope);
+    file_put_contents($path, $updated);
+
+    $manager = new KeyManager(new Vault($this->dir), new KeyResolver($this->dir));
+
+    expect(fn () => $manager->generate('staging', force: true, managed: $managed))
+        ->toThrow(VaultException::class, 'changed while the command was running')
+        ->and(file_get_contents($path))->toBe($updated)
+        ->and(file_get_contents($this->dir.'/staging.decrypt.key.age'))->toBe($envelope)
+        ->and(file_get_contents($this->dir.'/staging.public.key'))->toBe($this->pair->publicKey()."\n");
 });
 
 it('refuses to rotate a managed environment whose list was edited without a re-wrap', function (): void {
