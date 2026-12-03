@@ -11,7 +11,7 @@ name: Release
 # the registry needs a credential with the `publish` role and a `gh` secret that trusts this repository
 # (ref refs/tags/*, workflow .github/workflows/release.yml).
 #
-# config-vault-cli-phar builds and smoke tests the PHAR and Composer zip. The Composer package and native binaries are published
+# config-vault-cli-phar builds and smoke tests the PHAR and Composer zip. The Composer package and generic CLI assets are published
 # independently to the registry. config-vault-cli-release waits for the Composer publish and all five native binary smoke tests,
 # then attaches the PHAR, five binaries and SHA256SUMS to the GitHub Release. "Re-run failed jobs" reuses the same artifacts.
 #
@@ -269,20 +269,20 @@ jobs:
           ../bin/release-notes "$TAG"
           gh release upload "$TAG" --clobber "${assets[@]}" SHA256SUMS
 
-  # One generic package kduma/config-vault-cli in the registry, a version with the five binaries and SHA256SUMS. Labels apply per
-  # call, so there is one call per file; sreg appends files to the version within the registry's append window. skip-existing makes
-  # a re-run of a half-finished publish succeed (the 409 file_exists of an already published file exits 0). Nothing is published
-  # unless all five binaries were built and passed the smoke test (needs).
-  # SHA256SUMS is published first, so it exists as soon as the version does. A half-finished publish is completed by "Re-run failed
-  # jobs" only within the registry's APPEND_WINDOW_HOURS (24 h by default): that re-run reuses this run's artifacts, so the bytes
-  # match SHA256SUMS. A full "Re-run all jobs" rebuilds the binaries and must not be used after a partial publish.
+  # Publish the PHAR and SHA256SUMS together, then append each native binary with its platform labels.
+  # All five native binaries must pass smoke tests before publishing. "Re-run failed jobs" reuses the original
+  # artifacts and can finish a partial publish within APPEND_WINDOW_HOURS (24 h by default).
   config-vault-cli-binary-publish:
-    needs: [tag, config-vault-cli-binary]
+    needs: [tag, config-vault-cli-phar, config-vault-cli-binary]
     runs-on: ubuntu-latest
     permissions:
       id-token: write
       contents: read
     steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: config-vault-phar
+          path: phar
       - uses: actions/download-artifact@v4
         with:
           pattern: config-vault-binary-*
@@ -292,7 +292,9 @@ jobs:
         working-directory: binaries
         run: |
           test "$(find . -type f | wc -l)" -eq 5
-          sha256sum -- config-vault-* | LC_ALL=C sort -k2 > SHA256SUMS
+          cp -- ../phar/config-vault config-vault.phar
+          export LC_ALL=C
+          sha256sum -- config-vault.phar config-vault-* > SHA256SUMS
           cat SHA256SUMS
       - name: Normalise the registry URL
         id: registry
@@ -305,7 +307,9 @@ jobs:
           registry: ${{ steps.registry.outputs.url }}
           package: kduma/config-vault-cli
           version: ${{ needs.tag.outputs.version }}
-          generic-files: binaries/SHA256SUMS
+          generic-files: |
+            binaries/SHA256SUMS
+            binaries/config-vault.phar
           skip-existing: true
       - uses: kduma-OSS/serverless-registry-action/publish@v1
         with:

@@ -24,11 +24,19 @@ composer require --dev kduma/config-vault-cli      # per project: vendor/bin/con
 composer global require kduma/config-vault-cli     # for all projects: ~/.composer/vendor/bin (or ~/.config/composer/vendor/bin) on PATH
 ```
 
+### Direct PHAR download
+
+Download `config-vault.phar` and `SHA256SUMS` from the same CLI release. The public generic mirror serves both at
+`https://oss-registry.duma.dev/generic/kduma%2Fconfig-vault-cli/<version>/<file>` for releases with the PHAR. You can also
+download them from [GitHub Releases](https://github.com/kduma-OSS/LV-config-vault/releases). Verify the checksum before running
+`php config-vault.phar --version`.
+
 ### Standalone binary (no PHP)
 
 Native binaries for Linux (x86_64, aarch64), macOS (x86_64, arm64) and Windows (x86_64) need no PHP. Each one is PHP 8.5 (static-php-cli, `micro.sfx`) with the same
 PHAR appended, so it behaves like the PHAR and `config-vault --version` reports the same version. They are the generic package `kduma/config-vault-cli`
-(same version as the Composer package, tag `vX.Y.Z-config-vault-cli`): one file per platform, labelled `os` and `arch` (the `uname -m` names; Windows is `x86_64`), and `SHA256SUMS`.
+(same version as the Composer package, tag `vX.Y.Z-config-vault-cli`). Each native file is labelled `os` and `arch` (the `uname -m` names; Windows is `x86_64`).
+The package also includes `SHA256SUMS` and the platform-independent PHAR in releases that publish it.
 
 | File | `os` | `arch` |
 | --- | --- | --- |
