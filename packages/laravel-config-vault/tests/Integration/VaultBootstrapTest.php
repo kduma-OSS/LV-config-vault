@@ -234,17 +234,7 @@ it('takes the command after a separate --env value', function (): void {
         ->and(($this->runs)())->toBe(0);
 });
 
-it('loads plain entries only, without looking for a key, for commands that never decrypt', function (array $argv): void {
-    ($this->setEnv)('VAULT_DECRYPTION_KEY', null);
-    ($this->setEnv)('VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST', $this->countingCommand);
-    $_SERVER['argv'] = $argv;
-
-    ($this->bootstrap)();
-
-    expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello')
-        ->and(Env::get('VAULT_TEST_SECRET'))->toBeNull()
-        ->and(($this->runs)())->toBe(0);
-})->with([
+dataset('soft commands', [
     'package:discover' => [['artisan', 'package:discover', '--ansi']],
     'config:clear' => [['artisan', 'config:clear']],
     'optimize:clear' => [['artisan', 'optimize:clear']],
@@ -255,6 +245,61 @@ it('loads plain entries only, without looking for a key, for commands that never
     '--help' => [['artisan', 'migrate', '--help']],
     '-h' => [['artisan', 'about', '-h']],
 ]);
+
+it('loads plain entries only, without a key from a source that never prompts, for commands that never fail on a key', function (array $argv): void {
+    ($this->setEnv)('VAULT_DECRYPTION_KEY', null);
+    ($this->setEnv)('VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST', $this->countingCommand);
+    $_SERVER['argv'] = $argv;
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello')
+        ->and(Env::get('VAULT_TEST_SECRET'))->toBeNull()
+        ->and(($this->runs)())->toBe(0);
+})->with('soft commands');
+
+it('decrypts for soft commands with VAULT_DECRYPTION_KEY', function (array $argv): void {
+    $_SERVER['argv'] = $argv;
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello')->and(Env::get('VAULT_TEST_SECRET'))->toBe('s3cret');
+})->with('soft commands');
+
+it('decrypts for soft commands with VAULT_DECRYPTION_KEY_{ENV} or vault/{env}.decrypt.key', function (string $source): void {
+    ($this->setEnv)('VAULT_DECRYPTION_KEY', null);
+    $_SERVER['argv'] = ['artisan', 'package:discover'];
+
+    if ($source === 'env') {
+        ($this->setEnv)('VAULT_DECRYPTION_KEY_VAULTTEST', $this->pair->secretKey());
+    } else {
+        file_put_contents($this->base.'/vault/vaulttest.decrypt.key', $this->pair->secretKey()."\n");
+    }
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello')->and(Env::get('VAULT_TEST_SECRET'))->toBe('s3cret');
+})->with(['env' => ['env'], 'file' => ['file']]);
+
+it('never runs a key command for soft commands, even next to a generic key', function (): void {
+    ($this->setEnv)('VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST', $this->countingCommand);
+    $_SERVER['argv'] = ['artisan', 'package:discover'];
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello')
+        ->and(Env::get('VAULT_TEST_SECRET'))->toBeNull()
+        ->and(($this->runs)())->toBe(0);
+});
+
+it('does not decrypt for soft commands with VAULT_SKIP_ENCRYPTED, key or not', function (): void {
+    ($this->setEnv)('VAULT_SKIP_ENCRYPTED', '1');
+    $_SERVER['argv'] = ['artisan', 'package:discover'];
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello')->and(Env::get('VAULT_TEST_SECRET'))->toBeNull();
+});
 
 it('still resolves the key for other commands, abbreviations and about included', function (array $argv): void {
     ($this->setEnv)('VAULT_DECRYPTION_KEY', null);
@@ -450,6 +495,39 @@ it('keeps soft commands working without an environment, with an unknown one or w
     'config:clear missing variant' => [['APP_ENV' => 'vaulttest', 'VAULT_VARIANT' => 'web'], ['config:clear']],
     '--help' => [[], ['migrate', '--help']],
 ]);
+
+it('warns and loads plain values on soft commands when the key does not match, while other commands fail', function (): void {
+    file_put_contents($this->base.'/vault/vaulttest.public.key', $this->pair->publicKey()."\n");
+    $env = ['APP_ENV' => 'vaulttest', 'VAULT_DECRYPTION_KEY_VAULTTEST' => KeyPair::generate()->secretKey()];
+
+    $soft = vaultBootProbe($this->base, $env, ['package:discover']);
+
+    expect($soft->getExitCode())->toBe(0, $soft->getErrorOutput())
+        ->and($soft->getOutput())->toBe('plain=hello')
+        ->and($soft->getErrorOutput())->toContain('[config-vault]')->toContain('Encrypted values are not loaded.')
+        ->and($soft->getErrorOutput())->not->toContain('s3cret');
+
+    $normal = vaultBootProbe($this->base, $env, ['about']);
+
+    expect($normal->getExitCode())->toBe(1)->and($normal->getErrorOutput())->toContain('The config vault cannot be loaded!');
+});
+
+it('warns and loads plain values on soft commands when decryption fails during the load, while other commands fail', function (): void {
+    // the key matches the public key, but the value was sealed for another pair: only the load notices
+    $other = KeyPair::generate();
+    file_put_contents($this->base.'/vault/vaulttest.public.key', $other->publicKey()."\n");
+    $env = ['APP_ENV' => 'vaulttest', 'VAULT_DECRYPTION_KEY' => $other->secretKey(), 'PROBE_NAMES' => 'VAULT_TEST_SECRET'];
+
+    $soft = vaultBootProbe($this->base, $env, ['package:discover']);
+
+    expect($soft->getExitCode())->toBe(0, $soft->getErrorOutput())
+        ->and($soft->getOutput())->toBe('plain=hello;VAULT_TEST_SECRET=-,-')
+        ->and($soft->getErrorOutput())->toContain('[config-vault]')->toContain('Encrypted values are not loaded.');
+
+    $normal = vaultBootProbe($this->base, $env, ['about']);
+
+    expect($normal->getExitCode())->toBe(1)->and($normal->getErrorOutput())->toContain('The config vault cannot be loaded!');
+});
 
 it('never loads the vault for artisan test and dusk', function (array $argv): void {
     ($this->setEnv)('VAULT_DECRYPTION_KEY', null);

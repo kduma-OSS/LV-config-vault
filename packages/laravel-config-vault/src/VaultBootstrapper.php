@@ -24,7 +24,10 @@ use Symfony\Component\Console\Output\OutputInterface;
  */
 final class VaultBootstrapper
 {
-    /** Commands that never need decrypted values and must work without a key (and must not ask for it at boot). */
+    /**
+     * Commands that must work without a key and never ask for one at boot. They decrypt only with a key from a source
+     * that never prompts (the environment, vault/{env}.decrypt.key); a key that does not work is a warning, not a failure.
+     */
     private const array SOFT_COMMANDS = ['config:clear', 'optimize:clear', 'vendor:publish', 'package:discover', 'list', 'help'];
 
     /**
@@ -149,9 +152,24 @@ final class VaultBootstrapper
                 return;
             }
 
-            $keys = $soft || self::truthy('VAULT_SKIP_ENCRYPTED') ? null : $app->make(KeyResolver::class);
+            $keys = match (true) {
+                self::truthy('VAULT_SKIP_ENCRYPTED') => null,
+                $soft => self::softKeys($app->make(KeyResolver::class), $env, $console),
+                default => $app->make(KeyResolver::class),
+            };
 
-            $loaded = (new VaultLoader($vault, Env::getRepository(), $keys))->load($env, $variant);
+            try {
+                $loaded = (new VaultLoader($vault, Env::getRepository(), $keys))->load($env, $variant);
+            } catch (VaultException $e) {
+                if (! $soft || $keys === null) {
+                    throw $e;
+                }
+
+                // Decryption precedes any write to the repository, so nothing is half-loaded: redo it with plain values only.
+                self::warn($e->getMessage().' Encrypted values are not loaded.', $console);
+                $loaded = (new VaultLoader($vault, Env::getRepository(), null))->load($env, $variant);
+            }
+
             self::$loadedNames = array_values(array_unique([...self::$loadedNames, ...$loaded]));
 
             if (($names = self::loadedNames()) !== []) {
@@ -159,6 +177,25 @@ final class VaultBootstrapper
             }
         } catch (VaultException $e) {
             self::writeErrorAndDie($e);
+        }
+    }
+
+    /**
+     * The resolver for a soft command, or null (plain values only): a key from a source that may prompt (a key command)
+     * is never used, a missing key is silent, a key that does not work is a warning.
+     */
+    private static function softKeys(KeyResolver $keys, string $env, bool $console): ?KeyResolver
+    {
+        if ($keys->mayPrompt($env)) {
+            return null;
+        }
+
+        try {
+            return $keys->resolve($env) !== null ? $keys : null; // memoized: the loader does not resolve again
+        } catch (VaultException $e) {
+            self::warn($e->getMessage().' Encrypted values are not loaded.', $console);
+
+            return null;
         }
     }
 
