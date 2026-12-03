@@ -32,6 +32,19 @@ Read the complete destination list before confirming. Commit the resulting `vaul
 
 For an unmanaged environment, you can also use `keys --rewrap` with one `--wrap-age` per recipient. Supply the entire desired list, including a recovery identity, each time.
 
+When the environment is signed, changing its recipients or rewrapping its managed envelope can make `vault/production.sig` stale. Review the changes and [sign the environment again](../sign-a-vault/index.md) before committing the updated files.
+
+## Manage access to the signing key
+
+Use `signing.key` in place of the environment name to manage the signing key's own recipients. Set `SIGNER_RECIPIENT` and `BACKUP_SIGNER_RECIPIENT` to public age recipients for your authorized signers.
+
+```bash
+config-vault access init signing.key "signer=$SIGNER_RECIPIENT" "backup=$BACKUP_SIGNER_RECIPIENT"
+config-vault access list signing.key
+```
+
+Review the complete list at the prompt. Commit `vault/signing.key.age`, `vault/signing.key.recipients.json`, and its separate signature `vault/signing.key.recipients.signature` together. With `VAULT_SIGNING_PUBLIC_KEYS` set, `access list signing.key` also checks that recipient-list signature against the trusted keys.
+
 ## Verify access
 
 After receiving the updated vault, the teammate should run `config-vault check production --decrypt` using their own identity. With a YubiKey, follow its PIN and touch prompts if required. A successful check confirms the CLI can use a private key that matches the vault. Check on a machine with only the intended identity available to confirm the envelope path specifically.

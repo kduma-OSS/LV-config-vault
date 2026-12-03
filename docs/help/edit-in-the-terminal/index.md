@@ -26,4 +26,12 @@ config-vault tui
 
 The mouse is enabled by default. Press `M` to toggle it, or start with `--no-mouse`. Enlarge the terminal to at least 40 columns by 10 rows if it shows **Terminal too small**.
 
+## Sign after saving
+
+When signing is configured, a save that changes the loaded configuration can prompt **Sign now?**. Confirm to sign the environments changed by the save, or decline and press uppercase `V` later with no edits pending.
+
+![The terminal UI asks whether to sign the environment after saving a changed value.](sign-after-save.png)
+
+If the editor reports unverified changes or lists environments changed outside this session, review `git diff -- vault/` before confirming. Follow any key unlock prompts and commit the updated `.sig` files with the vault changes. See [Sign a vault](../sign-a-vault/index.md) for signing key setup. Use `--no-sign` to open the terminal editor with signing disabled.
+
 To reveal a single secret when you have the private key, start with `config-vault tui --reveal` and use the encrypted cell's reveal action. Use the source cell for inherited values. See the [terminal UI reference](../../../packages/config-vault-cli/README.md#terminal-ui) for all shortcuts and reveal behavior.

@@ -39,4 +39,8 @@ Use `import.meta.env.VITE_APP_TITLE` in your frontend. Set `VAULT_VARIANT` for a
 
 Environment variables and Vite dotenv files can override vault values. Vite expands its own dotenv values separately, so inspect those overrides and their references before publishing a build. The plugin reports overrides for names it handles outside Vite's own exposed prefixes. If the build fails, rerun the strict export for the same environment and variant and follow its error message.
 
+## Require a verified vault in the build
+
+For [signed vaults](../sign-a-vault/index.md), supply `VAULT_SIGNING_PUBLIC_KEYS` and `VAULT_SIGNATURE_MODE=enforce` in the build process environment from trusted CI settings. Vite then passes `--require-signature` to Artisan, and the export fails if the signature cannot be verified. Set `requireSignature: true` in the plugin to request the same check regardless of the mode. Use a Laravel Config Vault package that supports `--require-signature`.
+
 [Vite plugin options and precedence](../../../packages/vite-plugin-config-vault/README.md#usage)

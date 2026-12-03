@@ -20,6 +20,7 @@ Config Vault keeps configuration beside your code. Teammates can use an environm
 ## Keys and access
 
 - [Give teammates access with age or YubiKey](manage-access/index.md) and keep a recovery identity.
+- [Sign a vault](sign-a-vault/index.md) to verify environment manifests in CI and production.
 - [Rotate keys and recover access](rotate-keys/index.md) when a device is lost, a key is compromised, or an envelope needs repair.
 
 ## PHP, Laravel and Vite

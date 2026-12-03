@@ -33,6 +33,14 @@ If the editor reports differences across layers, review them and choose **Synchr
 
 ![The Preview dialog showing the dev.worker layer diff and the Save button.](preview.png)
 
+## Sign after saving
+
+When signing is configured and your save changes the loaded configuration, the editor lists the environments that need a new signature. Review the selection and choose **Sign now**, or choose **Later** and use **Sign** in the signature banner after saving or discarding any pending edits.
+
+![The signing dialog lists the environment changed by the save and offers Sign now or Later.](sign-after-save.png)
+
+Review `git diff -- vault/` before signing changes made outside the current session or when the editor shows **unverified**. Use a configured signing key and follow any unlock prompts. Commit the updated `.sig` files with the vault changes. See [Sign a vault](../sign-a-vault/index.md) to configure the key and verification. Use `--no-sign` to open the editor with signing disabled.
+
 ## Download CSV or reveal one secret
 
 Open the editor menu and choose **Export CSV** to download `vault.csv`. It contains the matrix, plain values, layer notes, and encrypted-entry metadata. Keep it with the rest of your configuration exports.

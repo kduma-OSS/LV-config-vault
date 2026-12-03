@@ -22,7 +22,7 @@ For example, `config-vault access remove production teammate` removes the named 
    ```
 
    For a managed environment, the prompted list comes from the recipients manifest. For an unmanaged wrapped environment, pass `--wrap-age` for every retained recipient. Protect the new private key when the command prints it.
-2. Verify the rotated vault with `config-vault check production --decrypt` and repeat with `--variant` for each deployed variant. Point any local key source that still returns the old key at the new key before checking. Review and commit the changed layer files, public key, and envelope and manifest if present. Recheck other branches after rebasing so they cannot reintroduce old ciphertext.
+2. Review the rotated vault. If the environment is signed, run `config-vault sign production` and `config-vault verify production` before the decryption preflight. Point any local key source that still returns the old key at the new key, then run `config-vault check production --decrypt`. Repeat it with `--variant` for each deployed variant. Commit the changed layer files, public key, envelope, recipients manifest, and `.sig` as applicable. Recheck other branches after rebasing so they cannot reintroduce old ciphertext.
 3. Pause automatic deployment before the commit can go live. Put the new private key in each server's key source first, then deploy the matching vault and rebuild Laravel's configuration cache. See [Validate, export, and deploy a vault](../deploy-a-vault/index.md).
 
 ## Recover after a failure
@@ -30,5 +30,7 @@ For example, `config-vault access remove production teammate` removes the named 
 - If the manifest hash and envelope disagree, review the recipient list and its Git history. Use `config-vault access sync production` interactively to rewrap for the reviewed list, then rerun `config-vault check`.
 - If a write failed partway through rotation, retain all backup files and review the CLI's recovery instructions. Restore the matching pre-rotation layers, public key, and private key from your saved checkout and key backup before retrying. A plain key backup may be at `vault/production.decrypt.key.bak`.
 - If the old key is unavailable, search your secure key store and backup identities. If none can decrypt the old data, provision replacement service credentials from their source and encrypt them for a new key pair. Forcing a new key pair leaves the old ciphertext unreadable.
+
+If the signing key itself needs replacement, follow [Sign a vault](../sign-a-vault/index.md) to roll out trust in the new signer.
 
 [Key management reference](../../../packages/config-vault-cli/README.md#key-management)

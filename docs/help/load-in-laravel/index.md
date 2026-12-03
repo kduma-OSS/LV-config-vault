@@ -42,3 +42,7 @@ With a configuration cache, Laravel reads the cached values. Rebuild the cache a
 For `dev`, supply `VAULT_DECRYPTION_KEY_DEV` via the deployment secret store, or configure `VAULT_DECRYPTION_KEY_COMMAND_DEV` to fetch and print it. A matching generic `VAULT_DECRYPTION_KEY` or the gitignored `vault/dev.decrypt.key` can also supply the key. Laravel uses these runtime sources. The standalone CLI can also open an age envelope directly.
 
 Verify runtime key access with `php artisan vault:check dev --decrypt` before caching configuration. See the [Artisan command reference](../../../packages/laravel-config-vault/README.md#commands) for flags and equivalents.
+
+## Verify signed vaults
+
+Set `VAULT_SIGNATURE_MODE=enforce` and `VAULT_SIGNING_PUBLIC_KEYS` in the server's real environment. Laravel verifies the environment manifest before loading the vault, including when `config:cache` builds the cache. Requests served from that cache use the values already verified when it was built. Run `php artisan vault:verify dev` for a signature check independent of the configured mode, and follow the [deployment preflight](../deploy-a-vault/index.md#preflight-the-deploy) before rebuilding the cache.

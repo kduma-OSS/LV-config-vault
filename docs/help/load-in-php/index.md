@@ -42,3 +42,22 @@ Set the second argument of `load()` to the variant name to apply that layer. Rea
 The resolver reads supported key sources in order, beginning with `VAULT_DECRYPTION_KEY_DEV`, then `VAULT_DECRYPTION_KEY_COMMAND_DEV`, a matching generic `VAULT_DECRYPTION_KEY`, and `vault/dev.decrypt.key`. Store key material outside source control. Pass no resolver to `VaultLoader` if the process should load plain values only.
 
 Read a known plain value from the repository to check the integration. If the application cannot resolve the key, see [Diagnose common problems](../troubleshoot/index.md). The [core PHP API reference](../../../packages/config-vault/README.md#php-api) covers inspection, validation, and programmatic exports.
+
+## Verify a signed vault before loading it
+
+For a [signed vault](../sign-a-vault/index.md), set `VAULT_SIGNATURE_MODE=enforce` and `VAULT_SIGNING_PUBLIC_KEYS` in the process environment. Import `KDuma\ConfigVault\Signing\SignaturePolicy` and use the same frozen vault for the policy and the loader. Replace the load call above with:
+
+```php
+$snapshot = $vault->frozen('dev');
+$policy = new SignaturePolicy($snapshot, static function (string $name): ?string {
+    $value = getenv($name);
+
+    return $value === false ? null : $value;
+});
+
+$policy->check('dev', warn: static fn (string $message) => error_log($message));
+(new VaultLoader($snapshot, $values, new KeyResolver($vault->directory())))
+    ->load('dev', null);
+```
+
+In enforce mode, the policy throws if the signature cannot be verified. Using the same snapshot ensures the loader reads the layer contents that the policy checked.
