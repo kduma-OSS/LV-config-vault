@@ -8,6 +8,7 @@ use KDuma\ConfigVault\AtomicFile;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Recipients;
+use KDuma\ConfigVault\Signing\SigningKey;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultEntry;
 use KDuma\ConfigVault\VaultException;
@@ -20,7 +21,7 @@ use Symfony\Component\Process\Process;
  */
 final readonly class KeyManager
 {
-    /** @param  (\Closure(): void)|null  $beforeLock */
+    /** @param  (\Closure(): void)|null  $beforeLock  test seam: runs right before the lock is taken (the window another process can use) */
     public function __construct(
         private Vault $vault,
         private KeyResolver $keys,
@@ -104,12 +105,12 @@ final readonly class KeyManager
     private function keyState(string $env): array
     {
         $vault = $this->vault;
-        $decryptPath = $vault->directory().'/'.$env.'.decrypt.key';
+        $target = KeyTarget::env($vault, $env);
 
         return [
             'public' => $this->fileSha256($vault->publicKeyPath($env)),
-            'private' => $this->fileSha256($decryptPath),
-            'envelope' => $this->fileSha256($decryptPath.'.age'),
+            'private' => $this->fileSha256($target->plainKeyPath()),
+            'envelope' => $this->fileSha256($target->envelopePath()),
             'manifest' => $this->fileSha256($vault->recipientsPath($env)),
         ];
     }
@@ -136,7 +137,7 @@ final readonly class KeyManager
      */
     public function assertNoShadowingKey(string $env): void
     {
-        $this->assertNoPlainKey($env, is_file($this->vault->directory().'/'.$env.'.decrypt.key'));
+        $this->assertNoPlainKey($env, is_file(KeyTarget::env($this->vault, $env)->plainKeyPath()));
     }
 
     private function assertNoPlainKey(string $env, bool $exists): void
@@ -159,7 +160,7 @@ final readonly class KeyManager
             throw new VaultException(sprintf('Vault: vault/%s.recipients.json changed while the command was running; nothing was written, run it again.', $env));
         }
 
-        if ($exists && $manifestSha256 !== null && ($problem = Recipients::consistencyProblem($env, Recipients::read($this->vault->recipientsPath($env)), $this->vault->directory().'/'.$env.'.decrypt.key.age')) !== null) {
+        if ($exists && $manifestSha256 !== null && ($problem = Recipients::consistencyProblem($env, Recipients::read($this->vault->recipientsPath($env)), KeyTarget::env($this->vault, $env)->envelopePath())) !== null) {
             throw new VaultException($problem.' Nothing was written.');
         }
     }
@@ -172,8 +173,9 @@ final readonly class KeyManager
         $vault = $this->vault;
         $publicPath = $vault->publicKeyPath($env);
         $pair = KeyPair::generate();
-        $decryptPath = $vault->directory().'/'.$env.'.decrypt.key';
-        $agePath = $decryptPath.'.age';
+        $target = KeyTarget::env($vault, $env);
+        $decryptPath = $target->plainKeyPath();
+        $agePath = $target->envelopePath();
 
         // Everything is computed first; the files are then written one by one: private key, layers, public key.
         $layers = $rotate ? $this->reencrypt($env, $pair) : [];
@@ -231,13 +233,19 @@ final readonly class KeyManager
      */
     public function rewrap(string $env, array $ageRecipients, KeyResolver $keys): WrappedKey
     {
-        $this->assertUnmanaged($env, is_file($this->vault->recipientsPath($env)));
+        $target = KeyTarget::env($this->vault, $env);
+        $prepared = $target->state(); // before the key is read: a rotation by another process in between must not be undone
+        $this->assertUnmanaged($env, is_file($this->vault->recipientsPath($env))); // after the state: a manifest that appears later changes the state, which is checked under the lock
         $pair = $this->resolveKey($env, $ageRecipients, $keys); // may wait for a PIN or touch: not under the lock
         $this->vault->ensureGitignore();
         $lock = VaultLock::acquire($this->vault->directory());
 
         try {
-            return $this->writeEnvelope($env, $this->wrapCurrent($env, $ageRecipients, $keys, $pair));
+            if ($target->state() !== $prepared) {
+                throw new VaultException(sprintf('Vault: the key files of "%s" were changed by another process (a rotation or a re-wrap) after this command read the key; nothing was written, run it again.', $env));
+            }
+
+            return $this->writeEnvelope($target, $this->wrapCurrent($env, $ageRecipients, $keys, $pair));
         } finally {
             $lock->release();
         }
@@ -280,13 +288,183 @@ final readonly class KeyManager
     public function wrapCurrent(string $env, array $ageRecipients, KeyResolver $keys, ?KeyPair $pair = null): string
     {
         $pair ??= $this->resolveKey($env, $ageRecipients, $keys);
-        $wrapped = $this->wrapWithAge($this->requireAge($ageRecipients), $ageRecipients, $pair);
+
+        return $this->wrapSecret($pair->secretKey(), $ageRecipients);
+    }
+
+    /**
+     * Encrypts a secret (one line, a newline is appended) for exactly these age recipients and returns the armored output.
+     * Nothing is written. Used for the private key of an environment and, later, for the signing seed.
+     *
+     * @param  list<string>  $recipients  the complete recipient set (at least one)
+     * @param  string  $what  for the error message: what is being encrypted
+     *
+     * @throws VaultException when a recipient is invalid, age is missing or fails
+     */
+    public function wrapSecret(#[\SensitiveParameter] string $secret, array $recipients, string $what = 'the private key'): string
+    {
+        if ($recipients === []) {
+            throw new VaultException('Re-wrapping needs at least one age recipient (age1...).');
+        }
+
+        $wrapped = $this->encrypt($this->requireAge($recipients), $recipients, $secret, $what);
 
         if (! str_contains($wrapped, '-----BEGIN AGE ENCRYPTED FILE-----')) {
             throw new VaultException('Vault: age did not produce an armored encrypted file.');
         }
 
         return $wrapped;
+    }
+
+    /**
+     * Generates the signing key: vault/signing.key (mode 0600), or, with age recipients (or a manifest, whose recipients replace
+     * them), only vault/signing.key.age (and the manifest with the new envelope hash). An existing key is replaced only with $force.
+     * vault/.gitignore is written first. Nothing is printed here: the seed never leaves the files.
+     *
+     * @param  list<string>  $ageRecipients
+     * @param  (\Closure(): bool)|null  $confirmOverwrite  asked before $force replaces an existing key (false aborts, nothing is written)
+     * @return SigningKey|null null when the overwrite was not confirmed
+     *
+     * @throws VaultException on every precondition that is not met
+     */
+    public function generateSigning(array $ageRecipients = [], bool $force = false, ?\Closure $confirmOverwrite = null, ?Recipients $managed = null): ?SigningKey
+    {
+        $vault = $this->vault;
+        $target = KeyTarget::signing($vault);
+
+        if ($managed !== null) {
+            $ageRecipients = $managed->values();
+        } else {
+            $this->assertUnmanagedSigning($target);
+        }
+
+        $prepared = $target->state(); // what the checks below (and the confirmation) are made against; compared again under the lock
+        $exists = $target->exists();
+        $age = $ageRecipients !== [] ? $this->requireAge($ageRecipients) : null;
+
+        if ($exists && ! $force) {
+            throw new VaultException(sprintf('vault/%s already exists. Use --force to replace the signing key (every vault/*.sig then needs `config-vault sign --all` and servers need the new public key in VAULT_SIGNING_PUBLIC_KEYS).', is_file($target->plainKeyPath()) ? KeyTarget::SIGNING : $target->envelopeFile()));
+        }
+
+        if ($force && $age === null && is_file($target->envelopePath())) {
+            throw new VaultException('signing.key.age would keep the old key. Pass --wrap-age again (same recipients) or delete it first.');
+        }
+
+        if ($exists && $confirmOverwrite !== null && ! $confirmOverwrite()) {
+            return null;
+        }
+
+        $vault->ensureGitignore([Vault::SIGNING_KEY_PATTERN]); // before any private key lands in the directory
+
+        if ($this->beforeLock !== null) {
+            ($this->beforeLock)();
+        }
+
+        $lock = VaultLock::acquire($vault->directory());
+
+        try {
+            // A key (or a manifest) that appeared since the checks above is somebody else's: it was not what --force was confirmed for.
+            if ($target->state() !== $prepared) {
+                throw new VaultException(sprintf('Vault: the signing key files changed while the command was running (another process generated, replaced or re-wrapped the key); nothing was written. Look at vault/%s and run the command again.', $target->envelopeFile()));
+            }
+
+            $this->assertSigningManifestUnchanged($target, $managed, $exists);
+
+            $key = SigningKey::generate();
+            $wrapped = $age !== null ? $this->wrapSecret($key->seed(), $ageRecipients, 'the signing key') : null;
+
+            // Every file is staged first and the renames follow together; when one fails the previous files are put back
+            // (a failed replacement must not leave the only envelope of the old key overwritten).
+            $transaction = new FileTransaction;
+
+            try {
+                if ($wrapped !== null) {
+                    $transaction->add($target->envelopePath(), $wrapped, 0644);
+
+                    if ($managed !== null) {
+                        $manifest = RecipientsEditor::render($managed, $wrapped);
+                        $transaction->add($target->recipientsPath(), $manifest, 0644); // a mismatch is reported by check and repaired by `access sync`
+                        $transaction->add(RecipientsSignature::path($target), RecipientsSignature::sign($key, $manifest), 0644); // the new key vouches for the new list
+                    }
+
+                    $transaction->remove($target->plainKeyPath()); // it would shadow the envelope
+                } else {
+                    $transaction->add($target->plainKeyPath(), $key->seed()."\n", 0600);
+                }
+
+                $transaction->commit();
+            } finally {
+                $transaction->discard();
+            }
+
+            return $key;
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Re-wraps the signing key for the recipients (no manifest). The key was resolved before (it may wait for a PIN or touch,
+     * which must not hold the lock); only the envelope is written.
+     *
+     * @param  list<string>  $ageRecipients  the complete new recipient set (at least one)
+     * @param  string|null  $preparedFingerprint  {@see SigningKeyResolver::storedFingerprint()} of the key files the key was read from; they must be unchanged under the lock
+     *
+     * @throws VaultException
+     */
+    public function rewrapSigning(SigningKey $key, array $ageRecipients, ?string $preparedFingerprint = null): WrappedKey
+    {
+        $target = KeyTarget::signing($this->vault);
+        $this->assertUnmanagedSigning($target);
+        $wrapped = $this->wrapSecret($key->seed(), $ageRecipients, 'the signing key');
+        $this->vault->ensureGitignore([Vault::SIGNING_KEY_PATTERN]);
+        $preparedFingerprint ??= SigningKeyResolver::fingerprint($this->vault->directory());
+
+        if ($this->beforeLock !== null) {
+            ($this->beforeLock)();
+        }
+
+        $lock = VaultLock::acquire($this->vault->directory());
+
+        try {
+            if (SigningKeyResolver::fingerprint($this->vault->directory()) !== $preparedFingerprint) {
+                throw new VaultException('Vault: the signing key files were changed by another process (a rotation or a re-wrap) after this command read the key; nothing was written, run it again.');
+            }
+
+            if (is_file($target->recipientsPath())) { // a checkout can bring the manifest in while the key was being read
+                throw new VaultException(sprintf('Vault: vault/%s appeared (changed by another process) after this command read the key, so the recipients of the signing key are managed now; nothing was written. Use `config-vault access ... signing.key`.', $target->recipientsFile()));
+            }
+
+            return $this->writeEnvelope($target, $wrapped);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function assertUnmanagedSigning(KeyTarget $target): void
+    {
+        if (is_file($target->recipientsPath())) {
+            throw new VaultException(sprintf('Vault: vault/%s exists, so the recipients of the signing key are managed: change them with `config-vault access ... signing.key`.', $target->recipientsFile()));
+        }
+    }
+
+    /** Under the lock: the manifest is the file the plan was made against, and an existing envelope still agrees with it. */
+    private function assertSigningManifestUnchanged(KeyTarget $target, ?Recipients $managed, bool $exists): void
+    {
+        if ($managed === null) {
+            return;
+        }
+
+        $path = $target->recipientsPath();
+        $now = is_file($path) ? hash('sha256', (string) file_get_contents($path)) : null;
+
+        if ($now !== $managed->fileSha256()) {
+            throw new VaultException(sprintf('Vault: vault/%s changed while the command was running; nothing was written, run it again.', $target->recipientsFile()));
+        }
+
+        if ($exists && is_file($target->envelopePath()) && ($problem = Recipients::consistencyProblem($target->label, Recipients::read($path), $target->envelopePath(), $target->envelopeFile(), $target->recipientsFile(), $target->label)) !== null) {
+            throw new VaultException($problem.' Nothing was written.');
+        }
     }
 
     private function assertUnmanaged(string $env, bool $manifestExists): void
@@ -296,11 +474,11 @@ final readonly class KeyManager
         }
     }
 
-    /** Writes {env}.decrypt.key.age; the caller holds the {@see VaultLock}. */
-    public function writeEnvelope(string $env, string $wrapped): WrappedKey
+    /** Writes the envelope of the target ({env}.decrypt.key.age); the caller holds the {@see VaultLock}. */
+    public function writeEnvelope(KeyTarget $target, string $wrapped): WrappedKey
     {
-        $path = $this->vault->directory().'/'.$env.'.decrypt.key.age';
-        $this->vault->ensureGitignore();
+        $path = $target->envelopePath();
+        $this->vault->ensureGitignore($target->isSigning() ? [Vault::SIGNING_KEY_PATTERN] : []);
         AtomicFile::write($path, $wrapped, 0644);
 
         return new WrappedKey($path, $wrapped);
@@ -367,6 +545,14 @@ final readonly class KeyManager
      */
     private function wrapWithAge(string $age, array $recipients, KeyPair $pair): string
     {
+        return $this->encrypt($age, $recipients, $pair->secretKey());
+    }
+
+    /**
+     * @param  list<string>  $recipients
+     */
+    private function encrypt(string $age, array $recipients, #[\SensitiveParameter] string $secret, string $what = 'the private key'): string
+    {
         $command = [$age, '-e', '-a'];
 
         foreach ($recipients as $recipient) {
@@ -374,12 +560,12 @@ final readonly class KeyManager
         }
 
         $process = new Process($command, null, Age::processEnvironment());
-        $process->setInput($pair->secretKey()."\n");
+        $process->setInput($secret."\n");
         $process->setTimeout(120);
         $process->run();
 
         if (! $process->isSuccessful() || trim($process->getOutput()) === '') {
-            throw new VaultException('Vault: age failed to encrypt the private key: '.trim($process->getErrorOutput()));
+            throw new VaultException(sprintf('Vault: age failed to encrypt %s: ', $what).trim($process->getErrorOutput()));
         }
 
         return $process->getOutput();

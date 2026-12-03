@@ -452,3 +452,14 @@ it('identifies malformed parked assignments by file and line without including t
         ->and(array_keys($vault->readLayer($path)))->toBe(['ACTIVE'])
         ->and(fn () => $vault->readDisabledLayer($path))->toThrow(VaultException::class, 'invalid disabled assignment on line 2');
 });
+
+it('fails for an invalid variant name instead of loading the base layer', function (): void {
+    file_put_contents($this->dir.'/production.env', "A=1\n");
+    $vault = new Vault($this->dir);
+
+    expect(fn () => $vault->layerPaths('production', 'bad.variant'))->toThrow(VaultException::class, 'invalid variant name')
+        ->and(fn () => $vault->entries('production', 'bad.variant'))->toThrow(VaultException::class, 'invalid variant name')
+        ->and(fn () => $vault->assertLoadable('production', 'bad.variant'))->toThrow(VaultException::class, 'invalid variant name')
+        ->and(fn () => $vault->assertLoadable('production', 'eu'))->toThrow(VaultException::class, 'eu') // valid but missing: as before
+        ->and($vault->layerPaths('production', 'eu'))->toBe([$this->dir.'/production.env']);
+});

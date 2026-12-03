@@ -9,7 +9,7 @@ Start with the [user manual](docs/help/README.md) or [create your first vault](d
 | Package | Use it to |
 | --- | --- |
 | [`kduma/config-vault`](packages/config-vault/README.md) | Load and validate a vault in plain PHP. |
-| [`kduma/laravel-config-vault`](packages/laravel-config-vault/README.md) | Load vault values at Laravel boot and manage them with Artisan. |
+| [`kduma/laravel-config-vault`](packages/laravel-config-vault/README.md) | Load vault values at Laravel boot, manage them with Artisan, and verify signatures with `vault:verify`. |
 | [`kduma/config-vault-cli`](packages/config-vault-cli/README.md) | Manage values, keys, and access from the command line, browser, or terminal UI. |
 | [`@kduma/vite-plugin-config-vault`](packages/vite-plugin-config-vault/README.md) | Include public vault values in a Vite build. |
 

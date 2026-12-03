@@ -10,7 +10,7 @@
             "options": {
                 "symlink": false,
                 "versions": {
-                    "kduma/config-vault": "0.6.0"
+                    "kduma/config-vault": "0.8.0-beta.1"
                 }
             }
         },
@@ -20,7 +20,7 @@
             "options": {
                 "symlink": false,
                 "versions": {
-                    "kduma/laravel-config-vault": "0.6.0"
+                    "kduma/laravel-config-vault": "0.8.0-beta.1"
                 }
             }
         }
@@ -29,8 +29,8 @@
         "php": "^8.5",
         "ext-dom": "*",
         "ext-sodium": "*",
-        "kduma/config-vault": "^0.6.0",
-        "kduma/laravel-config-vault": "^0.6.0",
+        "kduma/config-vault": "^0.8.0-beta.1",
+        "kduma/laravel-config-vault": "^0.8.0-beta.1",
         "laravel-zero/framework": "^13.0",
         "laravel/prompts": "^0.3",
         "symfony/process": "^7.2",

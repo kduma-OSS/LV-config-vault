@@ -41,6 +41,7 @@ class SetCommand extends VaultCommand
             return self::FAILURE;
         }
 
+        $before = $this->signatureHints([$env]);
         $result = $writer->set($env, $name, $value, $plain, $this->variantOption(), (bool) $this->option('create'), comment: $comment);
 
         $this->components->info(sprintf('%s %s in %s.', $name, $plain ? 'set (plain)' : 'set (encrypted)', basename($result->path)));
@@ -52,6 +53,8 @@ class SetCommand extends VaultCommand
         foreach ($result->overlaps as $overlap) {
             $this->components->twoColumnDetail($overlap['kind'] === 'overrides' ? 'Overrides the value from' : 'Shadowed by the value in', $overlap['file']);
         }
+
+        $this->noteStaleSignatures([$env], $before);
 
         return self::SUCCESS;
     }

@@ -13,7 +13,9 @@ use App\Commands\KeysCommand;
 use App\Commands\RemoveCommand;
 use App\Commands\SetCommand;
 use App\Commands\ShowCommand;
+use App\Commands\SignCommand;
 use App\Commands\TuiCommand;
+use App\Commands\VerifyCommand;
 use App\Commands\YubikeyCommand;
 use Illuminate\Foundation\Console\ConfigPublishCommand;
 use LaravelZero\Framework\Commands;
@@ -37,6 +39,8 @@ return [
         ShowCommand::class,
         ExportCommand::class,
         CheckCommand::class,
+        SignCommand::class,
+        VerifyCommand::class,
         EditCommand::class,
         TuiCommand::class,
         YubikeyCommand::class,

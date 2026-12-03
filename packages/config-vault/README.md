@@ -408,6 +408,29 @@ $writer->write($vault, $document);                           // stages every fil
 structure reason or a key the document does not know. The optional third argument is the descriptions the layers had before the document was edited, so a layer
 that still carries the old text is replaced instead of kept as a layer note.
 
+### Signed manifests
+
+The sealed box gives confidentiality, not authenticity. `KDuma\ConfigVault\Signing` adds Ed25519 signatures (libsodium, pure PHP) over a canonical manifest of each environment, so tampering shows before the vault is loaded.
+
+```php
+use KDuma\ConfigVault\Signing\{SigningKey, TrustedKeys, ManifestSigner, ManifestVerifier, SignaturePolicy, SignatureStatus};
+
+$key = SigningKey::generate();                                   // or SigningKey::fromSeed($base64Seed); publicKey(), keyId(), sign()
+(new ManifestSigner($vault))->sign('production', $key);          // writes vault/production.sig; no-op when already signed by this key
+$result = (new ManifestVerifier($vault))->verify('production', TrustedKeys::fromString($key->publicKey()));
+$result->status;                                                 // SignatureStatus: Valid, Missing, Stale, Untrusted, Invalid
+$result->signedBy;                                               // key id of the trusted key that verified (Valid only)
+
+$policy = new SignaturePolicy($vault, static fn (string $name): mixed => $_SERVER[$name] ?? null);
+$policy->check('production', warn: fn (string $message) => error_log($message)); // honours VAULT_SIGNATURE_MODE
+```
+
+- **Scope.** The manifest holds the environment name, every parsed entry of `default.env`, `{env}.env` and each `{env}.{variant}.env` (sorted by name within a layer, duplicates included in their file order; names and values base64, with the `${VAR}` positions; an empty `default.env` is left out), the hash of `config.json` and `{env}.recipients.json` (CRLF normalised) and the trimmed `{env}.public.key`. Comments and blank lines are not part of it, and neither is anything presentational that lives in comments: sections, groups, headings, separators, descriptions, notes, and disabled definitions (`#~ KEY=value`), which are not loaded and so are not signed. Disabling or restoring a definition changes the parsed entries and so makes the signature stale; editing a heading, a note, a description or the position of a variable does not (a `${VAR}` reference cycle is loaded in name order, so the order of the lines never changes what is loaded). Changing a value, adding or removing an entry, reordering the definitions of one name, or touching any of those files makes the signature stale. The signed bytes are pinned by a golden test.
+- **`vault/{env}.sig`** is pretty JSON: `{"version": 1, "manifest_sha256": "<hex>", "signatures": [{"kid", "signature", "signed_at"}]}`, parsed strictly (unknown or duplicate keys, wrong lengths and more than 16 signatures are rejected). `manifest_sha256` is only a hint that tells *stale* from *invalid*; it is never trusted. `signed_at` is not authenticated and informational. The `kid` (first 8 hex of the sha256 of the public key) is display-only: every signature is tried under every trusted key.
+- **Verifier order:** no file is `Missing`, a malformed file `Invalid`, a signature that verifies under any trusted key `Valid`, a different manifest hash `Stale`, no trusted `kid` `Untrusted`, anything else `Invalid`. `hint($env)` looks at the files only: its `Valid` merely means "the recorded hash matches", is unverified, and must never be shown as signed.
+- **Trust anchor.** `VAULT_SIGNING_PUBLIC_KEYS` (comma-separated base64 public keys) and `VAULT_SIGNATURE_MODE` (`off`, `warn`, `enforce`; unset means `off`) are read from the real environment only; `Vault::check()` flags them, and `VAULT_SIGNING_KEY*`, inside a layer. The mode fails closed: a non-string value (`true`, `false`) or an unknown one is an error, and `enforce` without a usable anchor throws. The signing key lives in `vault/signing.key` (git-ignored; `Vault::ensureGitignore([Vault::SIGNING_KEY_PATTERN])`) or `signing.key.age`.
+- Re-signing after any change to the vault drops the old signatures; sealed boxes and age envelopes are random, so a re-wrap makes the environment stale.
+
 Also: `VaultFileEditor` (comment-preserving edits and the round-trip check), `AtomicFile` (write through a temp file with the final mode), `VaultException`
 (messages contain key names and paths, never values or keys).
 
@@ -416,7 +439,7 @@ Also: `VaultFileEditor` (comment-preserving edits and the round-trip check), `At
 - Comments are stored in plain text in the layer files, also next to encrypted values (`A=vault:v1:... # text`), and they appear in the CLI's editor and TUI, the CSV export and `config-vault show`. Never put secrets in them.
 - The private key never goes into the repository in plain form (`*.decrypt.key` is git-ignored; wrap it with age if it must be stored).
 - Do not pass secrets as command arguments (shell history, process list); `KeyResolver` runs the key command through a shell, the command should fetch the key, not contain it.
-- The sealed box gives confidentiality for anyone with the public key, not authenticity: whoever can push to the repository can replace a value. Review changes of `vault/` like code.
+- The sealed box gives confidentiality for anyone with the public key, not authenticity: whoever can push to the repository can replace a value. Review changes of `vault/` like code, or sign the vault (see Signed manifests); a signature does not stop a rollback to an older signed state or a replay between projects that share a signer and an environment name.
 - `{env}.recipients.json` is not authenticated: whoever can push can add their own recipient, and the next re-wrap by an admin would include it. The CLI shows the complete resulting list and asks for confirmation before every re-wrap; review the diff of the manifest like a permission change.
 - Exports contain secrets; `Exporter::write()` uses mode 0600 and the caller should refuse web-reachable directories.
 - Files holding private keys or backups are written with their final mode before any content lands in them (`AtomicFile`).

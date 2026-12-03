@@ -65,7 +65,7 @@ run "--version" --version
 
 run "list --raw" list --raw
 commands=$(printf '%s\n' "$output" | awk 'NF { printf "%s ", $1 }')
-expected="access check comment completion disable edit enable export help keys list remove set show tui yubikey "
+expected="access check comment completion disable edit enable export help keys list remove set show sign tui verify yubikey "
 [[ $commands == "$expected" ]] || fail "the commands are '$commands', expected '$expected'"
 
 run "keys dev" keys dev
@@ -100,6 +100,27 @@ run "remove dev FOO" remove dev FOO
 run "show dev --reveal (after remove)" show dev --reveal
 [[ $output != *" bar "* ]] || fail "FOO is still listed after remove"
 expect_contains "show dev --reveal (after remove)" s3cret
+
+# Signing: a signing key, a signature, and a verification that passes, then fails after the vault was tampered with.
+run "keys signing.key" keys signing.key
+[[ -f vault/signing.key ]] || fail "keys signing.key did not write vault/signing.key"
+anchor=$("${command_prefix[@]}" keys signing.key --public --no-ansi --no-interaction 2>/dev/null) || fail "keys signing.key --public"
+anchor=${anchor//$'\r'/}
+[[ -n $anchor && $anchor != *[[:space:]]* ]] || fail "keys signing.key --public did not print exactly one key: '$anchor'"
+
+run "sign dev" sign dev
+expect_contains "sign dev" "Signed dev as"
+[[ -f vault/dev.sig ]] || fail "sign dev did not write vault/dev.sig"
+
+export VAULT_SIGNING_PUBLIC_KEYS=$anchor
+run "verify dev" verify dev
+expect_contains "verify dev" "OK dev"
+
+printf 'FOO2=x\n' >>vault/dev.env
+status=0
+output=$("${command_prefix[@]}" verify dev --no-ansi --no-interaction 2>&1) || status=$?
+((status != 0)) || fail "verify dev passes after vault/dev.env was changed"
+unset VAULT_SIGNING_PUBLIC_KEYS
 
 # Windows: the same binary through its long and its 8.3 short path. The stub starts a binary again by the long path when it is started
 # through the short one (a second process), which has to pass the exit code and stdin through.

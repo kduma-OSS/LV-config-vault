@@ -11,6 +11,10 @@
             <directory>tests</directory>
         </testsuite>
     </testsuites>
+    <php>
+        <!-- the suite sits at the default 128M (KeyDecoderTest allocates 16M at once): leave headroom for new tests -->
+        <ini name="memory_limit" value="256M"/>
+    </php>
     <source>
         <include>
             <directory>app</directory>

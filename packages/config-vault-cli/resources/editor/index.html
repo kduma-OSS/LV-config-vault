@@ -30,6 +30,7 @@
 </header>
 <div id="ping-warning" class="problems" role="alert" hidden><p class="ping-text">The editor server does not answer. It may have stopped (idle timeout or closed terminal): your queued changes cannot be saved. Copy what you need before closing this tab.</p></div>
 <div id="problems" class="problems" hidden></div>
+<div id="sign-banner" class="problems sign-banner" role="status" hidden></div>
 <nav id="section-tabs" aria-label="Vault sections"></nav>
 <div class="layout">
   <main id="grid-wrap" class="grid-wrap"><table id="grid" class="grid"></table></main>
@@ -86,6 +87,14 @@
     <button id="modal-reload" type="button" hidden>Reload</button>
     <button id="modal-save" type="button" class="primary">Save</button>
     <button id="modal-close" type="button">Close</button>
+  </div>
+</dialog>
+<dialog id="sign-dialog" class="key-dialog" aria-labelledby="sign-title">
+  <h2 id="sign-title">Sign the manifests</h2>
+  <div id="sign-body" class="modal-body"></div>
+  <div class="modal-actions">
+    <button id="sign-go" type="button" class="primary">Sign now</button>
+    <button id="sign-later" type="button">Later</button>
   </div>
 </dialog>
 <dialog id="key-dialog" class="key-dialog" aria-labelledby="key-title">

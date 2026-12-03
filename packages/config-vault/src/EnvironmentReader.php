@@ -10,6 +10,8 @@ use PhpOption\Option;
 
 /**
  * Read-only view of a dotenv repository (the real environment) for a repository built from adapters.
+ * Reserved names (key variables, trust settings: {@see Vault::isReservedName()}) always read as undefined, so
+ * ${VAR} interpolation can never copy them into another variable.
  * Names in $hidden read as undefined (e.g. values the environment holds only because a vault was loaded into it).
  *
  * @internal
@@ -29,7 +31,7 @@ final readonly class EnvironmentReader implements ReaderInterface
     #[\Override]
     public function read(string $name): Option
     {
-        if (in_array($name, $this->hidden, true)) {
+        if (in_array($name, $this->hidden, true) || Vault::isReservedName($name)) {
             return Option::fromValue(null);
         }
 

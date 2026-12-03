@@ -23,7 +23,7 @@ const run = (options = {}, mode = 'production', userConfig = {}) => configVault(
 
 beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'config-vault-'));
-    for (const key of ['APP_ENV', 'VAULT_VARIANT', 'VITE_OWN', 'VITE_API_URL', 'VAULT_LOADED', 'OTHER', 'FAKE_FAIL', 'FAKE_STDERR', 'FAKE_FAIL_OUTPUT', 'VITE_INHERITED', 'MIX_Y']) delete process.env[key];
+    for (const key of ['APP_ENV', 'VAULT_VARIANT', 'VITE_OWN', 'VITE_API_URL', 'VAULT_LOADED', 'OTHER', 'FAKE_FAIL', 'FAKE_STDERR', 'FAKE_FAIL_OUTPUT', 'VITE_INHERITED', 'MIX_Y', 'VAULT_SIGNATURE_MODE']) delete process.env[key];
     process.env.FAKE_JSON = '{"VITE_TITLE":"Hello \\"w\\"","VITE_OWN":"vault","MIX_X":"1"}';
 });
 afterEach(() => {
@@ -416,6 +416,63 @@ test('an older Laravel package that does not know --strict gets the update hint'
     assert.throws(() => run({ env: 'local' }), (error) => !error.message.includes('too old'));
 });
 
+test('passes --require-signature when the build environment enforces signatures or the option asks for it', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+
+    run({ env: 'local' });
+    assert.doesNotMatch(readArgs(), /--require-signature/);
+
+    for (const mode of ['off', 'warn', '']) {
+        process.env.VAULT_SIGNATURE_MODE = mode;
+        run({ env: 'local' });
+        assert.doesNotMatch(readArgs(), /--require-signature/);
+    }
+
+    for (const mode of ['enforce', ' Enforce ', 'ENFORCE']) {
+        process.env.VAULT_SIGNATURE_MODE = mode;
+        run({ env: 'local' });
+        assert.match(readArgs(), / --public --strict --require-signature --format=json$/);
+    }
+
+    delete process.env.VAULT_SIGNATURE_MODE;
+    run({ env: 'local', requireSignature: true });
+    assert.match(readArgs(), / --public --strict --require-signature --format=json$/);
+    assert.throws(() => run({ env: 'local', requireSignature: 'yes' }), /requireSignature/);
+});
+
+test('decides --require-signature from the project .env too, the process env first', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    writeFileSync(join(dir, '.env'), 'VAULT_SIGNATURE_MODE=enforce\n');
+
+    run({ env: 'local' });
+    assert.match(readArgs(), / --public --strict --require-signature --format=json$/);
+
+    process.env.VAULT_SIGNATURE_MODE = 'off'; // the process env wins over .env
+    run({ env: 'local' });
+    assert.doesNotMatch(readArgs(), /--require-signature/);
+
+    delete process.env.VAULT_SIGNATURE_MODE;
+    writeFileSync(join(dir, '.env'), 'VAULT_SIGNATURE_MODE=warn\n');
+    run({ env: 'local' });
+    assert.doesNotMatch(readArgs(), /--require-signature/);
+});
+
+test('an older Laravel package that does not know --require-signature gets the signature hint', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.FAKE_FAIL = '1';
+    process.env.VAULT_SIGNATURE_MODE = 'enforce';
+    process.env.FAKE_FAIL_OUTPUT = '\n  The "--require-signature" option does not exist.  \n';
+
+    const hint = 'The installed kduma/laravel-config-vault is too old to verify signatures; update it.';
+    assert.throws(() => run({ env: 'local' }), (error) => error.message.endsWith(`\n${hint}`) && error.message.split('\n').filter((line) => line === hint).length === 1);
+
+    process.env.FAKE_FAIL_OUTPUT = 'The "--strict" option does not exist.';
+    assert.throws(() => run({ env: 'local' }), (error) => !error.message.includes('too old to verify'));
+});
+
 test('passes --allow-ref=NAME after --public --strict only when allowedReferences is set', () => {
     mkdirSync(join(dir, 'vault'));
     writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
@@ -428,7 +485,7 @@ test('passes --allow-ref=NAME after --public --strict only when allowedReference
 });
 
 test('invalid allowedReferences throw when the plugin is created', () => {
-    for (const allowedReferences of [['APP_*'], [''], ['APP_KEY'], ['APP_PREVIOUS_KEYS'], ['VAULT_DECRYPTION_KEY'], ['VAULT_DECRYPTION_KEY_PROD'], ['1A'], [1], 'APP_NAME', null]) {
+    for (const allowedReferences of [['APP_*'], [''], ['APP_KEY'], ['APP_PREVIOUS_KEYS'], ['VAULT_DECRYPTION_KEY'], ['VAULT_DECRYPTION_KEY_PROD'], ['VAULT_SIGNING_KEY'], ['VAULT_SIGNING_KEY_COMMAND'], ['VAULT_SIGNING_KEY_PROD'], ['1A'], [1], 'APP_NAME', null]) {
         assert.throws(() => configVault({ allowedReferences }), /\[config-vault\] .*allowedReferences/, JSON.stringify(allowedReferences));
     }
 
@@ -442,6 +499,25 @@ test('Laravel error formatting of a real multi-violation failure keeps the hint 
     process.env.FAKE_FAIL_OUTPUT = '\n   ERROR  VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle.  \n\n   ERROR  MIX_LABEL -> CI_TOKEN is neither exported nor allowed; it would be public in the bundle. Allow it with --allow-ref=CI_TOKEN if it is meant to be public.  \n';
 
     assert.throws(() => run({ env: 'local' }), /ERROR {2}VITE_DSN -> DB_PASSWORD \(encrypted\)[\s\S]*--allow-ref=CI_TOKEN if it is meant to be public\.\nAdd the name to public\.references in vault\/config\.json/);
+});
+
+test('a rejected vault signature gets the signature hint, other failures do not', () => {
+    mkdirSync(join(dir, 'vault'));
+    writeFileSync(join(dir, 'vault', 'local.env'), 'VITE_TITLE=x\n');
+    process.env.FAKE_FAIL = '1';
+
+    for (const [output, hint] of [
+        ['  Vault: signature check failed (VAULT_SIGNATURE_MODE=enforce): environment "local" changed after it was signed; review the changes and run `config-vault sign local`.  ', 'The vault signature was rejected (VAULT_SIGNATURE_MODE=enforce): ask an admin to run `config-vault sign <env>` and commit vault/<env>.sig.'],
+        ['  Vault: no trusted signing keys: VAULT_SIGNING_PUBLIC_KEYS is empty or invalid, so no signature can be verified.  ', 'VAULT_SIGNING_PUBLIC_KEYS in the build environment is empty or invalid: set it to comma-separated base64 Ed25519 public keys (`config-vault keys signing.key --public` prints one).'],
+        ['  Vault: VAULT_SIGNING_PUBLIC_KEYS is invalid: item 1 is not base64 of 32 bytes (expected comma-separated base64 of 32-byte Ed25519 public keys).  ', 'VAULT_SIGNING_PUBLIC_KEYS in the build environment is empty or invalid: set it to comma-separated base64 Ed25519 public keys (`config-vault keys signing.key --public` prints one).'],
+        ['  Vault: VAULT_SIGNATURE_MODE must be "off", "warn" or "enforce" (or unset).  ', 'VAULT_SIGNATURE_MODE in the build environment has an invalid value: use "off", "warn" or "enforce", or unset it.'],
+    ]) {
+        process.env.FAKE_FAIL_OUTPUT = output;
+        assert.throws(() => run({ env: 'local' }), (error) => error.message.endsWith(`\n${hint}`) && error.message.includes(output.trim()) && error.message.split('\n').filter((line) => line === hint).length === 1);
+    }
+
+    process.env.FAKE_FAIL_OUTPUT = 'Vault: unknown environment "local".';
+    assert.throws(() => run({ env: 'local' }), (error) => !error.message.includes('signature was rejected') && !error.message.includes('in the build environment'));
 });
 
 test('a failure mentioning --allow-ref= gets the allowedReferences hint, others do not', () => {

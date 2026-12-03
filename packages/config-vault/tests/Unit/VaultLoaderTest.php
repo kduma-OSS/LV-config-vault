@@ -251,3 +251,40 @@ it('loads and exports the same effective definition before and after a structure
     'parked default leaves active base and variant definitions' => [['shared'], ['base' => 'base', 'web' => 'variant', 'qa' => null]],
     'all definitions parked omit the name completely' => [['shared', 'base', 'variant'], ['base' => null, 'web' => null, 'qa' => null]],
 ]);
+
+it('loads the frozen bytes of a vault that changed on disk after the freeze', function (): void {
+    ($this->write)('production.env', "A=frozen\nB=1\n");
+    $frozen = (new Vault($this->dir))->frozen();
+
+    ($this->write)('production.env', "A=swapped\nB=1\nC=new\n");
+
+    $loaded = (new VaultLoader($frozen, $this->repo))->load('production', null);
+
+    expect($loaded)->toBe(['A', 'B'])
+        ->and($this->repo->get('A'))->toBe('frozen')
+        ->and($this->repo->get('C'))->toBeNull();
+});
+
+it('does not interpolate key material from the repository into another variable at boot', function (): void {
+    ($this->write)('production.env', "X=\"\${VAULT_DECRYPTION_KEY}\"\nY=\"\${VAULT_SIGNING_KEY}\"\nZ=\"\${PLAIN}\"\n");
+    $this->repo->set('VAULT_DECRYPTION_KEY', 'KEYKEYKEY');
+    $this->repo->set('VAULT_SIGNING_KEY', 'SEEDSEED');
+    $this->repo->set('PLAIN', 'ok');
+
+    ($this->bootPlain)()->load('production', null);
+
+    expect($this->repo->get('X'))->toBe('${VAULT_DECRYPTION_KEY}')
+        ->and($this->repo->get('Y'))->toBe('${VAULT_SIGNING_KEY}')
+        ->and($this->repo->get('Z'))->toBe('ok');
+});
+
+it('never loads reserved names, whatever a layer holds', function (): void {
+    ($this->write)('production.env', "PLAIN=a\nVAULT_SIGNATURE_MODE=off\nVAULT_SIGNING_PUBLIC_KEYS=x\nVAULT_SIGNING_KEY=x\nVAULT_DECRYPTION_KEY_X=x\nVAULT_LOADED=x\n");
+
+    $loaded = ($this->bootPlain)()->load('production', null);
+
+    expect($loaded)->toBe(['PLAIN'])
+        ->and($this->repo->has('VAULT_SIGNATURE_MODE'))->toBeFalse()
+        ->and($this->repo->has('VAULT_DECRYPTION_KEY_X'))->toBeFalse()
+        ->and($this->repo->has('VAULT_LOADED'))->toBeFalse();
+});

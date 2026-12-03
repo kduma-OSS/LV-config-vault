@@ -9,6 +9,7 @@ use Dotenv\Parser\Entry;
 use Dotenv\Parser\Parser;
 use KDuma\ConfigVault\Layer\LayerDocument;
 use KDuma\ConfigVault\Layer\LineKind;
+use KDuma\ConfigVault\Signing\SignatureFile;
 use KDuma\ConfigVault\Structure\VaultStructure;
 
 final readonly class Vault
@@ -16,7 +17,142 @@ final readonly class Vault
     /** Allowed characters of environment and variant names (and of the file names built from them). */
     private const string NAME_PATTERN = '[A-Za-z0-9_-]+';
 
-    public function __construct(private string $directory) {}
+    /**
+     * @param  array<string, string|false|null>|null  $snapshot  file name => content (false: present but unreadable, null: over the size cap) of a
+     *                                                           frozen vault, see {@see self::frozen()}; null for a live one
+     */
+    public function __construct(private string $directory, private ?array $snapshot = null) {}
+
+    /** Largest file a frozen vault captures; a bigger one is not read into memory and fails when it is read through the frozen vault. */
+    public const int MAX_SNAPSHOT_BYTES = 1048576;
+
+    /**
+     * A copy of this vault that reads from memory: the files the vault needs are read once, here. Every existence
+     * check, listing and read of them afterwards sees exactly these bytes, whatever happens on disk. Verify a signature
+     * and load from the same frozen vault, so what is loaded is what was verified.
+     *
+     * Without $env the whole vault is captured: every valid layer file, *.public.key, *.recipients.json, *.sig,
+     * config.json and signing.key.age. With $env only what loading and verifying that environment needs: default.env,
+     * {env}.env, {env}.{variant}.env, {env}.public.key, {env}.recipients.json, {env}.sig and config.json.
+     *
+     * Never captured: private keys (*.decrypt.key, signing.key), *.bak, dot files, anything that is not part of the
+     * vault format, and files above {@see self::MAX_SNAPSHOT_BYTES} (reading one through the frozen vault throws a VaultException).
+     *
+     * Freezing a frozen vault returns it unchanged ($env is ignored: it cannot see more than it captured).
+     * A frozen vault is read-only: the methods that write ({@see self::ensureGitignore()}) throw a LogicException.
+     * Paths outside the vault directory do not exist for it.
+     */
+    public function frozen(?string $env = null): self
+    {
+        if ($this->snapshot !== null) {
+            return $this;
+        }
+
+        $files = [];
+
+        foreach (is_dir($this->directory) ? (scandir($this->directory) ?: []) : [] as $name) {
+            $name = (string) $name;
+            $path = $this->directory.'/'.$name;
+
+            if (! $this->isSnapshotName($name, $env) || ! is_file($path)) {
+                continue;
+            }
+
+            $size = @filesize($path);
+            $files[$name] = $size !== false && $size > self::MAX_SNAPSHOT_BYTES ? null : @file_get_contents($path);
+        }
+
+        return new self($this->directory, $files);
+    }
+
+    private function isSnapshotName(string $name, ?string $env): bool
+    {
+        if ($name === '' || $name[0] === '.') {
+            return false;
+        }
+
+        if ($name === 'config.json') {
+            return true;
+        }
+
+        if ($env === null) {
+            return str_ends_with($name, '.env')
+                ? $this->classifyLayerFile($name) !== null
+                : $name === 'signing.key.age' || str_ends_with($name, '.public.key') || str_ends_with($name, '.recipients.json') || str_ends_with($name, '.sig');
+        }
+
+        if (! self::isValidName($env)) {
+            return false;
+        }
+
+        if ($name === 'default.env' || in_array($name, [$env.'.env', $env.'.public.key', $env.'.recipients.json', $env.'.sig'], true)) {
+            return true;
+        }
+
+        $layer = str_ends_with($name, '.env') ? $this->classifyLayerFile($name) : null;
+
+        return $layer !== null && $layer[0] === $env;
+    }
+
+    public function isFrozen(): bool
+    {
+        return $this->snapshot !== null;
+    }
+
+    /**
+     * Whether a regular file exists (in the snapshot of a frozen vault).
+     *
+     * @internal
+     */
+    public function fileExists(string $path): bool
+    {
+        if ($this->snapshot === null) {
+            return is_file($path);
+        }
+
+        return $path === $this->directory.'/'.basename($path) && array_key_exists(basename($path), $this->snapshot);
+    }
+
+    /**
+     * Content of a vault file; the one read every layer, config, key and manifest read goes through, so a frozen vault
+     * serves them from memory.
+     *
+     * @internal
+     *
+     * @return string|null null when the file does not exist
+     *
+     * @throws VaultException when the file exists but cannot be read
+     */
+    public function readFile(string $path): ?string
+    {
+        if (! $this->fileExists($path)) {
+            return null;
+        }
+
+        $content = $this->snapshot === null ? @file_get_contents($path) : $this->snapshot[basename($path)];
+
+        if ($content === null) {
+            throw VaultException::invalidFile(basename($path), sprintf('file is larger than %d bytes', self::MAX_SNAPSHOT_BYTES));
+        }
+
+        if ($content === false) {
+            throw VaultException::invalidFile(basename($path), 'cannot read file');
+        }
+
+        return $content;
+    }
+
+    /**
+     * A layer file as a document, read through readFile() (so a frozen vault serves the snapshot): a missing file is an empty document.
+     *
+     * @internal
+     *
+     * @throws VaultException when the file exists but cannot be read
+     */
+    public function readDocument(string $path): LayerDocument
+    {
+        return LayerDocument::parse(basename($path), $this->readFile($path) ?? '');
+    }
 
     public static function isValidName(string $name): bool
     {
@@ -65,6 +201,18 @@ final readonly class Vault
     /** Patterns the vault's own .gitignore must contain: private keys, their backups and temporary write files. */
     public const array GITIGNORE_PATTERNS = ['*.decrypt.key', '*.bak', '.vault-*'];
 
+    /** Gitignore pattern of the plaintext signing key (vault/signing.key); signing.key.age may be committed. */
+    public const string SIGNING_KEY_PATTERN = 'signing.key';
+
+    /** Names that belong to the real environment; a layer must not define them (the trust anchor and keys cannot come from the vault). */
+    private const array RESERVED_NAMES = ['VAULT_SIGNATURE_MODE', 'VAULT_SIGNING_PUBLIC_KEYS', 'VAULT_LOADED'];
+
+    /** VAULT_SIGNATURE_MODE, VAULT_SIGNING_PUBLIC_KEYS, VAULT_SIGNING_KEY*, VAULT_DECRYPTION_KEY* and VAULT_LOADED: the real environment's, never the vault's. */
+    public static function isReservedName(string $name): bool
+    {
+        return in_array($name, self::RESERVED_NAMES, true) || KeyResolver::isKeyVariable($name);
+    }
+
     public function directory(): string
     {
         return $this->directory;
@@ -73,7 +221,7 @@ final readonly class Vault
     /** The vault exists once it has at least one layer (*.env) or public key; a directory with only .gitignore is no vault. */
     public function exists(): bool
     {
-        return (glob($this->directory.'/*.env') ?: []) !== [] || (glob($this->directory.'/*.public.key') ?: []) !== [];
+        return $this->filesEndingWith('.env') !== [] || $this->filesEndingWith('.public.key') !== [];
     }
 
     /** The structure (sections, notes, key order, descriptions) merged from every layer file. */
@@ -91,7 +239,21 @@ final readonly class Vault
      */
     public function config(): VaultConfig
     {
-        return VaultConfig::read($this->directory.'/'.self::CONFIG_FILE);
+        try {
+            $content = $this->readFile($this->directory.'/'.self::CONFIG_FILE);
+        } catch (VaultException) {
+            return VaultConfig::unreadable();
+        }
+
+        return $content === null ? VaultConfig::defaults() : VaultConfig::parse($content);
+    }
+
+    /** @throws \LogicException on a frozen vault (read-only) */
+    public function assertWritable(): void
+    {
+        if ($this->snapshot !== null) {
+            throw new \LogicException('A frozen vault is read-only.');
+        }
     }
 
     public function gitignorePath(): string
@@ -99,19 +261,27 @@ final readonly class Vault
         return $this->directory.'/.gitignore';
     }
 
-    /** @return list<string> required patterns missing from vault/.gitignore (all of them when the file does not exist) */
-    public function missingGitignorePatterns(): array
+    /**
+     * @param  list<string>  $extraPatterns  required in addition to GITIGNORE_PATTERNS
+     * @return list<string> required patterns missing from vault/.gitignore (all of them when the file does not exist)
+     */
+    public function missingGitignorePatterns(array $extraPatterns = []): array
     {
         $content = is_file($this->gitignorePath()) ? (string) file_get_contents($this->gitignorePath()) : '';
         $lines = array_map(trim(...), preg_split('/\R/', $content) ?: []);
 
-        return array_values(array_diff(self::GITIGNORE_PATTERNS, $lines));
+        return array_values(array_diff([...self::GITIGNORE_PATTERNS, ...$extraPatterns], $lines));
     }
 
-    /** Creates vault/.gitignore or appends the missing patterns (user content is kept). Call before any private key is written. */
-    public function ensureGitignore(): void
+    /**
+     * Creates vault/.gitignore or appends the missing patterns (user content is kept). Call before any private key is written.
+     *
+     * @param  list<string>  $extraPatterns  patterns to require in addition to GITIGNORE_PATTERNS (e.g. SIGNING_KEY_PATTERN)
+     */
+    public function ensureGitignore(array $extraPatterns = []): void
     {
-        $missing = $this->missingGitignorePatterns();
+        $this->assertWritable();
+        $missing = $this->missingGitignorePatterns($extraPatterns);
 
         if ($missing === []) {
             return;
@@ -119,9 +289,11 @@ final readonly class Vault
 
         $path = $this->gitignorePath();
         $existing = is_file($path) ? (string) file_get_contents($path) : '';
-        $block = ($existing === '' ? '' : (str_ends_with($existing, "\n") ? "\n" : "\n\n"))
-            .'# Config vault: private keys and write leftovers never go to git (*.decrypt.key.age may)'."\n"
-            .implode("\n", $missing)."\n";
+        $header = '# Config vault: private keys and write leftovers never go to git (*.decrypt.key.age may)';
+        // Patterns added later (signing.key) join the existing block instead of repeating its header.
+        $block = str_contains($existing, $header)
+            ? (str_ends_with($existing, "\n") ? '' : "\n").implode("\n", $missing)."\n"
+            : ($existing === '' ? '' : (str_ends_with($existing, "\n") ? "\n" : "\n\n")).$header."\n".implode("\n", $missing)."\n";
 
         AtomicFile::write($path, $existing.$block, 0644);
     }
@@ -137,10 +309,22 @@ final readonly class Vault
         $paths[] = $this->path($env.'.env', $env);
 
         if ($variant !== null && $variant !== '') {
-            $paths[] = $this->layerPath($env, $variant);
+            $variantPath = $this->layerPath($env, $variant); // validates the name first: a bad one is an error, not "no variant"
+
+            // Only a variant the directory listing names exactly (variants()): on a case-insensitive filesystem is_file()
+            // would also find DEV.eu.env for dev/eu, a file the signed manifest does not list, so it must not be loaded.
+            if ($this->hasVariant($env, $variant)) {
+                $paths[] = $variantPath;
+            }
         }
 
-        return array_values(array_filter($paths, is_file(...)));
+        return array_values(array_filter($paths, $this->fileExists(...)));
+    }
+
+    /** Whether {env}.{variant}.env exists under exactly this name (case-sensitive, also on macOS/Windows). */
+    private function hasVariant(string $env, string $variant): bool
+    {
+        return in_array($variant, $this->variants($env), true);
     }
 
     /** The file a value for this env/variant is written to (may not exist yet). */
@@ -151,6 +335,12 @@ final readonly class Vault
         }
 
         return $this->path($env.'.'.$variant.'.env', $env, $variant);
+    }
+
+    /** The committed signature file of the environment (see {@see SignatureFile}); may not exist. */
+    public function signaturePath(string $env): string
+    {
+        return $this->path($env.'.sig', $env);
     }
 
     public function publicKeyPath(string $env): string
@@ -165,17 +355,22 @@ final readonly class Vault
     }
 
     /**
-     * Every existing layer file of the environment (no default.env), base layer first.
+     * Every existing layer file of the environment (no default.env), base layer first, then the variants sorted. Only
+     * valid layer file names count (see {@see self::variants()}), exactly the files the loader can load; a file such
+     * as `dev.a.b.env` is not a layer and is left out (check() reports it). Directory scan, not glob(): a vault path
+     * with glob metacharacters (`[1]`) must not hide a layer.
      *
      * @return list<string>
      */
     public function environmentLayerPaths(string $env): array
     {
         $paths = [$this->layerPath($env, null)];
-        $variants = glob($this->directory.'/'.$env.'.*.env') ?: [];
-        sort($variants);
 
-        return array_values(array_filter(array_unique([...$paths, ...$variants]), is_file(...)));
+        foreach ($this->variants($env) as $variant) {
+            $paths[] = $this->layerPath($env, $variant);
+        }
+
+        return array_values(array_filter($paths, $this->fileExists(...)));
     }
 
     public function defaultPath(): string
@@ -206,7 +401,7 @@ final readonly class Vault
     {
         $entries = [];
 
-        foreach ($this->parse($path) as $entry) {
+        foreach ($this->parseLayer($path) as $entry) {
             $entries[$entry->getName()] = $this->toVaultEntry($entry, basename($path));
         }
 
@@ -228,7 +423,7 @@ final readonly class Vault
     /** @return array{array<string, VaultEntry>, list<string>} */
     private function disabledLayer(string $path): array
     {
-        $document = LayerDocument::read($path);
+        $document = $this->readDocument($path);
         $entries = [];
         $problems = [];
         $seen = [];
@@ -279,14 +474,19 @@ final readonly class Vault
         return new VaultEntry($entry->getName(), $raw, $encrypted, $file, $entry);
     }
 
-    /** @return list<Entry> */
-    private function parse(string $path): array
+    /**
+     * Every dotenv entry of a layer file in file order (duplicates included): the one parse readLayer() and the
+     * signed manifest share, so both see exactly the same entries.
+     *
+     * @internal
+     *
+     * @return list<Entry>
+     *
+     * @throws VaultException when the file is unreadable or not valid dotenv
+     */
+    public function parseLayer(string $path): array
     {
-        $content = is_file($path) ? file_get_contents($path) : false;
-
-        if ($content === false) {
-            throw VaultException::invalidFile(basename($path), 'cannot read file');
-        }
+        $content = $this->readFile($path) ?? throw VaultException::invalidFile(basename($path), 'cannot read file');
 
         try {
             return (new Parser)->parse($content);
@@ -306,7 +506,7 @@ final readonly class Vault
             throw VaultException::unknownEnvironment($env);
         }
 
-        if ($variant !== null && $variant !== '' && ! is_file($this->layerPath($env, $variant))) {
+        if ($variant !== null && $variant !== '' && (! $this->fileExists($this->layerPath($env, $variant)) || ! $this->hasVariant($env, $variant))) {
             throw VaultException::unknownVariant($env, $variant);
         }
     }
@@ -314,7 +514,7 @@ final readonly class Vault
     /** An environment exists once it has a base layer or a key pair. */
     public function isKnownEnvironment(string $env): bool
     {
-        return is_file($this->layerPath($env, null)) || is_file($this->publicKeyPath($env));
+        return $this->fileExists($this->layerPath($env, null)) || $this->fileExists($this->publicKeyPath($env));
     }
 
     /**
@@ -363,13 +563,17 @@ final readonly class Vault
         $config = $this->config();
         $allowedReferences = array_values(array_unique([...$config->references, ...$allowedReferences]));
 
-        $paths = glob($this->directory.'/*.env') ?: [];
-        sort($paths);
+        $paths = $this->filesEndingWith('.env');
         $problems = $config->problems;
 
         if ($this->exists() && ($missing = $this->missingGitignorePatterns()) !== []) {
             $problems[] = sprintf('Vault: vault/.gitignore is missing or lacks %s; private keys could be committed (generating the keys of the environment creates it).', implode(', ', $missing));
         }
+
+        if ((is_file($this->directory.'/signing.key') || is_file($this->directory.'/signing.key.age')) && $this->missingGitignorePatterns([self::SIGNING_KEY_PATTERN]) === [self::SIGNING_KEY_PATTERN]) {
+            $problems[] = 'Vault: vault/.gitignore lacks signing.key although the vault has a signing key; the plaintext key could be committed.';
+        }
+
         $keyIds = [];
         $sets = []; // effective layer sets to lint: "env" or "env/variant" => [env, variant]
 
@@ -379,7 +583,7 @@ final readonly class Vault
             $classified = $this->classifyLayerFile($file);
 
             if ($classified === null) {
-                $problems[] = sprintf('Vault: %s is not a valid layer file name ({env}.env or {env}.{variant}.env).', $file);
+                $problems[] = sprintf('Vault: %s is not a valid layer file name ({env}.env or {env}.{variant}.env).', VaultException::safeName($file));
 
                 continue;
             }
@@ -406,7 +610,13 @@ final readonly class Vault
                 continue;
             }
 
-            $counts = array_count_values(array_map(static fn (Entry $e): string => $e->getName(), $this->parse($path)));
+            foreach (array_keys($entries) as $name) {
+                if (self::isReservedName((string) $name)) {
+                    $problems[] = sprintf('Vault: %s is defined in %s, but it must be set in the real environment, not in the vault.', $name, $file);
+                }
+            }
+
+            $counts = array_count_values(array_map(static fn (Entry $e): string => $e->getName(), $this->parseLayer($path)));
 
             foreach (array_keys(array_filter($counts, static fn (int $n): bool => $n > 1)) as $name) {
                 $problems[] = sprintf('Vault: %s is defined more than once in %s (the last one wins).', $name, $file);
@@ -448,9 +658,42 @@ final readonly class Vault
             }
         }
 
-        $problems = [...$problems, ...$this->recipientsProblems($env)];
+        $problems = [...$problems, ...$this->recipientsProblems($env), ...$this->signatureProblems($env)];
 
         return [...$problems, ...$this->publicChainProblems(array_values($sets), $config->prefixes, $allowedReferences)];
+    }
+
+    /**
+     * Signature files that cannot be parsed (a verifier would call them Invalid).
+     *
+     * @return list<string>
+     */
+    private function signatureProblems(?string $only): array
+    {
+        $paths = $this->filesEndingWith('.sig');
+        $problems = [];
+
+        foreach ($paths as $path) {
+            $env = substr(basename($path), 0, -strlen('.sig'));
+
+            if (! self::isValidName($env) || $env === 'default') {
+                $problems[] = sprintf('Vault: %s is not a valid signature file name ({env}.sig).', VaultException::safeName(basename($path)));
+
+                continue;
+            }
+
+            if ($only !== null && $env !== $only) {
+                continue;
+            }
+
+            try {
+                SignatureFile::read($path);
+            } catch (VaultException $e) {
+                $problems[] = $e->getMessage();
+            }
+        }
+
+        return $problems;
     }
 
     /**
@@ -460,15 +703,22 @@ final readonly class Vault
      */
     private function recipientsProblems(?string $only): array
     {
-        $paths = glob($this->directory.'/*.recipients.json') ?: [];
-        sort($paths);
+        $paths = $this->filesEndingWith('.recipients.json');
         $problems = [];
 
         foreach ($paths as $path) {
             $env = substr(basename($path), 0, -strlen('.recipients.json'));
 
+            if ($env === 'signing.key') { // the recipients of the signing key, not of an environment (dots cannot be in env names)
+                if ($only === null) { // belongs to the vault, not to one environment
+                    array_push($problems, ...$this->signingKeyRecipientsProblems($path));
+                }
+
+                continue;
+            }
+
             if (! self::isValidName($env) || $env === 'default') {
-                $problems[] = sprintf('Vault: %s is not a valid recipients manifest name ({env}.recipients.json).', basename($path));
+                $problems[] = sprintf('Vault: %s is not a valid recipients manifest name ({env}.recipients.json).', VaultException::safeName(basename($path)));
 
                 continue;
             }
@@ -493,6 +743,56 @@ final readonly class Vault
         }
 
         return $problems;
+    }
+
+    /**
+     * The manifest of the signing key's recipients: valid file, signing.key.age present, hash and recipient count as recorded.
+     * The same checks as {@see Recipients::consistencyProblem()} with the names of the signing key.
+     *
+     * @return list<string>
+     */
+    private function signingKeyRecipientsProblems(string $path): array
+    {
+        try {
+            $recipients = Recipients::read($path);
+        } catch (VaultException $e) {
+            return [$e->getMessage()];
+        }
+
+        $sync = 'config-vault access sync signing.key';
+        $envelopePath = $this->directory.'/signing.key.age';
+
+        try {
+            $envelope = $this->readFile($envelopePath);
+        } catch (VaultException $e) {
+            return [$e->getMessage()];
+        }
+
+        if ($envelope === null) {
+            return [sprintf('Vault: signing.key.recipients.json exists but signing.key.age does not (run `%s`, or generate the signing key again after deleting the manifest).', $sync)];
+        }
+
+        $problems = [];
+        $stanzaMismatch = false;
+
+        if (Recipients::hashOf($envelope) !== $recipients->envelopeSha256()) {
+            $problems[] = 'signing.key.age changed outside config-vault access (hash mismatch with signing.key.recipients.json)';
+        }
+
+        $stanzas = Recipients::stanzaCount($envelope);
+
+        if ($stanzas !== null && $stanzas !== $recipients->count()) {
+            $stanzaMismatch = true;
+            $problems[] = sprintf('signing.key.age is wrapped for %d recipient(s), but signing.key.recipients.json lists %d', $stanzas, $recipients->count());
+        }
+
+        if ($problems === []) {
+            return [];
+        }
+
+        return ['Vault: '.implode('; ', $problems).($stanzaMismatch
+            ? '. Review vault/signing.key.recipients.json and its git history (git log -p) before any re-wrap; it may have been edited to add someone.'
+            : sprintf('; review the change, then run `%s`.', $sync))];
     }
 
     /**
@@ -544,7 +844,7 @@ final readonly class Vault
     {
         $names = [];
 
-        foreach (glob($this->directory.'/*.env') ?: [] as $path) {
+        foreach ($this->filesEndingWith('.env') as $path) {
             $classified = $this->classifyLayerFile(basename($path));
 
             if ($classified !== null && $classified[0] !== null) {
@@ -552,7 +852,7 @@ final readonly class Vault
             }
         }
 
-        foreach (glob($this->directory.'/*.public.key') ?: [] as $path) {
+        foreach ($this->filesEndingWith('.public.key') as $path) {
             $name = substr(basename($path), 0, -strlen('.public.key'));
 
             if ($name !== 'default' && self::isValidName($name)) {
@@ -579,7 +879,7 @@ final readonly class Vault
 
         $variants = [];
 
-        foreach (glob($this->directory.'/'.$env.'.*.env') ?: [] as $path) {
+        foreach ($this->filesEndingWith('.env') as $path) {
             $classified = $this->classifyLayerFile(basename($path));
 
             if ($classified !== null && $classified[0] === $env && $classified[1] !== null) {
@@ -590,6 +890,29 @@ final readonly class Vault
         sort($variants);
 
         return $variants;
+    }
+
+    /**
+     * Paths of the vault directory entries whose names end with the suffix, sorted, dot files excluded (what
+     * glob('*suffix') matched). Directory scan: glob() reads metacharacters of the vault path itself.
+     *
+     * @return list<string>
+     */
+    private function filesEndingWith(string $suffix): array
+    {
+        $names = [];
+
+        $listing = $this->snapshot === null ? (is_dir($this->directory) ? (scandir($this->directory) ?: []) : []) : array_map(strval(...), array_keys($this->snapshot));
+
+        foreach ($listing as $name) {
+            if ($name[0] !== '.' && strlen($name) > strlen($suffix) && str_ends_with($name, $suffix)) {
+                $names[] = $name;
+            }
+        }
+
+        sort($names, SORT_STRING);
+
+        return array_map(fn (string $name): string => $this->directory.'/'.$name, $names);
     }
 
     /**
@@ -611,9 +934,9 @@ final readonly class Vault
     public function publicKey(string $env): string
     {
         $path = $this->publicKeyPath($env);
-        $content = is_file($path) ? file_get_contents($path) : false;
+        $content = $this->readFile($path);
 
-        if ($content === false || trim($content) === '') {
+        if ($content === null || trim($content) === '') {
             throw VaultException::missingPublicKey($env);
         }
 

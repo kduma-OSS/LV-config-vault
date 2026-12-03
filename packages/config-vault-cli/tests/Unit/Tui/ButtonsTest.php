@@ -176,7 +176,7 @@ it('builds the Actions menu from BINDINGS: every binding with a menu entry, ever
     $entries = MatrixView::menuEntries();
     $withMenu = array_filter(MatrixView::BINDINGS, static fn (array $b): bool => $b['menu'] !== null);
 
-    expect(count($entries))->toBe(count($withMenu))->and(count($entries))->toBe(16);
+    expect(count($entries))->toBe(count($withMenu))->and(count($entries))->toBe(17);
 
     foreach (MatrixView::BINDINGS as $i => $binding) {
         if ($binding['action'] !== null && $binding['action'] !== MatrixView::INTERRUPT) {
@@ -190,7 +190,7 @@ it('builds the Actions menu from BINDINGS: every binding with a menu entry, ever
 
     // changes first, then views, Quit last
     expect(array_map(static fn (string $e): string => trim(explode('  ', $e)[0]), array_values($entries)))->toBe([
-        'Open the cell', 'Add a variable', 'Layout', 'Edit description', 'Move variable to section', 'Enable or disable cell', 'Convert commented definition', 'Undo a pending change', 'Discard all pending changes', 'Review and save',
+        'Open the cell', 'Add a variable', 'Layout', 'Edit description', 'Move variable to section', 'Enable or disable cell', 'Convert commented definition', 'Undo a pending change', 'Discard all pending changes', 'Review and save', 'Sign',
         'Find a variable', 'Choose the columns', 'Show only missing variables', 'Mouse on or off', 'Help: every key', 'Quit',
     ]);
 });

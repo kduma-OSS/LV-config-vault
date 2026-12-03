@@ -8,6 +8,7 @@ use Illuminate\Contracts\Foundation\Application as ApplicationContract;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Env;
 use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Signing\SignaturePolicy;
 use KDuma\ConfigVault\Vault;
 
 /**
@@ -40,5 +41,17 @@ final class ConfigVault
                 return is_string($value) ? $value : null;
             },
         ));
+        // not a singleton: tests and long-lived workers may swap the Vault instance, the policy follows it
+        $app->bindIf(SignaturePolicy::class, static fn (ApplicationContract $app): SignaturePolicy => self::policy($app->make(Vault::class)));
+    }
+
+    /**
+     * The signature policy over the real environment. VAULT_SIGNATURE_MODE is read RAW from the Env repository:
+     * Env::get() turns "true", "false" and "null" into PHP values, which would silently switch the mode off.
+     * Here "true" stays the string "true" and is rejected as an invalid mode (fail closed).
+     */
+    public static function policy(Vault $vault): SignaturePolicy
+    {
+        return new SignaturePolicy($vault, static fn (string $name): ?string => Env::getRepository()->get($name));
     }
 }

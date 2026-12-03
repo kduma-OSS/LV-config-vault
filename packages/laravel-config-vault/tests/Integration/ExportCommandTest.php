@@ -6,15 +6,10 @@ use Dotenv\Loader\Loader;
 use Dotenv\Parser\Parser;
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
-use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Env;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\LaravelConfigVault\VaultBootstrapper;
-use Symfony\Component\Console\Output\ConsoleOutputInterface;
-use Symfony\Component\Console\Output\ConsoleSectionOutput;
-use Symfony\Component\Console\Output\OutputInterface;
-use Symfony\Component\Console\Output\StreamOutput;
 
 require_once __DIR__.'/VaultCommandTestCase.php';
 
@@ -311,45 +306,6 @@ it('does not take values inherited from a parent that loaded a vault for overrid
     }
 });
 
-/** Runs a command with a console output whose stderr is separate from stdout; returns [exit code, stdout, stderr]. */
-function vaultTestRunSplit(string $command, array $parameters): array
-{
-    $output = new class extends StreamOutput implements ConsoleOutputInterface
-    {
-        private StreamOutput $error;
-
-        public function __construct()
-        {
-            parent::__construct(fopen('php://memory', 'w+'));
-            $this->error = new StreamOutput(fopen('php://memory', 'w+'));
-        }
-
-        public function getErrorOutput(): OutputInterface
-        {
-            return $this->error;
-        }
-
-        public function setErrorOutput(OutputInterface $error): void {}
-
-        public function section(): ConsoleSectionOutput
-        {
-            throw new LogicException('unused');
-        }
-
-        public function contents(bool $error = false): string
-        {
-            $stream = $error ? $this->error->getStream() : $this->getStream();
-            rewind($stream);
-
-            return (string) stream_get_contents($stream);
-        }
-    };
-
-    $code = app(Kernel::class)->call($command, $parameters, $output);
-
-    return [$code, $output->contents(), $output->contents(true)];
-}
-
 it('exports with --public --allow-ref: pure json on stdout, override lines on stderr', function (): void {
     file_put_contents(vaultTestDir().'/staging.env', "VITE_LABEL=\"\${VT_LABEL}\"\nVITE_OK=vault\nVT_LABEL=app\nDB_PASSWORD=".KeyPair::seal('staging', 'DB_PASSWORD', 'hunter 2', $this->pair->publicKey())."\n");
     Env::getRepository()->set('VITE_OK', 'from-env');
@@ -445,4 +401,21 @@ it('fails --public when a selected entry references an encrypted one', function 
     expect($code)->not->toBe(0)
         ->and($stdout.$stderr)->toContain('VITE_DSN -> DB_PASSWORD (encrypted) would be public in the bundle')
         ->and($stdout.$stderr)->not->toContain('hunter');
+});
+
+it('notes the key command on stderr: stdout is only the export', function (): void {
+    Env::getRepository()->set('VAULT_DECRYPTION_KEY_COMMAND_STAGING', 'echo '.escapeshellarg($this->pair->secretKey()));
+
+    app()->forgetInstance(KeyResolver::class); // no key memoized by an earlier test
+
+    try {
+        [$code, $stdout, $stderr] = vaultTestRunSplit('vault:export', ['env' => 'staging']);
+
+        expect($code)->toBe(0)
+            ->and($stdout)->toContain('DB_PASSWORD="hunter 2"')->not->toContain('Resolving')
+            ->and(array_filter(explode("\n", trim($stdout)), static fn (string $line): bool => preg_match('/^[A-Z_]+=/', $line) !== 1))->toBe([]) // only dotenv lines
+            ->and($stderr)->toContain('Resolving the private key for staging…');
+    } finally {
+        Env::getRepository()->clear('VAULT_DECRYPTION_KEY_COMMAND_STAGING');
+    }
 });
