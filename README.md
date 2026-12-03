@@ -78,6 +78,8 @@ bin/release --package all --bump minor --reason "Release notes" --dry-run
 
 A live run tests the project, commits version changes when needed, pushes package tags, and dispatches the [publish workflow](.github/workflows/release.yml). Tags use `vX.Y.Z-<package>` for stable releases and `vX.Y.Z-beta.N-<package>` for betas. See [`bin/release`](bin/release) for version and dependency rules.
 
+Publishing uses GitHub Actions OIDC. Set `REGISTRY_URL` to the registry's public URL and configure a credential with the `publish` role to trust `release.yml` on `refs/tags/*`. If binary publishing stops partway through, use **Re-run failed jobs** within the registry's append window to reuse the original binaries and checksums.
+
 ### Maintenance releases
 
 To patch an older line (for example 0.7 while `main` is on 0.8), cut a branch named `X.Y.x` from that line's latest release tag, then backport fixes to it through pull requests. Pull requests into the branch run the tests. Direct pushes to it do not.
@@ -93,8 +95,6 @@ RELEASE_BRANCH=0.7.x bin/release --package laravel-config-vault --bump patch --r
 ```
 
 A stable release below a higher stable release of the same package does not become the GitHub "Latest" release. When you release several lines, release the oldest first.
-
-Publishing uses GitHub Actions OIDC. Set `REGISTRY_URL` to the registry's public URL and configure a credential with the `publish` role to trust `release.yml` on `refs/tags/*`. If binary publishing stops partway through, use **Re-run failed jobs** within the registry's append window to reuse the original binaries and checksums.
 
 ## License
 
