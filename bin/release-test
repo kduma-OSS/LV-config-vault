@@ -641,6 +641,39 @@ check "usage mentions --version" bash -c 'bin/release --help | grep -q -- "--ver
 check "usage lists the bumps" bash -c 'bin/release --help | grep -q -- "--bump prerelease|prepatch|preminor|premajor|patch|minor|major|release"'
 check "usage mentions the beta version form" bash -c 'bin/release --help | grep -q -- "X.Y.Z\[-beta.N\]"'
 
+echo "# maintenance branch 0.7.x: patch of an older line while main has newer tags"
+mkrepo; tag_all 0.7.0; git push -q origin --tags
+git branch 0.7.x; git push -q origin 0.7.x
+touch_src laravel-config-vault
+rel --package all --version 0.8.0-beta.1 --yes >/dev/null
+main_head=$(git rev-parse HEAD)
+check "main has the 0.8.0-beta.1 tags" git rev-parse -q --verify refs/tags/v0.8.0-beta.1-config-vault-cli
+git checkout -q 0.7.x
+echo "// $RANDOM" >>packages/laravel-config-vault/src/a.php; git commit -qam "fix on 0.7.x"; git push -q origin 0.7.x
+eq "last_version ignores tags of main" "$(last_version laravel-config-vault)" 0.7.0
+check "main's branch name is refused on 0.7.x" bash -c '! bin/release --reason r --package laravel-config-vault --bump patch --yes'
+export RELEASE_BRANCH=0.7.x
+out=$(rel --package laravel-config-vault --bump patch --dry-run)
+check "plan: laravel 0.7.0 -> 0.7.1" grep -q '| laravel-config-vault | 0.7.0 | 0.7.1 | yes | release (requires config-vault ^0.7.0) |' <<<"$out"
+check "plan: cli cascades to 0.7.1" grep -q '| config-vault-cli | 0.7.0 | 0.7.1 | no | release ' <<<"$out"
+out=$(bin/release --reason r --package laravel-config-vault --version 0.7.0 --dry-run 2>&1 || true)
+check "--version 0.7.0 is not above the last release" grep -q -- '--version 0.7.0 is not above the last release of: laravel-config-vault (0.7.0)' <<<"$out"
+check "--version 0.7.1 accepted" rel --package laravel-config-vault --version 0.7.1 --dry-run
+rel --package laravel-config-vault --bump patch --yes >/dev/null
+eq "tags v0.7.1 of laravel and cli" "$(git tag -l 'v0.7.1-*' | sort | tr '\n' ' ')" "v0.7.1-config-vault-cli v0.7.1-laravel-config-vault "
+eq "config-vault floor stays ^0.7.0" "$(jqr '.require["kduma/config-vault"]' packages/laravel-config-vault/composer.json)" '^0.7.0'
+eq "cli floors" "$(cli_req)" '^0.7.0,^0.7.1'
+eq "pushed to origin 0.7.x" "$(git rev-parse HEAD)" "$(git ls-remote origin refs/heads/0.7.x | cut -f1)"
+eq "origin main untouched" "$(git ls-remote origin refs/heads/main | cut -f1)" "$main_head"
+check "tags pushed" bash -c '[[ $(git ls-remote --tags origin "v0.7.1-*" | grep -vc "\^{}") == 2 ]]'
+msg=$(git tag -l --format='%(contents)' v0.7.1-laravel-config-vault)
+check "tag message lists only 0.7.x commits" bash -c '[[ $1 == *"fix on 0.7.x"* && $1 != *"change laravel-config-vault"* ]]' _ "$msg"
+echo "// $RANDOM" >>packages/laravel-config-vault/src/a.php; git commit -qam "another fix"; git push -q origin 0.7.x
+git tag -a v0.7.2-laravel-config-vault -m r; git push -q origin v0.7.2-laravel-config-vault; git tag -d v0.7.2-laravel-config-vault >/dev/null
+out=$(bin/release --reason r --package laravel-config-vault --bump patch --yes 2>&1 || true)
+check "a tag existing only on origin is refused" grep -q 'tags already exist.*v0.7.2-laravel-config-vault' <<<"$out"
+unset RELEASE_BRANCH
+
 echo "# bin/release-notes marks beta tags as GitHub pre-releases"
 mkrepo; cp "$SRC/bin/release-notes" bin/release-notes
 printf '#!/bin/sh\necho "$*" >> "$GH_LOG"\n[ "$1 $2" != "release view" ]\n' >"$WORK/fakebin/gh"
@@ -649,6 +682,13 @@ for v in 0.6.0-beta.1 0.6.0; do git tag -a "v$v-config-vault" -m "Why"; git push
 check "beta tag: --prerelease" grep -q -- '^release create v0.6.0-beta.1-config-vault .*--notes-file .* --prerelease$' "$GH_LOG"
 : >"$GH_LOG"; bin/release-notes v0.6.0-config-vault >/dev/null 2>&1
 check "stable tag: no --prerelease" bash -c 'grep -q "^release create v0.6.0-config-vault " "$1" && ! grep -q -- --prerelease "$1"' _ "$GH_LOG"
+git tag -a v0.5.9-config-vault -m "Why"; git push -q origin v0.5.9-config-vault
+: >"$GH_LOG"; bin/release-notes v0.5.9-config-vault >/dev/null 2>&1
+check "backport of a stable line: --latest=false" grep -q -- '--latest=false' "$GH_LOG"
+: >"$GH_LOG"; bin/release-notes v0.6.0-config-vault >/dev/null 2>&1
+check "highest stable: no --latest=false" bash -c '! grep -q -- --latest=false "$1"' _ "$GH_LOG"
+: >"$GH_LOG"; bin/release-notes v0.6.0-beta.1-config-vault >/dev/null 2>&1
+check "beta tag: no --latest=false" bash -c '! grep -q -- --latest=false "$1"' _ "$GH_LOG"
 printf '#!/bin/sh\necho "$*" >> "$GH_LOG"\n' >"$WORK/fakebin/gh"
 
 echo
