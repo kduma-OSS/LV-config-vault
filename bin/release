@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016
 # Prepare a release of one or all packages of the monorepo: bump versions, commit, tag, push, trigger publishing.
-# Used by .github/workflows/prepare-release.yml; can be dry-run locally. See README.md ("Releasing").
+# Used by .github/workflows/prepare-release.yml. See docs/maintainers/releases.md for local dry runs.
 #
 #   bin/release --package all --bump prerelease|prepatch|preminor|premajor|patch|minor|major|release --reason "..." [--force] [--dry-run] [--yes]
 #   bin/release --package all --version 0.5.0|0.5.0-beta.1 --reason "..."   (exact version instead of --bump)
