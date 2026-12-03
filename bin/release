@@ -5,6 +5,7 @@
 #
 #   bin/release --package all --bump prerelease|prepatch|preminor|premajor|patch|minor|major|release --reason "..." [--force] [--dry-run] [--yes]
 #   bin/release --package all --version 0.5.0|0.5.0-beta.1 --reason "..."   (exact version instead of --bump)
+# Runs on main, or on a maintenance branch X.Y.x (RELEASE_BRANCH=X.Y.x) for a patch of an older line: only tags reachable from HEAD count as last releases.
 set -euo pipefail
 
 # Dependencies come before their dependents (asserted below). TYPE: composer (version from the tag, root composer.json
@@ -93,8 +94,8 @@ vmax() { # stdin: versions -> the highest in semver order (sort -V puts X.Y.Z be
     echo "$best"
 }
 
-last_version() { # highest X.Y.Z[-beta.N] of tags v<it>-<pkg>, empty when none (anchored: other packages' names share suffixes)
-    git tag -l "v*-$1" | sed -En "s/^v(${VERSION_RE:1:-1})-$1\$/\1/p" | vmax
+last_version() { # highest X.Y.Z[-beta.N] of tags v<it>-<pkg> reachable from HEAD (a maintenance branch ignores newer lines), empty when none (anchored: other packages' names share suffixes)
+    git tag -l --merged HEAD "v*-$1" | sed -En "s/^v(${VERSION_RE:1:-1})-$1\$/\1/p" | vmax
 }
 
 bump_version() { # version level: next version of its core; pre* levels add -beta.1, prerelease continues a beta
@@ -305,6 +306,16 @@ echo "$report"
 [[ -z $blocked ]] || die "dependencies with unreleased changes that are not part of this release ($blocked): use --package all (or release the dependencies together with it)"
 [[ -z $on_beta ]] || die "a stable release cannot depend on a beta ($on_beta): release the dependencies too (--package all; --bump release promotes them)"
 [[ -z $not_above ]] || die "--version $version is not above the last release of: $not_above"
+
+# A tag that exists anywhere (any branch, local or origin) is never created again; last_version only sees HEAD's ancestry.
+taken=''
+for pkg in "${PACKAGES[@]}"; do
+    needs_release "$pkg" || continue
+    tag="v${next[$pkg]}-$pkg"
+    if git rev-parse -q --verify "refs/tags/$tag" >/dev/null ||
+        { ((!dry_run)) && [[ -n $(git ls-remote --tags origin "refs/tags/$tag") ]]; }; then taken+="${taken:+, }$tag"; fi
+done
+[[ -z $taken ]] || die "tags already exist (released from another branch?): $taken"
 
 order=()
 for pkg in "${PACKAGES[@]}"; do
