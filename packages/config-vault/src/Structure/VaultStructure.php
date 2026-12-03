@@ -67,7 +67,7 @@ final readonly class VaultStructure
     {
         $paths = [];
 
-        if (is_file($vault->defaultPath())) {
+        if ($vault->fileExists($vault->defaultPath())) {
             $paths[] = $vault->defaultPath();
         }
 
@@ -75,7 +75,7 @@ final readonly class VaultStructure
             foreach ([null, ...$vault->variants($env)] as $variant) {
                 $path = $vault->layerPath($env, $variant);
 
-                if (is_file($path)) {
+                if ($vault->fileExists($path)) {
                     $paths[] = $path;
                 }
             }
@@ -91,7 +91,7 @@ final readonly class VaultStructure
         $linked = [];
 
         foreach (self::layerPaths($vault) as $path) {
-            $documents[basename($path)] = LayerDocument::read($path);
+            $documents[basename($path)] = $vault->readDocument($path);
             $linked[basename($path)] = is_link($path);
         }
 

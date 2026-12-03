@@ -56,7 +56,6 @@ it('goes stale on every change that is loaded', function (Closure $change): void
     'value changed' => [fn (string $d) => file_put_contents("$d/dev.env", "C=4\nD='\${A}'\nE=\n")],
     'entry added' => [fn (string $d) => file_put_contents("$d/dev.env", "C=3\nD='\${A}'\nE=\nG=1\n")],
     'entry removed' => [fn (string $d) => file_put_contents("$d/dev.env", "C=3\nD='\${A}'\n")],
-    'lines reordered' => [fn (string $d) => file_put_contents("$d/dev.env", "D='\${A}'\nC=3\nE=\n")],
     'duplicate name added' => [fn (string $d) => file_put_contents("$d/dev.env", "C=3\nD='\${A}'\nE=\nC=3\n")],
     'single vs double quotes with a reference' => [fn (string $d) => file_put_contents("$d/dev.env", "C=3\nD=\"\${A}\"\nE=\n")],
     'empty value vs value-less' => [fn (string $d) => file_put_contents("$d/dev.env", "C=3\nD='\${A}'\nE\n")],

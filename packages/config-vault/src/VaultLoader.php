@@ -54,7 +54,12 @@ final readonly class VaultLoader
         // Cycles make no progress: whatever is left is loaded as it is.
         while ($pending !== []) {
             $ready = array_filter($pending, fn (Entry $entry): bool => array_intersect_key(array_flip($references[$entry->getName()] ?? []), $pending) === []);
-            $ready = $ready === [] ? $pending : $ready;
+
+            if ($ready === []) {
+                // a cycle: what is left is loaded as it is, in name order, so the result does not depend on the order of the lines in the layer files
+                ksort($pending, SORT_STRING);
+                $ready = $pending;
+            }
 
             $loader->load($target, array_values($ready));
             $pending = array_diff_key($pending, $ready);

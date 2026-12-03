@@ -99,8 +99,12 @@ final readonly class Vault
         return $this->snapshot !== null;
     }
 
-    /** Whether a regular file exists (in the snapshot of a frozen vault). */
-    private function fileExists(string $path): bool
+    /**
+     * Whether a regular file exists (in the snapshot of a frozen vault).
+     *
+     * @internal
+     */
+    public function fileExists(string $path): bool
     {
         if ($this->snapshot === null) {
             return is_file($path);
@@ -136,6 +140,18 @@ final readonly class Vault
         }
 
         return $content;
+    }
+
+    /**
+     * A layer file as a document, read through readFile() (so a frozen vault serves the snapshot): a missing file is an empty document.
+     *
+     * @internal
+     *
+     * @throws VaultException when the file exists but cannot be read
+     */
+    public function readDocument(string $path): LayerDocument
+    {
+        return LayerDocument::parse(basename($path), $this->readFile($path) ?? '');
     }
 
     public static function isValidName(string $name): bool
@@ -407,7 +423,7 @@ final readonly class Vault
     /** @return array{array<string, VaultEntry>, list<string>} */
     private function disabledLayer(string $path): array
     {
-        $document = LayerDocument::read($path);
+        $document = $this->readDocument($path);
         $entries = [];
         $problems = [];
         $seen = [];
