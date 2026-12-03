@@ -118,7 +118,7 @@ Rules:
 - With `APP_ENV=testing` the vault is skipped (`VAULT_FORCE=1` loads it).
 - `php artisan test` and `dusk*` commands never load the vault.
 - Without a `vault/` directory the package does nothing.
-- Encrypted entries without an available key stop the application with an error naming the entries and the accepted variables. This is intentional.
+- Encrypted entries without an available key stop the application with an error naming the entries and the accepted variables. This is intentional (not on soft commands, see below).
 - `VAULT_SKIP_ENCRYPTED=1` loads plain values only and needs no key (e.g. for `npm run build`). Combined with `config:cache` or `optimize` it is refused
   (`refusing to cache config without secrets`), since the cache would lack the secrets.
 
@@ -137,9 +137,20 @@ Rules:
 
 ### Soft commands
 
-These never need decrypted values and work without a key and without an explicit environment (only plain values are loaded when an environment is known):
+These never fail because of the key and work without an explicit environment:
 `config:clear`, `optimize:clear`, `vendor:publish`, `package:discover` (so `composer install` works), `list`, `help`, bare `artisan`,
 and any call with `--help` or `-h` as a separate token (before `--`). Only exact command names count, abbreviations (`config:c`) are not soft.
+On soft commands the vault decrypts when a key is available from a source that never prompts: `VAULT_DECRYPTION_KEY_{ENV}`, `VAULT_DECRYPTION_KEY`, or `vault/{env}.decrypt.key`.
+`VAULT_DECRYPTION_KEY_COMMAND_{ENV}` is never run there (it could prompt or hang `composer install`); with only a key command configured, only plain values are loaded.
+A key that does not match or cannot decrypt prints one `[config-vault]` warning and only plain values are loaded.
+Without a key, encrypted values are left unset: `env()` returns `null` (or its default). `VAULT_SKIP_ENCRYPTED=1` still loads plain values only.
+
+**Boot code must tolerate a missing secret.** Laravel boots every service provider (and route files such as `routes/channels.php`) for every artisan command, including `package:discover` run by `composer install`. On a machine without the key, any code that reads an encrypted value during boot gets `null`: e.g. the Pusher broadcaster built by `Broadcast::channel()` fails with `Argument #2 ($secret) must be of type string, null given`. Keep the key on servers that run `composer install` (there it is decrypted), and make boot-time code tolerate `null` elsewhere (CI, builds), e.g. `'secret' => env('PUSHER_APP_SECRET', '')` in `config/broadcasting.php`, or fall back to the `null` broadcaster when the secret is missing:
+
+```php
+'default' => env('PUSHER_APP_SECRET') === null && env('BROADCAST_CONNECTION') === 'pusher' ? 'null' : env('BROADCAST_CONNECTION', 'null'),
+```
+
 `vault:*` commands do not load the vault at all; with cached config they load `.env` so a key stored there is visible.
 
 ## Private key sources
@@ -160,7 +171,7 @@ A key command is the way to get a wrapped key into those commands without the CL
 VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION="age -d -i ~/.config/age/yubikey-identity.txt vault/production.decrypt.key.age"
 ```
 
-A key command runs wherever the key is needed: at boot (whenever an encrypted value is loaded) and in the commands above. One that talks to a YubiKey, like this
+A key command runs wherever the key is needed: at boot (whenever an encrypted value is loaded) and in the commands above, but never on [soft commands](#soft-commands). One that talks to a YubiKey, like this
 example, blocks until the PIN or touch is given (up to its timeout), so use it only on a developer machine, never for unattended servers, queue workers or CI.
 
 The envelope format, the recipients and the YubiKey setup are described in the [CLI README](../config-vault-cli/README.md).
@@ -331,7 +342,7 @@ Every server needs `APP_ENV` (explicit), `VAULT_VARIANT` (if it has a variant) a
   The preflight stops the deploy before that happens.
 - After `config:cache`, `bootstrap/cache/config.php` contains **decrypted** secrets (keep it git-ignored; run `config:clear` after caching locally for another environment).
 - Real environment variables win over the vault, so do not duplicate platform-injected values (database credentials, ...) in `vault/`. Remove empty placeholder entries from the server's default `.env`.
-- CI: run `php artisan vault:check` (no key needed). Builds without the key can use `VAULT_SKIP_ENCRYPTED=1`.
+- CI: run `php artisan vault:check` (no key needed). Builds without the key can use `VAULT_SKIP_ENCRYPTED=1`, and their boot code must tolerate `null` secrets ([Soft commands](#soft-commands)).
 
 ### Key rotation
 
