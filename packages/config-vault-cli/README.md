@@ -680,7 +680,7 @@ Besides `--reveal`, the editor can sign the vault's manifests (see the top-level
 after editing. It is on by default; `--no-sign` switches it off. It needs a signing key source (`VAULT_SIGNING_KEY`, `VAULT_SIGNING_KEY_COMMAND`, `vault/signing.key` or `vault/signing.key.age`);
 without one the editor says what to set, and never looks a key up before you sign.
 
-- After a save that made environments unsigned, it asks **"dev, prod are now unsigned. Sign now? [Y/n]"**. Yes signs them, No says "Press V to sign later". It never signs on its own.
+- After a save that made environments unsigned, it asks **"dev, prod are now unsigned. Sign now? [Y/n]"**. Yes signs them, No says "Press V to sign later". It never signs on its own. Only a save that changes what is loaded asks (a value, a variable added or removed, a definition disabled or enabled); a save of the layout (the Layout menu, sections, headings, descriptions, notes, moves) writes comments and line positions, which are not signed, and says nothing about signing.
 - `V` (also the Actions menu entry "Sign" and the `V sign` footer button, shown while something needs signing) signs the environments **this session's saves changed**. It refuses while
   changes are pending ("Save or discard your pending changes first"), because the signature would not cover them.
 - Only a save of this editor makes an environment "changed in this session". Every other environment that is not validly signed (never signed, or changed on disk by a pull or another tool) is listed

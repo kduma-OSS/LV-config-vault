@@ -527,3 +527,24 @@ it('keeps the hashes of the snapshot even when the files return to the version b
     file_put_contents($dir.'/staging.env', $original);
     expect($rig['session']->manifestHashes()['staging'])->toBe($shown['staging']);
 });
+
+it('does not make a signed environment unsigned for a layout-only save, but does for parking a definition', function (): void {
+    $rig = signRig();
+    $s = $rig['s'];
+    // a section added to staging.env and one to default.env (every environment): layout only
+    $s->keys(S::SECTIONS, S::choose('Advanced'), S::choose('Add a section'), S::choose('staging'), 'Zed', B::ENTER, S::SECTIONS, S::choose('Advanced'), S::choose('Add a section'), S::choose('default'), 'Zee', B::ENTER);
+    $s->keys(S::SAVE, B::ENTER, S::YES, $s->snap($saved), $s->step(function (S $s) use (&$footer): void {
+        $footer = $s->screen();
+    }));
+    // parking a definition changes what is loaded: the offer comes
+    $s->keys($s->open('MAIL_HOST', 'staging'), S::choose('Disable in this layer'), S::SAVE, B::ENTER, S::YES, $s->snap($parked), SIGN_NO, S::QUIT, ...S::YES);
+
+    expect($s->run())->toBe(0)
+        ->and($saved)->not->toContain('now unsigned', 'Sign now?')
+        ->and($footer)->not->toContain('unsigned:')
+        ->and($s->file('staging.env'))->toContain('# == Zed ==')
+        ->and($s->file('default.env'))->toContain('# == Zee ==')
+        ->and($parked)->toContain('staging is now unsigned. Sign now? [Y/n]')
+        ->and($rig['session']->attention()['session'])->toBe(['staging'])
+        ->and(signedOk($rig, 'production'))->toBeTrue();
+});
