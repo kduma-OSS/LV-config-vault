@@ -73,6 +73,7 @@ export default defineConfig({
   with the Vite root at the Laravel root `GET /vault/production.decrypt.key?raw` would return the private key. A deny list replaces Vite's default one,
   so the plugin repeats the defaults (`.env`, `.env.*`, `*.{crt,pem}`, `**/.git/**`); your own `server.fs.deny` entries are kept (Vite appends the plugin's list to yours).
 - The build needs PHP and the environment name (`APP_ENV`, from the process env or `.env`; `VAULT_VARIANT` for a variant). A non-zero exit of PHP fails the build with its output.
+- **Signed vaults.** The export honours `VAULT_SIGNATURE_MODE` (see the Laravel package). When the build environment says `VAULT_SIGNATURE_MODE=enforce` (or with the `requireSignature: true` option) the plugin also passes `--require-signature`, so an installed `kduma/laravel-config-vault` that predates signatures (it knows `--strict` but not signatures) fails the build (`The "--require-signature" option does not exist`, with a hint to update it) instead of exporting unchecked. The build is protected against a tampered vault only when the build environment sets `VAULT_SIGNATURE_MODE=enforce` and `VAULT_SIGNING_PUBLIC_KEYS`; without them nothing is checked. A rejected signature fails the build and the error ends with a hint.
 - Without a `vault/` directory (e.g. CI) it does nothing and does not run PHP. With a vault but no `APP_ENV` it warns and does nothing.
 
 ## Options
@@ -85,6 +86,7 @@ export default defineConfig({
 | `php` | `$PHP_BINARY` or `php` | PHP executable |
 | `artisan` | `artisan` | path of the artisan script |
 | `allowedReferences` | `[]` | adds to `public.references` in `vault/config.json`: names a public entry may reference via `${VAR}` without exporting them, passed as `--allow-ref=NAME` (see below) |
+| `requireSignature` | `false` | pass `--require-signature` to the export (always done when `process.env.VAULT_SIGNATURE_MODE` is `enforce`, trimmed and case-insensitive): the export verifies the signature whatever the PHP side's mode is, and an older PHP package that does not know it fails the build |
 | `cwd` | the Vite root | directory with `vault/` and `artisan` (the denied `vault/` directory is `<cwd>/vault`) |
 
 ## Allowed references
@@ -97,7 +99,7 @@ configVault({ allowedReferences: ['APP_NAME'] })
 ```
 
 - Exact names only (`/^[A-Za-z_][A-Za-z0-9_.]*$/`), no wildcards. Anything else throws when the plugin is created.
-- Keys (`APP_KEY`, `APP_PREVIOUS_KEYS`, `VAULT_DECRYPTION_KEY`, `VAULT_DECRYPTION_KEY_*`) can never be listed: a key can never be public.
+- Keys (`APP_KEY`, `APP_PREVIOUS_KEYS`, `VAULT_DECRYPTION_KEY`, `VAULT_DECRYPTION_KEY_*`, `VAULT_SIGNING_KEY`, `VAULT_SIGNING_KEY_*`) can never be listed: a key can never be public.
 - Listing a name does not cover what it references itself, and encrypted entries always fail, listed or not.
 - The recommended single place for the list is `public.references` in the committed `vault/config.json`. The export, `vault:check` and the CLI's editor and TUI (`config-vault edit` / `config-vault tui`) all read it, so nothing needs to be kept in sync in CI. `allowedReferences` adds to it.
 - When the build fails because of a missing allowance, the error ends with the hint `Add the name to public.references in vault/config.json (or to the allowedReferences option of configVault() in vite.config) if it is meant to be public.`

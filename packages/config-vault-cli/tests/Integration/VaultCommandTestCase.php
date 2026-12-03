@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Keys\SigningKeyResolver;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Foundation\Console\Kernel as FoundationKernel;
 use Illuminate\Support\Env;
@@ -38,6 +39,7 @@ function vaultTestSetup(): void
     app()->instance(Vault::class, new Vault($dir));
     app(Vault::class)->ensureGitignore();
     app()->forgetInstance(KeyResolver::class);
+    app()->forgetInstance(SigningKeyResolver::class);
     $kernel = app(Kernel::class);
     $kernel instanceof FoundationKernel || throw new LogicException('The console kernel is not the Foundation one');
     $kernel->registerCommand(new VaultTestSetCommand);
@@ -50,7 +52,7 @@ function vaultTestSetup(): void
     $_ENV['XDG_CONFIG_HOME'] = $_SERVER['XDG_CONFIG_HOME'] = $config;
     putenv('XDG_CONFIG_HOME='.$config);
 
-    foreach (['VAULT_DECRYPTION_KEY', 'VAULT_DECRYPTION_KEY_COMMAND', 'VAULT_DECRYPTION_KEY_STAGING', 'VAULT_DECRYPTION_KEY_COMMAND_STAGING'] as $name) {
+    foreach (['VAULT_DECRYPTION_KEY', 'VAULT_DECRYPTION_KEY_COMMAND', 'VAULT_DECRYPTION_KEY_STAGING', 'VAULT_DECRYPTION_KEY_COMMAND_STAGING', 'VAULT_SIGNING_KEY', 'VAULT_SIGNING_KEY_COMMAND', 'VAULT_SIGNING_PUBLIC_KEYS', 'VAULT_SIGNATURE_MODE'] as $name) {
         Env::getRepository()->clear($name);
         unset($_ENV[$name], $_SERVER[$name]);
         putenv($name);

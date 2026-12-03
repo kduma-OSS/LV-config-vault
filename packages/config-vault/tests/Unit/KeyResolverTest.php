@@ -7,6 +7,7 @@ use KDuma\ConfigVault\KeyCommand;
 use KDuma\ConfigVault\KeyEnvelope;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\PublicReferences;
 use KDuma\ConfigVault\VaultException;
 
 beforeEach(function (): void {
@@ -767,4 +768,70 @@ it('hands the stderr switch of startAsync() to the envelope', function (): void 
 
     $resolver->startAsync('local', [], false)->wait();
     expect($envelope->passStderr)->toBeFalse();
+});
+
+it('treats the signing key variables as key variables, but not the public key list', function (): void {
+    expect(KeyResolver::isKeyVariable('VAULT_SIGNING_KEY'))->toBeTrue()
+        ->and(KeyResolver::isKeyVariable('VAULT_SIGNING_KEY_COMMAND'))->toBeTrue()
+        ->and(KeyResolver::isKeyVariable('VAULT_DECRYPTION_KEY_WEB'))->toBeTrue()
+        ->and(KeyResolver::isKeyVariable('VAULT_SIGNING_PUBLIC_KEYS'))->toBeFalse()
+        ->and(KeyResolver::isKeyVariable('VAULT_SIGNATURE_MODE'))->toBeFalse()
+        ->and(PublicReferences::isKeyName('VAULT_SIGNING_KEY'))->toBeTrue();
+});
+
+describe('live stderr', function (): void {
+    $key = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdE'; // 43 characters, as the vault key
+
+    it('redacts key material in the pass-through, also split across chunks', function () use ($key): void {
+        $shown = '';
+        $command = KeyCommand::start('local', '{ printf "seed is %s" '.escapeshellarg(substr($key, 0, 20)).'; sleep 0.1; printf "%s and AGE-SECRET-KEY-1QQQQQQQQQQQQQQ done\n" '.escapeshellarg(substr($key, 20)).'; printf "tail %s" '.escapeshellarg($key).'; } >&2', 'X', sys_get_temp_dir(), 10, stderrSink: function (string $text) use (&$shown): void {
+            $shown .= $text;
+        });
+        $command->wait();
+
+        expect(strlen($key))->toBe(43)
+            ->and($shown)->not->toContain(substr($key, 0, 20))->not->toContain(substr($key, 20))->not->toContain('QQQQQQ')
+            ->and($shown)->toContain('seed is [redacted] and [redacted] done')->toEndWith('tail [redacted]');
+    });
+
+    it('never lets a key stalled past the hold time appear whole in the combined output', function () use ($key): void {
+        $shown = '';
+        $command = KeyCommand::start('local', '{ printf "seed "; printf "%s" '.escapeshellarg(substr($key, 0, 25)).'; sleep 1; printf "%s done\n" '.escapeshellarg(substr($key, 25)).'; } >&2', 'X', sys_get_temp_dir(), 10, stderrSink: function (string $text) use (&$shown): void {
+            $shown .= $text;
+        });
+
+        while ($command->running()) {
+            usleep(20_000);
+        }
+
+        expect($shown)->not->toContain(substr($key, 0, 12))->not->toContain(substr($key, 25))
+            ->and(str_replace('[redacted]', '', $shown))->not->toContain($key)
+            ->and($shown)->toContain('[redacted]')->toContain('done');
+    });
+
+    it('shows a prompt without a newline promptly, also one that ends in a word', function (): void {
+        $shown = '';
+        $command = KeyCommand::start('local', '{ printf "Enter PIN: "; sleep 1; printf "Touch key"; sleep 2; } >&2', 'X', sys_get_temp_dir(), 10, stderrSink: function (string $text) use (&$shown): void {
+            $shown .= $text;
+        });
+
+        $deadline = microtime(true) + 0.7;
+
+        while (microtime(true) < $deadline) {
+            $command->running();
+            usleep(20_000);
+        }
+
+        expect($shown)->toBe('Enter PIN: '); // shown while the command still waits, not at its end
+
+        $deadline = microtime(true) + 1.0;
+
+        while (microtime(true) < $deadline) {
+            $command->running();
+            usleep(20_000);
+        }
+
+        expect($shown)->toBe('Enter PIN: Touch key'); // held for a moment, then shown
+        $command->stop();
+    });
 });

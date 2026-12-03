@@ -314,6 +314,26 @@ it('reports status without running the plugin or touching a token', function ():
     expect(file_exists($bin.'/plugin-calls'))->toBeFalse();
 });
 
+it('lists the age-wrapped signing key in status, labelled as such', function (): void {
+    ykPathWithout();
+    mkdir(dirname(ykIdentitiesPath()), 0700, true);
+    file_put_contents(ykIdentitiesPath(), "# name: yubikey-111-slot1\n# recipient: ".YK_REC_1."\n".YK_ID_1."\n");
+    file_put_contents(vaultTestDir().'/signing.key.age', "x\n");
+
+    expect(Artisan::call('yubikey', ['action' => 'status']))->toBe(0);
+    expect(Artisan::output())
+        ->toContain('The signing key is age-wrapped')
+        ->toContain('the signing key: no recipients manifest')
+        ->not->toContain('Environments with an age-wrapped key');
+
+    $envelope = "-----BEGIN AGE ENCRYPTED FILE-----\nx\n";
+    file_put_contents(vaultTestDir().'/signing.key.age', $envelope);
+    file_put_contents(vaultTestDir().'/signing.key.recipients.json', RecipientsEditor::render(Recipients::fromMap(['me' => YK_REC_1]), $envelope));
+
+    expect(Artisan::call('yubikey', ['action' => 'status']))->toBe(0);
+    expect(Artisan::output())->toContain('the signing key: managed, you are listed as "me"');
+});
+
 it('warns in status when a YubiKey identity is stored but the plugin is missing', function (): void {
     ykPathWithout('age');
     mkdir(dirname(ykIdentitiesPath()), 0700, true);

@@ -28,8 +28,10 @@ final class VaultMatrix
         foreach (self::layers($vault) as [$id, $env, $variant]) {
             $path = $env === null ? $vault->defaultPath() : $vault->layerPath($env, $variant);
             $link = is_link($path); // never read through a symlink
-            $document = $link ? LayerDocument::parse(basename($path), '') : LayerDocument::read($path);
-            $exists = is_file($path);
+            // the content comes from the Vault (the snapshot of a frozen one), never straight from the disk; only the symlink check is live (a snapshot has no links)
+            $content = $link ? null : $vault->readFile($path);
+            $document = LayerDocument::parse(basename($path), $content ?? '');
+            $exists = $link ? is_file($path) : $content !== null;
             $reason = $link ? 'is a symbolic link; edit it by hand' : $document->reason();
             $entries = [];
 

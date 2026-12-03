@@ -13,6 +13,7 @@ use KDuma\LaravelConfigVault\Commands\ExportCommand;
 use KDuma\LaravelConfigVault\Commands\ListCommand;
 use KDuma\LaravelConfigVault\Commands\RemoveCommand;
 use KDuma\LaravelConfigVault\Commands\SetCommand;
+use KDuma\LaravelConfigVault\Commands\VerifyCommand;
 
 class ConfigVaultServiceProvider extends ServiceProvider
 {
@@ -34,6 +35,7 @@ class ConfigVaultServiceProvider extends ServiceProvider
                 ListCommand::class,
                 ExportCommand::class,
                 CheckCommand::class,
+                VerifyCommand::class,
             ]);
         }
     }

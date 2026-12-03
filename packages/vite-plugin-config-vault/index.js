@@ -18,6 +18,8 @@
 // `allowedReferences` option (passed as --allow-ref=NAME; exact names, never keys). A name whose value comes from the environment (PHP's, or
 // Vite's own env / .env, which win) overrides the vault and is public: one console.warn per such name, except names Vite exposes anyway
 // through its envPrefix. Other stderr lines of PHP are forwarded to console.warn (names only, never values).
+// With VAULT_SIGNATURE_MODE=enforce (trimmed, case-insensitive) in the process env, else in the .env files this build reads (the same loadEnv result as APP_ENV) or the `requireSignature: true` option it also passes
+// --require-signature, so a PHP package too old to know signatures fails the build ("option does not exist") instead of exporting unchecked.
 // Without a vault, or with an explicit empty `prefixes` list, it does not run PHP.
 import { spawnSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
@@ -47,8 +49,16 @@ const hasVault = (dir) => {
     }
 };
 
-const keyName = /^(APP_KEY|APP_PREVIOUS_KEYS|VAULT_DECRYPTION_KEY(_.*)?)$/;
+const keyName = /^(APP_KEY|APP_PREVIOUS_KEYS|VAULT_DECRYPTION_KEY(_.*)?|VAULT_SIGNING_KEY(_.*)?)$/;
+// Stable parts of the messages of VaultException::signatureRejected / noTrustedKeys / invalidTrustedKeys / invalidSignatureMode,
+// one hint each: a rejected signature, a bad trust anchor and a bad mode need different fixes.
+const signatureHints = [
+    [/signature check failed \(VAULT_SIGNATURE_MODE=enforce\)/, 'The vault signature was rejected (VAULT_SIGNATURE_MODE=enforce): ask an admin to run `config-vault sign <env>` and commit vault/<env>.sig.'],
+    [/no trusted signing keys|VAULT_SIGNING_PUBLIC_KEYS is invalid/, 'VAULT_SIGNING_PUBLIC_KEYS in the build environment is empty or invalid: set it to comma-separated base64 Ed25519 public keys (`config-vault keys signing.key --public` prints one).'],
+    [/VAULT_SIGNATURE_MODE must be/, 'VAULT_SIGNATURE_MODE in the build environment has an invalid value: use "off", "warn" or "enforce", or unset it.'],
+];
 const oldPackageHint = 'The Laravel package is too old for this plugin: update kduma/laravel-config-vault (strict public export, --allow-ref).';
+const oldSignaturePackageHint = 'The installed kduma/laravel-config-vault is too old to verify signatures; update it.';
 const overrideLine = /^\[config-vault\] ([A-Za-z0-9_.]+) is set by the environment and overrides the vault; that value will be public$/;
 
 export default function configVault(options = {}) {
@@ -74,6 +84,12 @@ export default function configVault(options = {}) {
         if (keyName.test(name)) {
             throw new Error(`[config-vault] allowedReferences cannot contain ${name}: a key can never be public.`);
         }
+    }
+
+    const requireSignature = options.requireSignature === undefined ? false : options.requireSignature;
+
+    if (typeof requireSignature !== 'boolean') {
+        throw new Error('[config-vault] the "requireSignature" option must be a boolean.');
     }
 
     dropInherited();
@@ -118,6 +134,8 @@ export default function configVault(options = {}) {
                 ...(variant ? [`--variant=${variant}`] : []),
                 '--public',
                 '--strict', // an older kduma/laravel-config-vault does not know it and fails closed instead of exporting non-strictly
+                // an older package knows --strict but not signatures: without this flag it would export although VAULT_SIGNATURE_MODE=enforce asks for a check
+                ...(requireSignature || String(process.env.VAULT_SIGNATURE_MODE ?? all.VAULT_SIGNATURE_MODE ?? '').trim().toLowerCase() === 'enforce' ? ['--require-signature'] : []),
                 ...allowed.map((name) => `--allow-ref=${name}`),
                 ...(prefixes ?? []).map((prefix) => `--only=${prefix}`),
                 '--format=json',
@@ -138,6 +156,17 @@ export default function configVault(options = {}) {
                 // Symfony: The "--strict" option does not exist. (an older PHP package that only has the non-strict --public)
                 if (/"--strict" option does not exist/.test(output)) {
                     hints.push(oldPackageHint);
+                }
+
+                // Symfony: The "--require-signature" option does not exist. (a package that predates signed vaults would export without checking)
+                if (/"--require-signature" option does not exist/.test(output)) {
+                    hints.push(oldSignaturePackageHint);
+                }
+
+                for (const [pattern, hint] of signatureHints) {
+                    if (pattern.test(output)) {
+                        hints.push(hint);
+                    }
                 }
 
                 const hint = hints.map((line) => `\n${line}`).join('');

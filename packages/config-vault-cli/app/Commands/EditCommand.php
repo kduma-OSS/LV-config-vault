@@ -6,6 +6,8 @@ namespace App\Commands;
 
 use App\Editor\Editor;
 use App\Editor\EditorOptions;
+use App\Editor\SigningSession;
+use KDuma\ConfigVault\VaultException;
 use KDuma\LaravelConfigVault\Commands\OutputSafe;
 use KDuma\LaravelConfigVault\Commands\VaultCommand;
 use Symfony\Component\Process\Process;
@@ -13,7 +15,7 @@ use Symfony\Component\Process\Process;
 class EditCommand extends VaultCommand
 {
     #[\Override]
-    protected $signature = 'edit {--open : Open the editor in the browser} {--idle=15 : Minutes without requests before the editor stops} {--port=0 : Port on 127.0.0.1 (0 = random)} {--reveal : Allow revealing single secrets (needs the private key)} {--key-ttl=5 : Minutes the private key stays in memory after the last reveal}';
+    protected $signature = 'edit {--open : Open the editor in the browser} {--idle=15 : Minutes without requests before the editor stops} {--port=0 : Port on 127.0.0.1 (0 = random)} {--reveal : Allow revealing single secrets (needs the private key)} {--no-sign : Do not offer signing the manifests after editing} {--key-ttl=5 : Minutes the private key stays in memory after the last reveal}';
 
     #[\Override]
     protected $description = 'Edit the config vault in a local web editor (127.0.0.1 only)';
@@ -60,6 +62,16 @@ class EditCommand extends VaultCommand
             $this->components->warn('Reveal is enabled: secrets can be shown one at a time in the browser.');
         }
 
+        $signing = null;
+
+        if (! $this->option('no-sign')) {
+            try {
+                $signing = SigningSession::fromContainer($vault);
+            } catch (VaultException $e) {
+                $this->components->warn('Signing is off: '.OutputSafe::message($e->getMessage()));
+            }
+        }
+
         $open = (bool) $this->option('open');
         $first = true;
         $launcher = null;
@@ -73,7 +85,7 @@ class EditCommand extends VaultCommand
                 }
 
                 $first = false;
-            }, $reveal ? $this->resolver() : null);
+            }, $reveal ? $this->resolver() : null, $signing);
         } finally {
             if ($launcher !== null) {
                 $this->removeLauncher($launcher);

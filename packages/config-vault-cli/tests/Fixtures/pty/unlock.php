@@ -15,6 +15,7 @@ use App\Editor\ChangeSet;
 use App\Editor\KeyTtl;
 use App\Editor\SavePlan;
 use App\Editor\SaveResult;
+use App\Editor\SaveWatch;
 use App\Keys\AgeEnvelope;
 use App\Keys\AgeIdentities;
 use App\Keys\UserConfig;
@@ -81,7 +82,7 @@ $reveal = new SecretReveal(
 $editor = new TuiEditor(
     $screen,
     new Vault($dir),
-    static fn (SavePlan $plan, array $etags, ChangeSet $set): SaveResult => $plan->save($etags, $set),
+    static fn (SavePlan $plan, array $etags, ChangeSet $set, ?SaveWatch $watch = null): SaveResult => $plan->save($etags, $set, $watch),
     $reveal->reveal(...),
 );
 $tty->start();

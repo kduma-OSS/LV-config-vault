@@ -149,7 +149,7 @@ it('lints the public prefixes declared in vault/config.json', function (): void 
     $this->artisan('vault:check')->expectsOutputToContain('PUSHER_KEY -> NOPE')->assertFailed();
 });
 
-it('prints file names with console tags and escapes literally and safely', function (): void {
+it('prints file names with console tags and escapes escaped and safe', function (): void {
     file_put_contents(vaultTestDir().'/default.env', "A=1\n");
     file_put_contents(vaultTestDir().'/staging.<error>.env', "B=1\n");
     file_put_contents(vaultTestDir()."/x\e[31my.env", "B=1\n");
@@ -158,5 +158,5 @@ it('prints file names with console tags and escapes literally and safely', funct
 
     $output = Artisan::output();
 
-    expect($output)->toContain('staging.<error>.env')->toContain('x?[31my.env')->not->toContain("\e");
+    expect($output)->toContain('staging.\x3Cerror\x3E.env')->toContain('x\x1B[31my.env')->not->toContain("\e");
 });

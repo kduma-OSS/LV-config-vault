@@ -184,9 +184,18 @@ jobs:
           vendor/bin/config-vault set dev FOO bar --plain
           vendor/bin/config-vault show dev
           vendor/bin/config-vault check
+          vendor/bin/config-vault keys signing.key
+          vendor/bin/config-vault sign dev
+          anchor=$(vendor/bin/config-vault keys signing.key --public)
+          VAULT_SIGNING_PUBLIC_KEYS="$anchor" vendor/bin/config-vault verify dev
+          printf 'FOO2=x\n' >> vault/dev.env
+          if VAULT_SIGNING_PUBLIC_KEYS="$anchor" vendor/bin/config-vault verify dev; then
+            echo "verify passed after vault/dev.env was changed" >&2
+            exit 1
+          fi
           vendor/bin/config-vault list --format=json --no-ansi > commands.json
           jq -r '.commands[] | select(.hidden == false) | .name' commands.json > actual-commands
-          printf '%s\n' access check comment completion disable edit enable export help keys list remove set show tui yubikey > expected-commands
+          printf '%s\n' access check comment completion disable edit enable export help keys list remove set show sign tui verify yubikey > expected-commands
           diff -u expected-commands actual-commands
 
       - name: Install the published archive next to laravel/framework

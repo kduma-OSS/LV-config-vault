@@ -9,11 +9,14 @@ use Dotenv\Exception\InvalidFileException;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Env;
 use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Signing\SignaturePolicy;
 use KDuma\ConfigVault\Vault;
 use KDuma\ConfigVault\VaultException;
 use KDuma\ConfigVault\VaultLoader;
+use KDuma\LaravelConfigVault\Commands\OutputSafe;
 use Symfony\Component\Console\Input\ArgvInput;
 use Symfony\Component\Console\Output\ConsoleOutput;
+use Symfony\Component\Console\Output\OutputInterface;
 
 /**
  * Laravel boot policy of the vault: which commands and environments load it, how errors are reported.
@@ -133,8 +136,17 @@ final class VaultBootstrapper
                 throw VaultException::unencryptedCache();
             }
 
+            // One snapshot of this environment for the whole boot: the signature is verified over, and the values are loaded
+            // from, the same bytes (a deploy replacing a layer in between must not get an unverified version loaded, or
+            // cached by config:cache). The policy is the container's (a custom binding is honoured), over the snapshot.
+            $vault = $vault->frozen($env);
+
             if (! $soft) {
                 $vault->assertLoadable($env, $variant);
+            }
+
+            if (! self::signatureAllowsLoad($app->make(SignaturePolicy::class)->withVault($vault), $env, $soft, $console)) {
+                return;
             }
 
             $keys = $soft || self::truthy('VAULT_SKIP_ENCRYPTED') ? null : $app->make(KeyResolver::class);
@@ -148,6 +160,46 @@ final class VaultBootstrapper
         } catch (VaultException $e) {
             self::writeErrorAndDie($e);
         }
+    }
+
+    /**
+     * VAULT_SIGNATURE_MODE, before anything of the vault is loaded (also with VAULT_SKIP_ENCRYPTED).
+     * Normal path: an Enforce failure or an invalid mode throws (the caller dies). Soft path (commands that only
+     * describe, never fail on a missing key): the failure is a warning and the vault is not loaded.
+     *
+     * @return bool false: skip the load (soft path only)
+     *
+     * @throws VaultException
+     */
+    private static function signatureAllowsLoad(SignaturePolicy $policy, string $env, bool $soft, bool $console): bool
+    {
+        try {
+            $policy->check($env, static fn (string $message) => self::warn($message, $console));
+        } catch (VaultException $e) {
+            if (! $soft) {
+                throw $e;
+            }
+
+            self::warn($e->getMessage().' The vault is not loaded.', $console);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /** A non-fatal message: stderr in a console, the error log otherwise. */
+    private static function warn(string $message, bool $console): void
+    {
+        $message = '[config-vault] '.OutputSafe::clean($message);
+
+        if ($console) {
+            (new ConsoleOutput)->getErrorOutput()->writeln($message, OutputInterface::OUTPUT_RAW);
+
+            return;
+        }
+
+        error_log($message);
     }
 
     /**
@@ -222,7 +274,8 @@ final class VaultBootstrapper
         $output = (new ConsoleOutput)->getErrorOutput();
 
         $output->writeln('The config vault cannot be loaded!');
-        $output->writeln($e->getMessage());
+        // raw: the message can carry repository-controlled text, so no console tags and no control characters
+        $output->writeln(OutputSafe::clean($e->getMessage()), OutputInterface::OUTPUT_RAW);
 
         http_response_code(500);
 

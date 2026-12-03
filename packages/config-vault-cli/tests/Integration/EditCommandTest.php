@@ -112,14 +112,24 @@ it('reveals one secret of the CLI application only with --reveal and warns about
     $env = ['VAULT_DECRYPTION_KEY_DEV' => $pair->secretKey()];
 
     try {
-        $plain = new EditorSession($base.'/vault', __DIR__.'/../Fixtures/edit-server.php', '/', [], $env);
+        $plain = new EditorSession($base.'/vault', __DIR__.'/../Fixtures/edit-server.php', '/', ['--no-sign'], $env);
         $plain->login();
         $data = json_decode($plain->get('/api/matrix')['body'], true);
         $plain->post('/api/quit', $data['csrf'], []);
         $plain->process->wait();
 
         expect($data['reveal'])->toBeFalse()->and($data)->not->toHaveKey('revealKey')
+            ->and($data)->not->toHaveKey('signatures')
             ->and($plain->process->getOutput())->not->toContain('Reveal is enabled');
+
+        // signing is on by default: the capability token and the signing block exist, reveal itself stays off
+        $signing = new EditorSession($base.'/vault', __DIR__.'/../Fixtures/edit-server.php', '/', [], $env);
+        $signing->login();
+        $data = json_decode($signing->get('/api/matrix')['body'], true);
+        $signing->post('/api/quit', $data['csrf'], []);
+        $signing->process->wait();
+
+        expect($data['reveal'])->toBeFalse()->and($data['revealKey'])->toBeString()->and($data['signatures']['enabled'])->toBeTrue();
 
         $editor = new EditorSession($base.'/vault', __DIR__.'/../Fixtures/edit-server.php', '/', ['--reveal', '--key-ttl=1'], $env);
         $editor->login();

@@ -11,7 +11,9 @@ use App\Editor\SaveConflict;
 use App\Editor\SavePlan;
 use App\Editor\SaveRejected;
 use App\Editor\SaveResult;
+use App\Editor\SaveWatch;
 use App\Matrix\CellState;
+use App\Matrix\Matrix;
 use App\Matrix\MatrixCell;
 use App\Matrix\MatrixColumn;
 use App\Matrix\VaultMatrix;
@@ -51,17 +53,25 @@ final class TuiEditor
     private array $messages = [];
 
     /**
-     * @param  \Closure(SavePlan, array<string, ?string>, ChangeSet): (SaveResult|list<string>)  $persist  writes the plan (TuiCommand::persist())
+     * @param  \Closure(SavePlan, array<string, ?string>, ChangeSet, ?SaveWatch=): (SaveResult|list<string>)  $persist  writes the plan (TuiCommand::persist())
      * @param  ?\Closure(string, string, ?string, bool): void  $reveal  reveals one secret: column, name, environment of the column; null: no reveal action
+     * @param  ?SignAction  $sign  signs after editing (the V key, the offer after a save, the footer state); null: signing is off
      */
     public function __construct(
         private readonly Screen $screen,
         private readonly Vault $vault,
         private readonly \Closure $persist,
         private readonly ?\Closure $reveal = null,
+        private readonly ?SignAction $sign = null,
+        /** @var ?\Closure(): void called right after the vault is frozen for a load (a seam for tests: a change that lands then must show in neither the grid nor the hashes) */
+        private readonly ?\Closure $betweenLoads = null,
     ) {
-        $this->model = new MatrixModel(VaultMatrix::build($vault));
+        $this->model = new MatrixModel($this->load());
         $this->view = new MatrixView($this->model);
+
+        if ($sign !== null) {
+            $this->model->showSigning($sign->footer(...));
+        }
     }
 
     /** The matrix, the queue and the cursor the editor works on. */
@@ -114,6 +124,7 @@ final class TuiEditor
                         MatrixView::UNDO => $this->undoPending(),
                         MatrixView::DISCARD => $this->confirmDiscard(),
                         MatrixView::SAVE => $this->review(),
+                        MatrixView::SIGN => $this->signNow(),
                         MatrixView::QUIT, MatrixView::INTERRUPT => $this->confirmQuit(),
                         default => false,
                     };
@@ -137,23 +148,61 @@ final class TuiEditor
         }
     }
 
+    /** The V key: signs the environments this session changed (SignAction). */
+    private function signNow(): bool
+    {
+        if ($this->sign === null) {
+            $this->screen->status('Signing is off in this session (--no-sign).');
+        } elseif ($this->sign->run($this->screen, ! $this->model->queue->isEmpty())) {
+            $this->reload(); // the vault changed on disk: show what is there now, then the user decides again
+        }
+
+        return false;
+    }
+
     private function confirmQuit(): bool
     {
         $queue = $this->model->queue;
 
         if ($queue->isEmpty()) {
-            return true;
+            return $this->confirmUnsigned();
         }
 
         try {
             if ($this->screen->confirm(sprintf('Discard %d pending change(s) and quit?', $queue->count()))) {
-                return true;
+                return $this->confirmUnsigned();
             }
         } catch (TuiCancelled) {
         }
 
         $this->armed = true;
         $this->screen->status('Press Ctrl+C again to discard the changes and quit.');
+
+        return false;
+    }
+
+    /** Quitting with environments this session's save made unsigned asks first (the pending-changes question comes before). */
+    private function confirmUnsigned(): bool
+    {
+        if ($this->sign === null) {
+            return true;
+        }
+
+        $this->sign->refreshState();
+        $envs = $this->sign->sessionUnsigned();
+
+        if ($envs === []) {
+            return true;
+        }
+
+        try {
+            if ($this->screen->confirm(sprintf('%s %s unsigned since your save; quit anyway?', implode(', ', $envs), count($envs) === 1 ? 'is' : 'are'))) {
+                return true;
+            }
+        } catch (TuiCancelled) {
+        }
+
+        $this->screen->status('Press V to sign.');
 
         return false;
     }
@@ -1047,7 +1096,8 @@ final class TuiEditor
         }
 
         try {
-            $result = ($this->persist)($plan, $etags, $set);
+            // "changed in this session" means changed by this save: the signing session watches the files the write touches, under the vault lock
+            $result = $this->sign !== null ? $this->sign->session()->trackSave(fn (SaveWatch $watch) => ($this->persist)($plan, $etags, $set, $watch)) : ($this->persist)($plan, $etags, $set);
         } catch (SaveConflict $e) {
             $this->conflict($e);
 
@@ -1060,10 +1110,36 @@ final class TuiEditor
 
         $saved = $result instanceof SaveResult ? $result->saved : $result;
         $queue->discard();
-        $this->model->replace(VaultMatrix::build($this->vault));
+        $this->reload();
         $this->screen->status('Saved: '.OutputSafe::clean(implode(', ', $saved)));
+        $this->offerToSign();
 
         return false;
+    }
+
+    /** After a save: this session's save made environments unsigned; offers to sign them now (an offer, never automatic). */
+    private function offerToSign(): void
+    {
+        if ($this->sign === null) {
+            return;
+        }
+
+        if (! $this->sign->canOffer()) {
+            return;
+        }
+
+        try {
+            if ($this->screen->confirm($this->sign->offerQuestion().' [Y/n]', true)) {
+                if ($this->sign->run($this->screen, false)) {
+                    $this->reload();
+                }
+
+                return;
+            }
+        } catch (TuiCancelled) {
+        }
+
+        $this->screen->status('Press V to sign later.');
     }
 
     /** @param  list<string>  $messages */
@@ -1072,10 +1148,11 @@ final class TuiEditor
         $this->screen->show('Problems', array_map(static fn (string $m): string => OutputSafe::clean($m), $messages), null, array_fill(0, count($messages), Style::RED));
     }
 
-    private function conflict(SaveConflict $e): void
+    /** Reloads the matrix from disk, and with it what a signature would cover (the signing hashes are those of this load). */
+    private function reload(): void
     {
         $previous = $this->model->matrix->layout();
-        $this->model->replace(VaultMatrix::build($this->vault));
+        $this->model->replace($this->load());
         $current = $this->model->matrix->layout();
         $changed = ($previous['etag'] ?? null) !== ($current['etag'] ?? null)
             || ($previous['document'] ?? null) !== ($current['document'] ?? null);
@@ -1084,6 +1161,30 @@ final class TuiEditor
         if ($rejected !== []) {
             $this->problems($rejected);
         }
+    }
+
+    /**
+     * Builds the matrix and, with a SignAction, hands it the manifest hashes of the same bytes: the vault is frozen once
+     * ({@see Vault::frozen()}) and both are computed from that snapshot, so whatever happens on disk afterwards, a later sign with
+     * these hashes finds a conflict instead of vouching for content that was never shown.
+     */
+    private function load(): Matrix
+    {
+        $frozen = $this->vault->frozen();
+
+        if ($this->betweenLoads !== null) {
+            ($this->betweenLoads)();
+        }
+
+        $matrix = VaultMatrix::build($frozen);
+        $this->sign?->refresh($this->sign->hashesOf($frozen));
+
+        return $matrix;
+    }
+
+    private function conflict(SaveConflict $e): void
+    {
+        $this->reload();
         $this->screen->status('Files changed on disk since they were read: '.OutputSafe::clean(implode(', ', $e->files)).'. Nothing was written. The vault is reloaded; your pending changes are kept, review them again.', Screen::ERROR);
     }
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Tui;
 
 use App\Editor\KeyUnlock;
+use App\Editor\UnlockTarget;
 use KDuma\LaravelConfigVault\Commands\OutputSafe;
 
 /**
@@ -99,7 +100,7 @@ final class UnlockView implements MouseView
     public function __construct(
         private readonly KeyUnlock $unlock,
         private readonly string $job,
-        private readonly string $env,
+        private readonly UnlockTarget $target,
         private ?int $triesLeft = null,
     ) {
         $this->buttons = new Buttons;
@@ -156,7 +157,7 @@ final class UnlockView implements MouseView
         $width = min(self::MAX_WIDTH, $frame->width - 2);
         $inner = max(4, $width - 4);
         $content = $this->content($inner, max(1, $rows - 2), $frame->mouse);
-        [$top, $left, $boxWidth, $height] = Box::draw($frame, $rows, $width, count($content) + 2, 'Unlocking '.$this->env);
+        [$top, $left, $boxWidth, $height] = Box::draw($frame, $rows, $width, count($content) + 2, 'Unlocking '.$this->target->label());
         $this->buttons->clear();
         $this->entryRows = [];
         // too tall for the terminal: the top (the log first) gives way, the question, the choices and the buttons stay
@@ -296,7 +297,7 @@ final class UnlockView implements MouseView
 
         if ($status === null) {
             // cannot happen while this panel owns the job; ends like a failure, without a retry loop
-            $this->failure = ['message' => sprintf('Vault: the key job for environment "%s" is no longer known.', $this->env), 'detail' => []];
+            $this->failure = ['message' => sprintf('Vault: the key job for %s is no longer known.', $this->target->displayName()), 'detail' => []];
             $screen->finish(self::BACK);
 
             return;
@@ -391,7 +392,7 @@ final class UnlockView implements MouseView
         $error = is_array($this->status['error'] ?? null) ? $this->status['error'] : [];
         $detail = array_values(array_map(strval(...), is_array($error['detail'] ?? null) ? $error['detail'] : []));
         $this->failure = [
-            'message' => is_string($error['message'] ?? null) ? $error['message'] : sprintf('Vault: the key for environment "%s" could not be read.', $this->env),
+            'message' => is_string($error['message'] ?? null) ? $error['message'] : sprintf('Vault: the key for %s could not be read.', $this->target->displayName()),
             // as the browser editor: the detail lines, or the log when there are none
             'detail' => $detail !== [] ? $detail : $this->log,
         ];

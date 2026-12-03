@@ -52,7 +52,7 @@ function promptSetup(object $t, string $identity, float $sleep = 2.5, int $timeo
     }
 
     $brokers = new ArrayObject;
-    $unlock = new KeyUnlock($keys, null, static function () use ($brokers): ?PromptBroker {
+    $unlock = new KeyUnlock(null, static function () use ($brokers): ?PromptBroker {
         $broker = PromptBroker::create();
         $brokers->append($broker);
 
@@ -340,7 +340,7 @@ it('validates answers: 403, 404, 409 and 422 without ever echoing the value', fu
 it('runs without a broker like before', function (): void {
     [$api, $key] = promptSetup($this, 'AGE-PLUGIN-FAKE-1PIN');
     $keys = new KeyResolver($this->dir, fn (string $n): ?string => $n === 'VAULT_DECRYPTION_KEY_COMMAND_PRODUCTION' ? 'echo "hello" >&2; printf %s '.escapeshellarg($this->pair->secretKey()) : null);
-    $api = new EditorApi(new Vault($this->dir), keys: $keys, unlock: new KeyUnlock($keys, null, static fn () => null));
+    $api = new EditorApi(new Vault($this->dir), keys: $keys, unlock: new KeyUnlock(null, static fn () => null));
     $key = json_decode($api->handle(new Request('GET', '/api/matrix', '/api/matrix', [], [], ''), 'csrf-token')->body, true)['revealKey'];
     $job = promptStart($this, $api, $key);
 
@@ -525,7 +525,7 @@ function realAgeSetup(object $t, array $plugin): array
     $keys = new KeyResolver($t->dir, static fn (string $name): ?string => null, 120);
     $keys->useEnvelope(new AgeEnvelope($t->dir, new AgeIdentities(new UserConfig(fn (string $k): ?string => $k === 'XDG_CONFIG_HOME' ? $t->root.'/xdg' : null)), 120));
     $brokers = new ArrayObject;
-    $unlock = new KeyUnlock($keys, null, static function () use ($brokers): ?PromptBroker {
+    $unlock = new KeyUnlock(null, static function () use ($brokers): ?PromptBroker {
         $broker = PromptBroker::create();
         $brokers->append($broker);
 

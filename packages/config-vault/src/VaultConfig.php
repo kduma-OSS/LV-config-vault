@@ -49,10 +49,17 @@ final readonly class VaultConfig
 
         $content = @file_get_contents($path);
 
-        if ($content === false) {
-            return self::failed(sprintf('Vault: %s cannot be read.', Vault::CONFIG_FILE));
-        }
+        return $content === false ? self::unreadable() : self::parse($content);
+    }
 
+    public static function unreadable(): self
+    {
+        return self::failed(sprintf('Vault: %s cannot be read.', Vault::CONFIG_FILE));
+    }
+
+    /** Parses the content of a config.json (the file itself is read by the caller, see {@see Vault::config()}). */
+    public static function parse(string $content): self
+    {
         try {
             $data = json_decode($content, false, 64, JSON_THROW_ON_ERROR);
         } catch (\JsonException) {

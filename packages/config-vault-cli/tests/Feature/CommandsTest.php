@@ -12,7 +12,7 @@ it('lists exactly the vault commands', function () {
     );
 
     expect($result->exitCode)->toBe(0)
-        ->and($names)->toBe(['access', 'check', 'comment', 'completion', 'disable', 'edit', 'enable', 'export', 'help', 'keys', 'list', 'remove', 'set', 'show', 'tui', 'yubikey']);
+        ->and($names)->toBe(['access', 'check', 'comment', 'completion', 'disable', 'edit', 'enable', 'export', 'help', 'keys', 'list', 'remove', 'set', 'show', 'sign', 'tui', 'verify', 'yubikey']);
 });
 
 it('has no vault: commands', function () {

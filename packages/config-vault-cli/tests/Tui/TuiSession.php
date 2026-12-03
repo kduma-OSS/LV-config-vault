@@ -7,8 +7,10 @@ namespace Tests\Tui;
 use App\Editor\ChangeSet;
 use App\Editor\SavePlan;
 use App\Editor\SaveResult;
+use App\Editor\SaveWatch;
 use App\Tui\PendingChanges;
 use App\Tui\Screen;
+use App\Tui\SignAction;
 use App\Tui\TuiEditor;
 use KDuma\ConfigVault\Vault;
 
@@ -36,6 +38,7 @@ final class TuiSession
      * @param  ?\Closure(SavePlan, array<string, ?string>, ChangeSet): (SaveResult|list<string>)  $persist  default: SavePlan::save()
      * @param  bool|\Closure(Screen): (\Closure(string, string, ?string, bool): void)  $reveal  true: a reveal closure that only records its
      *                                                                                          calls; a closure: makes the real one (e.g. SecretReveal::reveal(...)) for this screen; calls are recorded either way
+     * @param  ?\Closure(Screen): SignAction  $sign  makes the sign action for this screen (null: signing is off)
      * @param  bool  $interruptible  whether the FakeTty has signals (Ctrl+C inside suspend() reaches the code)
      */
     public function __construct(
@@ -46,6 +49,8 @@ final class TuiSession
         int $rows = 30,
         bool $interruptible = true,
         bool $mouse = false,
+        ?\Closure $sign = null,
+        ?\Closure $betweenLoads = null,
     ) {
         $this->clock = new Clock;
         $this->tty = new FakeTty([], $columns, $rows, interruptible: $interruptible);
@@ -60,7 +65,7 @@ final class TuiSession
         $this->editor = new TuiEditor(
             $this->screen,
             new Vault($dir),
-            $persist ?? static fn (SavePlan $plan, array $etags, ChangeSet $set): SaveResult => $plan->save($etags, $set),
+            $persist ?? static fn (SavePlan $plan, array $etags, ChangeSet $set, ?SaveWatch $watch = null): SaveResult => $plan->save($etags, $set, $watch),
             $reveal !== false ? function (string $column, string $name, ?string $env, bool $disabled = false) use ($real): void {
                 $this->reveals[] = [$column, $name, $env];
 
@@ -68,6 +73,8 @@ final class TuiSession
                     $real($column, $name, $env, $disabled);
                 }
             } : null,
+            $sign?->__invoke($this->screen),
+            $betweenLoads,
         );
     }
 
@@ -231,4 +238,6 @@ final class TuiSession
     public const string DISCARD = 'D';
 
     public const string SECTIONS = 'S';
+
+    public const string SIGN = 'V';
 }

@@ -34,3 +34,22 @@ function vaultTestAgeCalls(): int
 
     return is_file($log) ? count(file($log)) : 0;
 }
+
+/**
+ * A fake `age` first on PATH that serves both directions for the signing key: `age -d` prints $seed (the "decrypted" signing key),
+ * `age -e` records its stdin in {dir}-bin/stdin and prints an armored header and its arguments (so an envelope shows its recipients).
+ * It logs every call to {dir}-bin/calls. Writes an identities.txt into the isolated user config directory.
+ */
+function vaultTestSigningAge(string $seed = ''): void
+{
+    $bin = vaultTestDir().'-bin';
+    is_dir($bin) || mkdir($bin, 0777, true);
+    file_put_contents($bin.'/secret', $seed."\n");
+    file_put_contents($bin.'/age', "#!/bin/sh\necho \"\$@\" >> {$bin}/calls\nif [ \"\$1\" = \"-d\" ]; then cat {$bin}/secret; exit 0; fi\nif [ -f {$bin}/fail ]; then cat >/dev/null; echo boom >&2; exit 1; fi\ncat > {$bin}/stdin\necho '-----BEGIN AGE ENCRYPTED FILE-----'\necho \"\$@\"\n");
+    chmod($bin.'/age', 0755);
+    putenv('PATH='.$bin.':'.getenv('PATH'));
+
+    $config = $GLOBALS['vault_test_isolation']['config'].'/config-vault';
+    is_dir($config) || mkdir($config, 0700, true);
+    file_put_contents($config.'/identities.txt', "# name: test\nAGE-SECRET-KEY-1TEST\n");
+}

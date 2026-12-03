@@ -113,11 +113,17 @@ config-vault export dev --only=VITE_ --output=.env.local   # to a 0600 file inst
 config-vault check                            # consistency of all vault files, needs no private key (CI)
 config-vault check production --decrypt       # also decrypts every entry (preflight before a deploy)
 
+config-vault keys signing.key                 # generate the signing key (vault/signing.key, gitignored); prints the public key, never the private one
+config-vault keys signing.key --wrap-age=age1yubikey1...   # keep it only as age-encrypted vault/signing.key.age (commit it)
+config-vault keys signing.key --public        # print only the base64 public key (for VAULT_SIGNING_PUBLIC_KEYS)
+config-vault sign dev                         # sign vault/dev.sig (a YubiKey may ask for a touch); --all signs every environment
+config-vault verify dev                       # check vault/dev.sig against VAULT_SIGNING_PUBLIC_KEYS (CI; needs no private key)
+
 config-vault edit --open                      # local web editor on 127.0.0.1 (stops after 15 idle minutes; --idle=MIN, --port=N);
                                               # --open uses a temporary local file, so the token never appears in process arguments
 config-vault edit --reveal --key-ttl=5        # also allow revealing single secrets in the browser (needs the private key; a YubiKey PIN is asked in the browser)
 config-vault yubikey setup                    # once per machine: save your YubiKey identity for reading age-wrapped keys and print your recipient (works outside a project)
-config-vault yubikey status                   # identities file, stored identities, age/age-plugin-yubikey availability, environments with an age-wrapped key
+config-vault yubikey status                   # identities file, stored identities, age/age-plugin-yubikey availability, environments (and the signing key) with an age-wrapped key
 config-vault tui                              # full-screen terminal editor on the same model as the web editor (needs an interactive POSIX terminal)
 config-vault tui --reveal --key-ttl=5         # also allow revealing single secrets (the key stays in memory 5 minutes after its last use; the YubiKey PIN of the age envelope is asked in the editor)
 ```
@@ -137,9 +143,11 @@ The editor sends an in-memory page key in the `X-Vault-Page` header alongside it
 | `check` | `vault:check` | Check consistency (and decryptability with `--decrypt`) |
 | `tui` | CLI only | Full-screen terminal editor of the vault (matrix, edit, comment, add, sections, review and save); `--reveal` allows revealing single secrets, `--key-ttl=` sets how long the key stays in memory; needs an interactive POSIX terminal |
 | `yubikey` | CLI only | `setup` saves the identities of your YubiKey (age-plugin-yubikey) into the identities file and prints your recipient, `status` shows what is set up; needs no vault or key |
+| `sign` | CLI only | Sign the manifest of an environment (`vault/{env}.sig`) with the signing key; `--all` for every environment, `--force` to sign despite `check` problems |
+| `verify` | `vault:verify` | Verify `vault/{env}.sig` against `VAULT_SIGNING_PUBLIC_KEYS` (or `--public-key=`), whatever `VAULT_SIGNATURE_MODE` says; needs no private key |
 | `edit` | CLI only | Local web editor of the vault (`--open`, `--idle=`, `--port=`, `--reveal`, `--key-ttl=`); needs no private key and never shows secrets unless `--reveal` |
 
-`keys`, `access`, `yubikey`, `edit` and `tui` are CLI only: the Laravel package has no equivalent artisan command (the `vault:*` commands it removed are listed in the
+`keys`, `access`, `sign`, `yubikey`, `edit` and `tui` are CLI only: the Laravel package has no equivalent artisan command (the `vault:*` commands it removed are listed in the
 [plugin README](../laravel-config-vault/README.md#authoring-with-the-cli)).
 
 `config-vault help <command>` shows every argument and option, `config-vault --version` the version of the tool.
@@ -162,6 +170,10 @@ of `check --decrypt`.
 
 > **Warning:** `VAULT_DECRYPTION_KEY_COMMAND_{ENV}` in a project's `.env` (or environment) is a shell command that is executed to get the key,
 > exactly as `artisan vault:*` would do. Only run `config-vault` in repositories you trust.
+
+The **signing key** (see [Signing](#signing)) has its own sources, first match wins: `VAULT_SIGNING_KEY` (the base64 seed), `VAULT_SIGNING_KEY_COMMAND`
+(a command that prints it, run in the project directory; it may ask for a PIN or touch), `vault/signing.key` (gitignored), then `vault/signing.key.age` read with the same age identities.
+Only `config-vault` ever holds it: servers and CI have only public keys. The seed is never printed or logged, and the stderr of a key command is redacted.
 
 A malformed `.env` stops the command with `The environment file is invalid!` and the parser message.
 
@@ -209,6 +221,27 @@ It resolves the key through the usual sources (a YubiKey may ask for a PIN or to
 - Remove one: rewrap without it. This does not revoke it, the old `.age` file stays in git history: after a loss or compromise, rotate (`--rotate`).
 - Several identity files can be concatenated for `age -d -i` (one per YubiKey).
 
+### The signing key (`keys signing.key`)
+
+`signing.key` stands in for an environment name (an environment cannot contain a dot, so it never collides with one, not even an environment called `signing`).
+`config-vault keys signing.key` generates an Ed25519 signing key:
+
+- `vault/.gitignore` gets the `signing.key` pattern first, then `vault/signing.key` is written (0600, base64 of the 32-byte seed). The command prints the **public** key and its key id, never the private one: `--show` is refused.
+- With `--wrap-age=age1...` (repeatable) the seed is stored only as `vault/signing.key.age` (commit it). Like for an environment, the recipients are not listed anywhere until you run
+  `config-vault access init signing.key name=age1...`.
+- It refuses to overwrite an existing `signing.key` or `signing.key.age` without `--force`, which asks first. `--force` with an existing envelope needs `--wrap-age` again.
+- `--rewrap --wrap-age=...` re-encrypts the current seed for a new recipient set (the key itself does not change), `--public` prints only the base64 public key and a newline on stdout (`VAULT_SIGNING_PUBLIC_KEYS="$(config-vault keys signing.key --public)"`; anything else it says goes to stderr).
+- `--rotate` is refused: nothing is encrypted with the signing key. To replace it, in this order (the old public key leaves the anchor **last**, otherwise enforcing servers reject the release that is live in between):
+  1. `keys signing.key --force` (with `--wrap-age` again for a wrapped key); `keys signing.key --public` prints the new public key.
+  2. Add the new public key to `VAULT_SIGNING_PUBLIC_KEYS` **next to the old one** and deploy that setting.
+  3. `config-vault sign --all`, commit the `vault/*.sig` files (and, for a wrapped key, `signing.key.age`, `signing.key.recipients.json` and `signing.key.recipients.signature`) and deploy the release everywhere.
+  4. Only when every server runs the re-signed release, remove the old public key from `VAULT_SIGNING_PUBLIC_KEYS`.
+
+  If `VAULT_SIGNING_KEY` or `VAULT_SIGNING_KEY_COMMAND` is set, it takes precedence over the key on disk: after `--force` the command warns, and `sign` would still sign with the old key until you unset it or point it at the new one.
+  To revoke a **compromised** key immediately, remove its public key from `VAULT_SIGNING_PUBLIC_KEYS` first: servers in `enforce` mode then refuse to boot until a release signed with the new key is deployed, so expect downtime. Removing a recipient from `signing.key.age` does not revoke anything: the old file stays in git history.
+- Two copies of a key (a plain `signing.key` next to `signing.key.age`) are compared by their full public keys. A re-wrap refuses to overwrite the envelope when it cannot read it here to confirm that the plain copy is the same key: set up the age identity, or delete the stale copy deliberately.
+- Two processes that start the same change cannot both win: the key files are checked again under the lock and a change made in between aborts the command with nothing written (run it again). The files of one change (envelope, manifest, recipients signature, plain key) are written together and put back when one of them cannot be written.
+
 ## Named recipients
 
 An environment can name the age recipients that can read its `{env}.decrypt.key.age`. They are listed in the committed `vault/{env}.recipients.json`
@@ -246,6 +279,50 @@ it equals the manifest set. Under `--no-interaction` a managed `keys` run refuse
 as described in [Key management](#key-management).
 
 Removing a recipient does not revoke it: the old envelope stays in git history. After a loss or compromise rotate the key (`keys --rotate`).
+
+The same actions work for the signing key: `access list|add|remove|init|sync signing.key ...` manages `vault/signing.key.recipients.json` and `vault/signing.key.age`, with the same confirmations
+and checks (messages say "the signing key"). `init` wraps an existing `signing.key`/`signing.key.age`, or generates the key when there is none. The seed is read from the
+stored key before the lock is taken: a re-wrap (`access`, `keys signing.key --rewrap`) reads only `vault/signing.key.age` (else `vault/signing.key`), **never** `VAULT_SIGNING_KEY` or
+`VAULT_SIGNING_KEY_COMMAND`, so it cannot swap the key inside the envelope; it prints the key id it re-wraps, and refuses when both files exist and hold different keys.
+
+`vault/signing.key.recipients.json` is not covered by any signature of the vault, so two safeguards protect it:
+
+- **`--force` is ignored for `signing.key`.** The complete list is always shown and confirmed; without a terminal the command refuses.
+- **The list is signed by the signing key itself.** Every write by `access`/`keys` also writes `vault/signing.key.recipients.signature` (a detached Ed25519 signature, base64, over
+  `"config-vault-signing-recipients\0v1\0"` and the manifest with CRLF normalised; commit it). The next re-wrap verifies it with the stored key before trusting the list. When it is
+  missing or does not verify, a loud warning says the list was changed by someone without the signing key, and a stronger question (default no) must be answered. `access list signing.key`
+  also verifies it against `VAULT_SIGNING_PUBLIC_KEYS` when that is set. (The file is not named `*.sig` because `check` reads every `vault/*.sig` as `{env}.sig`.)
+
+After a loss of a recipient, replace the key (see above) instead of only removing it.
+
+## Signing
+
+Sealed boxes give confidentiality, not authenticity: anyone who can push to the repository can write a valid ciphertext or swap a value. A **signed manifest** (`vault/{env}.sig`,
+Ed25519, see the [Laravel package](../laravel-config-vault/README.md#signed-vaults) for the format and the `VAULT_SIGNATURE_MODE` modes `off`, `warn` and `enforce`) detects that
+before the vault is loaded. The private key stays with the person who signs (best on a YubiKey, through age), servers and CI hold only the public key.
+
+```bash
+config-vault keys signing.key --wrap-age=age1yubikey1...   # once: the signing key, only as age-encrypted vault/signing.key.age
+config-vault access init signing.key me=age1yubikey1... backup=age1...   # (optional) name who can read it
+config-vault keys signing.key --public                      # the public key: set it as VAULT_SIGNING_PUBLIC_KEYS on the servers and as a GitHub variable
+
+config-vault set dev APP_NAME MyApp --plain                 # a change makes vault/dev.sig stale (the command says so)
+git diff vault/                                             # review: signing says "this is what I meant to deploy"
+config-vault sign dev                                       # touch the YubiKey; commit vault/dev.sig with the change
+```
+
+In CI run `config-vault verify` (or `php artisan vault:verify`) with `VAULT_SIGNING_PUBLIC_KEYS` set; servers set `VAULT_SIGNATURE_MODE=enforce` and the same variable.
+
+`config-vault sign {env}` or `sign --all`:
+
+- prints the current state of each environment first: with `VAULT_SIGNING_PUBLIC_KEYS` set here it verifies (`valid`, `stale`, `untrusted`...), otherwise it says "unverified" and judges from the files only
+  (a `.sig` hash can be forged, so it is never called "signed" without verification);
+- resolves the signing key once (an announced PIN or touch), takes the vault lock and refuses environments for which `config-vault check` reports problems unless `--force`;
+- prints `Signed dev as ab12cd34`, or `dev: already signed by ab12cd34` (the file is not rewritten; signatures are deterministic), and `dropped N signature(s) made for an older state` when the vault changed since;
+- warns when `VAULT_SIGNING_PUBLIC_KEYS` is set here and does not contain the key that signed, and ends with the files to commit (`Commit vault/dev.sig`). The key is forgotten at the end.
+
+What goes stale: any change of a layer value, `config.json`, `{env}.public.key` or `{env}.recipients.json`, and disabling or enabling a definition (`disable`, `enable`: a disabled `#~` definition is not loaded, so it is not signed, and restoring one loads it). What does not: comments and the vault layout (sections, groups, headings, separators, descriptions, notes, the position of a variable). `set`, `remove`, `disable`, `enable`, `keys` (rotate, force, rewrap) and `access` on an
+environment tell you when its signature no longer matches. Changing the signing key itself (`keys signing.key`, `access ... signing.key`) stales nothing.
 
 ## YubiKey
 
@@ -323,6 +400,7 @@ private key is sent to the browser.
 - `--reveal` allows revealing single secrets one at a time in the browser. It needs the private key, found like everywhere else, including key commands, which run in the
   background (see [below](#key-commands-pin-and-yubikey-in-the-browser)); it prints a warning when on. `--key-ttl` is the number of minutes the key stays in memory after the
   last reveal (1 to 1440, default 5).
+- Signing is on by default: after a save the editor offers to sign what the save made unsigned (see [Signing in the web editor](#signing-in-the-web-editor)). `--no-sign` switches it off.
 - The editor sends an in-memory page key in the `X-Vault-Page` header alongside its session cookie on every API request, including CSV downloads. After refreshing the tab,
   restart `config-vault edit` and open the new URL.
 
@@ -403,6 +481,21 @@ the editor. A layer that cannot be read is a column with `editable = false` and 
   again, every file is staged in a temporary file and then renamed; when a rename fails the files already replaced are restored and the save fails with "nothing was saved". Concurrent saves are serialised by the lock,
   the later one gets a 409. The UI saves exactly the changes that the shown preview was made from: any change of the queue after the preview closes it and requires a new preview.
 
+### Signing in the web editor
+
+With the default `--no-sign` unset, `config-vault edit` tracks the signature state of every environment (`vault/{env}.sig`, see the signing section above) and makes signing the obvious next step after editing.
+
+- After a successful save that left environments unsigned, a dialog says "Saved. dev, prod are now unsigned" with the environments ticked and **Sign now** / **Later**. Signing is an offer, never automatic.
+- Only a save that changes what is loaded makes an environment unsigned: a value, adding or removing a variable, disabling or enabling a definition (a disabled `#~` definition is not loaded, so restoring one counts). Saving the **layout** (sections, groups, headings, separators, descriptions, notes, moving variables in the Structure view) writes comments and the position of lines only, which are not signed: no offer, no banner. The Structure view and the Variables view save through the same `POST /api/save`, so both are attributed the same way.
+- A banner under the problems box (above the section tabs, in the Variables and in the Structure view) lists the unsigned environments and their state, with a **Sign** button. It is hidden when everything is good. **Sign** is disabled while changes are queued ("Save or discard your pending changes first").
+- "Changed in this session" means changed by a save of this editor. Those environments are signed by default. Every other environment that is not validly signed (never signed, or changed behind the editor's back, for example by a `git pull`) needs an explicit tick and `confirmReview`: review `git diff vault/` before you vouch for it.
+- With `VAULT_SIGNING_PUBLIC_KEYS` set the states are verified. Without it the banner says "unverified — set VAULT_SIGNING_PUBLIC_KEYS to verify": only the hash in the `.sig` is compared, which anyone can forge, so nothing is shown as signed, nothing is ticked for you and every sign needs the review confirmation (the server refuses without `confirmReview`). Signing with a key that the anchor does not contain works but warns (toast and banner: "verify will not accept it"), and those environments are not offered again.
+- The signing key comes from `VAULT_SIGNING_KEY`, `VAULT_SIGNING_KEY_COMMAND`, `vault/signing.key` or `vault/signing.key.age`. A key command or age envelope that asks for a PIN or a touch uses the same unlock dialog as reveal ("Unlocking the signing key"). Without a key source the banner says why. The key is forgotten right after each sign and when the editor stops; a key that was unlocked but not used to sign (the retry was refused, the job was cancelled, the tab never came back) is forgotten at once or after 60 seconds, and a signing unlock never extends the reveal TTL. It shares the one key-job slot with reveal (`409 key_busy` while the other unlocks).
+- The client sends the manifest hash it showed per environment; the server recomputes it under the vault lock and answers 409 `conflict` if the vault changed meanwhile (the editor reloads). Environments with `check` problems are refused (422). One signing touch signs every selected environment; the result reads "Signed dev, prod as ab12cd34 — Commit vault/dev.sig, vault/prod.sig".
+- Quitting with environments left unsigned by your save asks first.
+- The banner, the offer and the quit prompt appear only when the vault uses signing (a `vault/*.sig`, a signing key file, `VAULT_SIGNING_PUBLIC_KEYS`, a signing key source, or `VAULT_SIGNATURE_MODE` set to `warn` or `enforce`; reported as `signatures.inUse`); a vault without any of these stays quiet, and an explicit `POST /api/sign` says "Signing is not set up for this vault".
+- The sign and key routes use the same capability token (`X-Vault-Reveal`) as reveal; it is issued when reveal or signing is on. With `--no-sign` and no `--reveal` it is not issued and `POST /api/sign` is a 404.
+
 ### Reveal (opt-in)
 
 The reveal path is the single place that decrypts one cell; the web editor and the terminal UI (`tui --reveal`) both use it. It accepts only a column of the matrix (never `default`),
@@ -462,11 +555,12 @@ All routes in the table require the session cookie and the `X-Vault-Page` header
 
 | Route | Description |
 | --- | --- |
-| `GET /api/matrix` | `{csrf, vault, matrix, problems, idleSeconds, reveal, revealKey?}` (the UI pings every `min(60, max(5, idleSeconds/3))` s while changes are queued); the matrix columns carry the etag of their file and `matrix.layout.etags` lists the etag of every layer file; `revealKey` only in the first response, with reveal |
+| `GET /api/matrix` | `{csrf, vault, matrix, problems, idleSeconds, reveal, revealKey?, signatures?}` (the UI pings every `min(60, max(5, idleSeconds/3))` s while changes are queued); the matrix columns carry the etag of their file and `matrix.layout.etags` lists the etag of every layer file; `revealKey` only in the first response, with reveal or signing; `signatures` (absent with `--no-sign`) is `{enabled, inUse, canSign, cannotSignReason, verified, envs: {env: {status, good, sessionStale, sha256, signedBy, message}}, attention: {session, preexisting}}` |
 | `GET /api/export.csv` | the matrix as CSV (see above) |
+| `POST /api/sign` | signing only; body `{envs, expected: {env: sha256}, confirmReview?, pending?}` + header `X-Vault-Reveal` -> `200 {signed, kid, warning, commit, signatures}`; `202 {pending, job, env: "signing.key"}` when the key needs an unlock (poll `/api/key/status`, answer through `/api/key/answer`, post again); 409 `conflict` (the vault changed) or `key_busy`; 422 `{error: "invalid", messages}` (pending changes, pre-existing environments without `confirmReview`, check problems, no key) |
 | `POST /api/reveal` | reveal only; body `{column, name, disabled?}` + header `X-Vault-Reveal` -> `{column, name, value, notUtf8?}` (`notUtf8`: the plaintext is not valid UTF-8 and `value` shows U+FFFD in place of those bytes) |
 | `POST /api/preview` | body `{etags, changes}` -> `{files: [{file, diff}], problems}` |
-| `POST /api/save` | same body -> `{saved, matrix}`; 409 `{error: "conflict", files}`; 422 `{error: "invalid", messages}` |
+| `POST /api/save` | same body -> `{saved, matrix, signatures?}`; 409 `{error: "conflict", files}`; 422 `{error: "invalid", messages}` |
 | `GET /api/ping` | keep-alive: empty `204`; counts as activity. The UI calls it every 60 s while changes are queued (and the tab is visible) and warns when the server stops answering |
 | `POST /api/quit` | `{}` and the server stops |
 
@@ -485,6 +579,7 @@ In the diff of a preview, bytes that are not valid UTF-8 are shown as U+FFFD (di
 ```bash
 config-vault tui                      # edit names and values, review the diff, save
 config-vault tui --reveal --key-ttl=5 # also reveal single secrets (see below)
+config-vault tui --no-sign            # without the signing offer and state (see Signing, below)
 ```
 
 The screen is the matrix of names × layers: one row per variable, grouped under `§ section` rows, one column per layer (`default`, each environment and each
@@ -509,6 +604,7 @@ than 40×10 shows only "Terminal too small" until it is enlarged; resizing the w
 | `u` | Undo a pending change |
 | `D` | Discard all pending changes |
 | `s` | Review the pending changes and save them |
+| `V` | Sign the environments changed in this session (see [Signing](#signing-1)) |
 | `q` | Quit (asks first when changes are pending) |
 | `Ctrl+C` | Quit; pressed again after a declined quit, discards and quits |
 | `M` | Mouse on or off (while on, hold Shift to select text) |
@@ -577,6 +673,28 @@ or comes from a variable or a key file, is used without asking.
 The value is shown in a view of its own, one at a time, and is removed from the screen when the view is closed with Enter or Esc (it also closes when the key's time to live runs out).
 It is never queued and never printed: it is drawn only on the editor's own screen, so it does not end up in the scrollback. Values are shown for display only: control characters
 are replaced.
+
+### Signing
+
+Besides `--reveal`, the editor can sign the vault's manifests (see the top-level Signing section for what a signature means), so signing is not a separate step
+after editing. It is on by default; `--no-sign` switches it off. It needs a signing key source (`VAULT_SIGNING_KEY`, `VAULT_SIGNING_KEY_COMMAND`, `vault/signing.key` or `vault/signing.key.age`);
+without one the editor says what to set, and never looks a key up before you sign.
+
+- After a save that made environments unsigned, it asks **"dev, prod are now unsigned. Sign now? [Y/n]"**. Yes signs them, No says "Press V to sign later". It never signs on its own. Only a save that changes what is loaded asks (a value, a variable added or removed, a definition disabled or enabled); a save of the layout (the Layout menu, sections, headings, descriptions, notes, moves) writes comments and line positions, which are not signed, and says nothing about signing.
+- `V` (also the Actions menu entry "Sign" and the `V sign` footer button, shown while something needs signing) signs the environments **this session's saves changed**. It refuses while
+  changes are pending ("Save or discard your pending changes first"), because the signature would not cover them.
+- Only a save of this editor makes an environment "changed in this session". Every other environment that is not validly signed (never signed, or changed on disk by a pull or another tool) is listed
+  with a warning ("review `git diff vault/` first") and signed only after you confirm. Without `VAULT_SIGNING_PUBLIC_KEYS` (unverified) every sign asks for that confirmation, also for your own
+  save: signing vouches for what the files contain now, not only for your edits.
+- What `V` signs is what the grid showed: the manifest hashes are taken when the matrix is (re)loaded (start, after a save, after a conflict), not when you press `V`. If a file changed on disk since,
+  nothing is signed, the matrix is reloaded and the status says "the vault changed on disk since you last looked; review and press V again".
+- Signing with a key that `VAULT_SIGNING_PUBLIC_KEYS` does not contain works but warns (a closable view, and "untrusted key: dev" in the footer): `verify` will not accept it. A signing key that
+  cannot be unlocked says so and signs nothing. If the signing session cannot be built, the editor starts anyway with a warning "Signing is off: ...", like `config-vault edit`.
+- The key is unlocked the same way as for a reveal (the unlock panel for the age envelope, the normal screen for a key command), one touch signs all selected environments, and the key is forgotten
+  right away. The result reads "Signed dev, prod as ab12cd34 — Commit vault/dev.sig, vault/prod.sig". If the vault changed while the key was being unlocked, nothing is signed; the same checks as `config-vault sign` apply (problems reported by `check` refuse the signing).
+- The footer shows `unsigned: dev, prod` while any environment is not validly signed, with `(unverified)` added when `VAULT_SIGNING_PUBLIC_KEYS` is not set here (the editor then only
+  compares the hash recorded in the `.sig`, which anyone can write, so it never says "signed"). Quitting while this session's save is still unsigned asks "dev is unsigned since your save; quit anyway?".
+- The footer, the offer and the quit prompt appear only when the vault uses signing (a `vault/*.sig`, a signing key file, `VAULT_SIGNING_PUBLIC_KEYS`, a signing key source, or `VAULT_SIGNATURE_MODE` set to `warn` or `enforce`); without any of these they stay quiet, and `V` explains "Signing is not set up for this vault: create a signing key with `config-vault keys signing.key`".
 
 ## Development
 

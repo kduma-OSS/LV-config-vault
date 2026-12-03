@@ -35,6 +35,26 @@ final class KeyCommand
 
     private bool $timedOut = false;
 
+    /** A partial last line that might be the start of key material, not yet shown (see passThrough()). */
+    private string $held = '';
+
+    private float $heldSince = 0.0;
+
+    /** After a held run was shown because nothing arrived for a while: the key alphabet run that starts the next chunk may be its continuation and is masked. */
+    private bool $continuing = false;
+
+    /** A held run of at least this many characters is masked, not shown, when the wait ends mid-line (it may be the start of a key). */
+    private const MASK_RUN = 12;
+
+    /** @var ?\Closure(string): void where the redacted live stderr goes (null: nowhere) */
+    private ?\Closure $sink = null;
+
+    /** A run of key alphabet characters at the end of the live output is held back at most this long (a prompt such as "Touch key" must show). */
+    private const HOLD_SECONDS = 0.25;
+
+    /** Longest trailing run that is held: an age secret key is 74 characters, the vault key 44. */
+    private const MAX_HELD_RUN = 80;
+
     private readonly float $started;
 
     private float $pausedTotal = 0.0;
@@ -55,8 +75,9 @@ final class KeyCommand
      * @param  string  $source  label of where the key comes from (the variable name, "{env}.decrypt.key.age"), see source()
      * @param  array<string, string|false>  $extraEnv  added to the environment of the command (false unsets a variable)
      * @param  ?\Closure(?int, ?string): VaultException  $failure  builds the exception for (exit code, reason); default: keyCommandFailed()
+     * @param  ?\Closure(string): void  $stderrSink  receives the live (redacted) stderr when $passStderr; default: the STDERR stream
      */
-    public static function start(string $env, string|array $command, string $source, string $cwd, int $timeout, array $extraEnv = [], bool $passStderr = true, ?\Closure $failure = null): self
+    public static function start(string $env, string|array $command, string $source, string $cwd, int $timeout, array $extraEnv = [], bool $passStderr = true, ?\Closure $failure = null, ?\Closure $stderrSink = null): self
     {
         $process = is_array($command)
             ? new Process($command, $cwd, $extraEnv !== [] ? $extraEnv : null)
@@ -65,19 +86,112 @@ final class KeyCommand
         $failure ??= static fn (?int $exitCode, ?string $reason): VaultException => VaultException::keyCommandFailed($env, $source, $exitCode, $reason);
         $self = new self($process, $source, $timeout, $failure);
 
-        $process->start(static function (string $type, string $buffer) use ($self, $passStderr): void {
+        if ($passStderr) {
+            $self->sink = $stderrSink ?? (defined('STDERR') ? static function (string $text): void {
+                fwrite(STDERR, $text);
+            } : null);
+        }
+
+        $process->start(static function (string $type, string $buffer) use ($self): void {
             if ($type !== Process::ERR) {
                 return;
             }
 
-            if ($passStderr && defined('STDERR')) {
-                fwrite(STDERR, $buffer);
-            }
+            $self->passThrough($buffer);
 
             $self->collect($buffer);
         });
 
         return $self;
+    }
+
+    /**
+     * Live stderr, redacted before it is shown: a helper that prints the seed or a key in a diagnostic must not put it
+     * in the terminal or a CI log. Complete lines are shown at once (redacted). In a partial last line everything up to
+     * the trailing run of key alphabet characters ([A-Za-z0-9+/=-], at most 80) is shown at once, so "Enter PIN: " appears
+     * immediately; that run is held back because a key may be split across chunks, and shown (redacted) with the rest of
+     * its line, or, when nothing more arrives for HOLD_SECONDS (see running()), as "[redacted]" if it is MASK_RUN characters or longer
+     * (shorter ones, a prompt like "Touch key", are shown); the key alphabet run that starts the next chunk is then masked as well,
+     * so the two halves of a stalled key never appear in the log. At the end of the command what is held is shown (redacted).
+     */
+    private function passThrough(string $chunk): void
+    {
+        if ($this->sink === null) {
+            return;
+        }
+
+        if ($this->continuing) {
+            $chunk = $this->maskContinuation($chunk);
+
+            if ($chunk === '') {
+                return;
+            }
+        }
+
+        $text = $this->held.$chunk;
+        $hold = '';
+
+        if (preg_match('/(?<![A-Za-z0-9+\/=-])[A-Za-z0-9+\/=-]{1,'.self::MAX_HELD_RUN.'}\z/', $text, $m, PREG_OFFSET_CAPTURE) === 1) {
+            $hold = $m[0][0];
+            $text = substr($text, 0, $m[0][1]);
+        }
+
+        if ($hold !== '') {
+            $this->heldSince = microtime(true);
+        }
+
+        $this->held = $hold;
+
+        if ($text !== '') {
+            ($this->sink)($this->redactLive($text));
+        }
+    }
+
+    /** Shows what passThrough() still holds (the command ended or the hold time is over). */
+    private function flushHeld(bool $onlyStale): void
+    {
+        if ($this->sink === null || $this->held === '' || ($onlyStale && microtime(true) - $this->heldSince < self::HOLD_SECONDS)) {
+            return;
+        }
+
+        $text = $this->held;
+        $this->held = '';
+
+        if ($onlyStale) {
+            // The end of the wait is not the end of a token: the rest of a key may arrive later and would be filtered on its
+            // own. A run that could be the start of a key is replaced by a mask, and the continuation is masked too.
+            $text = strlen($text) >= self::MASK_RUN ? '[redacted]' : $text;
+            $this->continuing = true;
+        }
+
+        ($this->sink)($this->redactLive($text));
+    }
+
+    /** Drops (masks) the leading key alphabet run of a chunk that continues a run shown before; returns the rest. */
+    private function maskContinuation(string $chunk): string
+    {
+        $run = strspn($chunk, 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-');
+
+        if ($run > 0 && $this->sink !== null) {
+            ($this->sink)('[redacted]');
+        }
+
+        if ($run < strlen($chunk)) {
+            $this->continuing = false;
+        }
+
+        return substr($chunk, $run);
+    }
+
+    private function redactLive(string $text): string
+    {
+        $text = mb_scrub($text, 'UTF-8');
+
+        foreach ($this->secrets as $secret) {
+            $text = self::redactToken($text, $secret);
+        }
+
+        return (string) preg_replace(['/AGE-SECRET-KEY-1[0-9A-Z]+/', self::KEY_PATTERN], '[redacted]', $text);
     }
 
     private function collect(string $chunk): void
@@ -110,8 +224,12 @@ final class KeyCommand
     public function running(): bool
     {
         if (! $this->process->isRunning()) {
+            $this->flushHeld(false);
+
             return false;
         }
+
+        $this->flushHeld(true);
 
         if ($this->timeout > 0 && $this->timeLeft() <= 0) { // timeout 0 = no deadline (like Symfony's setTimeout(0))
             $this->timedOut = true;
@@ -354,6 +472,7 @@ final class KeyCommand
      */
     public function output(bool $withDetail = false): string
     {
+        $this->flushHeld(false);
         $detail = $withDetail ? $this->stderrLines() : null;
 
         if ($this->timedOut) {

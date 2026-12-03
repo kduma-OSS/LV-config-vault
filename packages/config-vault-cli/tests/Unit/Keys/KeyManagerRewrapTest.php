@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Keys\KeyManager;
+use App\Keys\KeyTarget;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
 use KDuma\ConfigVault\Vault;
@@ -108,4 +109,36 @@ it('fails when age does not produce an armored file', function (): void {
     putenv('PATH='.$this->bin.':'.$this->path);
 
     expect(fn () => ($this->manager)()->rewrap('staging', ['age1abc'], ($this->keys)(['VAULT_DECRYPTION_KEY_STAGING' => $this->pair->secretKey()])))->toThrow(VaultException::class, 'armored');
+});
+
+it('wraps any secret for the recipients and returns the armored output without writing anything', function (): void {
+    ($this->fakeAge)();
+
+    $wrapped = ($this->manager)()->wrapSecret('a-seed', ['age1abc', 'age1def']);
+
+    expect($wrapped)->toContain('BEGIN AGE ENCRYPTED FILE')
+        ->and(trim(file_get_contents($this->bin.'/args')))->toBe('-e -a -r age1abc -r age1def')
+        ->and(file_get_contents($this->bin.'/stdin'))->toBe("a-seed\n")
+        ->and(glob($this->dir.'/*.age'))->toBe([]);
+});
+
+it('refuses to wrap a secret for no or invalid recipients, and when age prints no armor', function (): void {
+    ($this->fakeAge)();
+
+    expect(fn () => ($this->manager)()->wrapSecret('a-seed', []))->toThrow(VaultException::class)
+        ->and(fn () => ($this->manager)()->wrapSecret('a-seed', ['nonsense']))->toThrow(VaultException::class, 'Invalid age recipient')
+        ->and(is_file($this->bin.'/stdin'))->toBeFalse();
+
+    file_put_contents($this->bin.'/age', "#!/bin/sh\ncat >/dev/null\necho nope\n");
+
+    expect(fn () => ($this->manager)()->wrapSecret('a-seed', ['age1abc']))->toThrow(VaultException::class, 'armored');
+});
+
+it('writes the envelope of the given target', function (): void {
+    $vault = new Vault($this->dir);
+
+    $written = ($this->manager)()->writeEnvelope(KeyTarget::signing($vault), "-----BEGIN AGE ENCRYPTED FILE-----\n");
+
+    expect($written->path)->toBe($this->dir.'/signing.key.age')
+        ->and(is_file($this->dir.'/signing.key.age'))->toBeTrue();
 });

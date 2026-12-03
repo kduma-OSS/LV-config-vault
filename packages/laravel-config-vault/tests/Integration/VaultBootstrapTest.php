@@ -8,12 +8,17 @@ use Illuminate\Foundation\Bootstrap\LoadEnvironmentVariables;
 use Illuminate\Support\Env;
 use KDuma\ConfigVault\KeyPair;
 use KDuma\ConfigVault\KeyResolver;
+use KDuma\ConfigVault\Signing\ManifestSigner;
+use KDuma\ConfigVault\Signing\SignaturePolicy;
+use KDuma\ConfigVault\Signing\SigningKey;
+use KDuma\ConfigVault\Vault;
 use KDuma\LaravelConfigVault\ConfigVault;
 use Symfony\Component\Process\Process;
 
 const VAULT_TEST_VARS = [
     'APP_ENV', 'VAULT_FORCE', 'VAULT_TEST_PLAIN', 'VAULT_TEST_SECRET', 'VAULT_VARIANT', 'VAULT_SKIP_ENCRYPTED',
     'VAULT_DECRYPTION_KEY', 'VAULT_DECRYPTION_KEY_VAULTTEST', 'VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST',
+    'VAULT_SIGNATURE_MODE', 'VAULT_SIGNING_PUBLIC_KEYS', 'VAULT_SIGNING_KEY', 'VAULT_SIGNING_KEY_COMMAND',
 ];
 
 beforeEach(function (): void {
@@ -498,4 +503,334 @@ it('loads .env.{env} for vault:* commands with cached config when it exists, els
     $_SERVER['argv'] = ['artisan', 'vault:list', 'vaulttest'];
     ($this->bootstrap)();
     expect(Env::get('VAULT_DECRYPTION_KEY'))->toBe('from-dotenv');
+});
+
+// --- signed manifests (VAULT_SIGNATURE_MODE) -------------------------------------------------------------------
+
+/** Signs the vaulttest environment of the test application; returns the key. */
+function vaultBootSign(string $base): SigningKey
+{
+    $key = SigningKey::generate();
+    (new ManifestSigner(new Vault($base.'/vault')))->sign('vaulttest', $key);
+
+    return $key;
+}
+
+function vaultBootTamper(string $base): void
+{
+    file_put_contents($base.'/vault/vaulttest.env', "VAULT_TEST_EVIL=1\n", FILE_APPEND);
+}
+
+/**
+ * Boots the application in a separate process and reports what it loaded: stdout is "plain=<VAULT_TEST_PLAIN>".
+ *
+ * @param  array<string, string|false>  $env
+ * @param  list<string>  $args
+ */
+function vaultBootProbe(string $base, array $env, array $args = ['about']): Process
+{
+    $script = $base.'/probe.php';
+    file_put_contents($script, '<?php require '.var_export(vaultTestAutoloader(), true).';'
+        .' $base = $argv[1]; $_SERVER["argv"] = ["artisan", ...array_slice($argv, 2)];'
+        .' $app = new Illuminate\Foundation\Application($base); KDuma\LaravelConfigVault\ConfigVault::register($app);'
+        .' $app->bootstrapWith([Illuminate\Foundation\Bootstrap\LoadEnvironmentVariables::class]);'
+        .' echo "plain=".(Illuminate\Support\Env::get("VAULT_TEST_PLAIN") ?? "");'
+        .' foreach (array_filter(explode(",", (string) getenv("PROBE_NAMES"))) as $n) { echo ";$n=".(Illuminate\Support\Env::get($n) ?? "-").",".(getenv($n) === false ? "-" : getenv($n)); }');
+
+    $process = new Process([PHP_BINARY, ...vaultTestPhpOptions(), $script, $base, ...$args], null, $env + [
+        'APP_ENV' => 'vaulttest',
+        'VAULT_DECRYPTION_KEY' => false,
+        'VAULT_DECRYPTION_KEY_VAULTTEST' => false,
+        'VAULT_DECRYPTION_KEY_COMMAND_VAULTTEST' => false,
+        'VAULT_SKIP_ENCRYPTED' => false,
+        'VAULT_FORCE' => false,
+        'VAULT_VARIANT' => false,
+        'VAULT_SIGNATURE_MODE' => false,
+        'VAULT_SIGNING_PUBLIC_KEYS' => false,
+        'APP_RUNNING_IN_CONSOLE' => false,
+        'PROBE_NAMES' => false,
+        'VAULT_LOADED' => false,
+    ]);
+    $process->run();
+
+    return $process;
+}
+
+it('loads a validly signed vault in enforce', function (): void {
+    $key = vaultBootSign($this->base);
+    ($this->setEnv)('VAULT_SIGNATURE_MODE', 'enforce');
+    ($this->setEnv)('VAULT_SIGNING_PUBLIC_KEYS', $key->publicKey());
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello')->and(Env::get('VAULT_TEST_SECRET'))->toBe('s3cret');
+});
+
+it('does not look at signatures when the mode is unset, empty or off', function (?string $mode): void {
+    vaultBootSign($this->base);
+    vaultBootTamper($this->base);
+    $mode === null || ($this->setEnv)('VAULT_SIGNATURE_MODE', $mode);
+
+    ($this->bootstrap)();
+
+    expect(Env::get('VAULT_TEST_PLAIN'))->toBe('hello');
+})->with([null, '', 'off', ' OFF ']);
+
+it('dies in enforce when the vault changed after it was signed, without loading anything', function (): void {
+    $key = vaultBootSign($this->base);
+    vaultBootTamper($this->base);
+
+    $process = vaultBootProbe($this->base, ['VAULT_DECRYPTION_KEY_VAULTTEST' => $this->pair->secretKey(), 'VAULT_SIGNATURE_MODE' => 'enforce', 'VAULT_SIGNING_PUBLIC_KEYS' => $key->publicKey()]);
+
+    expect($process->getExitCode())->toBe(1)
+        ->and($process->getOutput())->not->toContain('plain=')
+        ->and($process->getErrorOutput())->toContain('The config vault cannot be loaded!')->toContain('signature check failed (VAULT_SIGNATURE_MODE=enforce)')->toContain('changed after it was signed')
+        ->and($process->getErrorOutput())->not->toContain('s3cret');
+});
+
+it('dies in enforce for an unsigned vault, an untrusted signer and a tampered one, also with VAULT_SKIP_ENCRYPTED', function (string $case, bool $skip, string $problem): void {
+    $key = $case === 'unsigned' ? SigningKey::generate() : vaultBootSign($this->base);
+    $trusted = $case === 'untrusted' ? SigningKey::generate() : $key;
+    $case === 'tampered' && vaultBootTamper($this->base);
+
+    $process = vaultBootProbe($this->base, [
+        'VAULT_DECRYPTION_KEY_VAULTTEST' => $this->pair->secretKey(),
+        'VAULT_SIGNATURE_MODE' => 'enforce',
+        'VAULT_SIGNING_PUBLIC_KEYS' => $trusted->publicKey(),
+    ] + ($skip ? ['VAULT_SKIP_ENCRYPTED' => '1'] : []));
+
+    expect($process->getExitCode())->toBe(1)
+        ->and($process->getOutput())->not->toContain('plain=')
+        ->and($process->getErrorOutput())->toContain('The config vault cannot be loaded!')->toContain('signature check failed (VAULT_SIGNATURE_MODE=enforce)')->toContain($problem)
+        ->and($process->getErrorOutput())->not->toContain('s3cret');
+})->with([
+    'unsigned, skip' => ['unsigned', true, 'is not signed'],
+    'untrusted, skip' => ['untrusted', true, 'none of which is trusted'],
+    'tampered, skip' => ['tampered', true, 'changed after it was signed'],
+    'unsigned, decrypting' => ['unsigned', false, 'is not signed'],
+    'untrusted, decrypting' => ['untrusted', false, 'none of which is trusted'],
+    'tampered, decrypting' => ['tampered', false, 'changed after it was signed'],
+]);
+
+it('loads a validly signed vault in enforce, with VAULT_SKIP_ENCRYPTED and with a real decryption key', function (bool $skip): void {
+    $key = vaultBootSign($this->base);
+
+    $process = vaultBootProbe($this->base, [
+        'VAULT_DECRYPTION_KEY_VAULTTEST' => $this->pair->secretKey(),
+        'VAULT_SIGNATURE_MODE' => 'enforce',
+        'VAULT_SIGNING_PUBLIC_KEYS' => $key->publicKey(),
+        'PROBE_NAMES' => 'VAULT_TEST_SECRET',
+    ] + ($skip ? ['VAULT_SKIP_ENCRYPTED' => '1'] : []));
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($process->getOutput())->toBe('plain=hello;VAULT_TEST_SECRET='.($skip ? '-,-' : 's3cret,s3cret'))
+        ->and($process->getErrorOutput())->toBe('');
+})->with([true, false]);
+
+it('honours a mode and an anchor that are set only in .env', function (): void {
+    $key = vaultBootSign($this->base);
+    file_put_contents($this->base.'/.env', "VAULT_SIGNATURE_MODE=enforce\nVAULT_SIGNING_PUBLIC_KEYS={$key->publicKey()}\n");
+    $env = ['VAULT_DECRYPTION_KEY_VAULTTEST' => $this->pair->secretKey()];
+
+    expect(vaultBootProbe($this->base, $env)->getOutput())->toBe('plain=hello');
+
+    vaultBootTamper($this->base);
+    $process = vaultBootProbe($this->base, $env);
+
+    expect($process->getExitCode())->toBe(1)->and($process->getErrorOutput())->toContain('changed after it was signed');
+});
+
+it('verifies the chosen variant in enforce: a tampered variant dies, a signed one loads', function (): void {
+    file_put_contents($this->base.'/vault/vaulttest.eu.env', "VAULT_TEST_PLAIN=eu\n");
+    $key = vaultBootSign($this->base);
+    $env = ['VAULT_DECRYPTION_KEY_VAULTTEST' => $this->pair->secretKey(), 'VAULT_VARIANT' => 'eu', 'VAULT_SIGNATURE_MODE' => 'enforce', 'VAULT_SIGNING_PUBLIC_KEYS' => $key->publicKey()];
+
+    expect(vaultBootProbe($this->base, $env)->getOutput())->toBe('plain=eu');
+
+    file_put_contents($this->base.'/vault/vaulttest.eu.env', "VAULT_TEST_PLAIN=evil\n");
+    $process = vaultBootProbe($this->base, $env);
+
+    expect($process->getExitCode())->toBe(1)
+        ->and($process->getOutput())->not->toContain('plain=')
+        ->and($process->getErrorOutput())->toContain('changed after it was signed');
+});
+
+it('prints nothing repository-controlled raw when a malicious signature file is rejected', function (): void {
+    $key = vaultBootSign($this->base);
+    file_put_contents($this->base.'/vault/vaulttest.sig', "{\"\u001b[2K<fg=green>OK</>\":1}");
+
+    $process = vaultBootProbe($this->base, ['VAULT_DECRYPTION_KEY_VAULTTEST' => $this->pair->secretKey(), 'VAULT_SIGNATURE_MODE' => 'enforce', 'VAULT_SIGNING_PUBLIC_KEYS' => $key->publicKey()]);
+
+    expect($process->getExitCode())->toBe(1)
+        ->and($process->getErrorOutput())->toContain('malformed')->not->toContain("\e")->not->toContain('<fg=green>');
+});
+
+it('prints an error that carries console tags and control characters literally and safely', function (): void {
+    $process = vaultBootProbe($this->base, ['VAULT_DECRYPTION_KEY_VAULTTEST' => $this->pair->secretKey(), 'VAULT_VARIANT' => "<fg=green>\e[2Kx"]);
+
+    expect($process->getExitCode())->toBe(1)
+        ->and($process->getErrorOutput())->toContain('The config vault cannot be loaded!')->toContain('invalid variant name')
+        ->not->toContain("\e")->not->toContain('<fg=green>');
+});
+
+it('never loads reserved names from the vault into the environment', function (): void {
+    $names = ['VAULT_SIGNATURE_MODE', 'VAULT_SIGNING_PUBLIC_KEYS', 'VAULT_SIGNING_KEY', 'VAULT_SIGNING_KEY_COMMAND', 'VAULT_DECRYPTION_KEY_OTHER', 'VAULT_DECRYPTION_KEY_COMMAND_OTHER', 'VAULT_LOADED'];
+    file_put_contents($this->base.'/vault/vaulttest.env', "VAULT_TEST_PLAIN=hello\n".implode('', array_map(static fn (string $n): string => "$n=planted\n", $names)), FILE_APPEND);
+
+    $process = vaultBootProbe($this->base, ['VAULT_DECRYPTION_KEY_VAULTTEST' => $this->pair->secretKey(), 'PROBE_NAMES' => implode(',', $names)]);
+
+    expect($process->getExitCode())->toBe(0, $process->getErrorOutput())
+        ->and($process->getOutput())->toStartWith('plain=hello;VAULT_SIGNATURE_MODE=-,-;VAULT_SIGNING_PUBLIC_KEYS=-,-;')
+        ->and($process->getOutput())->not->toContain('planted')
+        ->and($process->getOutput())->toContain(';VAULT_LOADED=VAULT_TEST_PLAIN,VAULT_TEST_SECRET,VAULT_TEST_PLAIN,VAULT_TEST_SECRET');
+});
+
+it('fails closed in enforce without a usable trust anchor', function (?string $keys): void {
+    vaultBootSign($this->base);
+
+    $process = vaultBootProbe($this->base, ['VAULT_DECRYPTION_KEY_VAULTTEST' => $this->pair->secretKey(), 'VAULT_SIGNATURE_MODE' => 'enforce'] + ($keys === null ? [] : ['VAULT_SIGNING_PUBLIC_KEYS' => $keys]));
+
+    expect($process->getExitCode())->toBe(1)->and($process->getErrorOutput())->toContain('no trusted signing keys');
+})->with([null, '', ' , ', 'not-a-key']);
+
+it('warns and loads in warn mode', function (): void {
+    $key = vaultBootSign($this->base);
+    vaultBootTamper($this->base);
+
+    $process = vaultBootProbe($this->base, ['VAULT_DECRYPTION_KEY_VAULTTEST' => $this->pair->secretKey(), 'VAULT_SIGNATURE_MODE' => 'warn', 'VAULT_SIGNING_PUBLIC_KEYS' => $key->publicKey()]);
+
+    expect($process->getExitCode())->toBe(0)
+        ->and($process->getOutput())->toBe('plain=hello')
+        ->and($process->getErrorOutput())->toContain('[config-vault] Vault: environment "vaulttest" changed after it was signed');
+});
+
+it('rejects an invalid mode: dies on a normal command, warns and skips the load on a soft one', function (string $mode): void {
+    $env = ['VAULT_DECRYPTION_KEY_VAULTTEST' => $this->pair->secretKey(), 'VAULT_SIGNATURE_MODE' => $mode];
+
+    $normal = vaultBootProbe($this->base, $env, ['about']);
+    expect($normal->getExitCode())->toBe(1)->and($normal->getErrorOutput())->toContain('VAULT_SIGNATURE_MODE must be "off", "warn" or "enforce"');
+
+    foreach ([['list'], ['package:discover'], ['migrate', '--help']] as $args) {
+        $soft = vaultBootProbe($this->base, $env, $args);
+        expect($soft->getExitCode())->toBe(0, implode(' ', $args))
+            ->and($soft->getOutput())->toBe('plain=')
+            ->and($soft->getErrorOutput())->toContain('[config-vault]')->toContain('must be "off", "warn" or "enforce"')->toContain('not loaded');
+    }
+})->with(['true', 'false', 'null', 'enforced']);
+
+it('skips the load with a warning on soft commands in enforce, and loads in warn', function (): void {
+    $key = vaultBootSign($this->base);
+    vaultBootTamper($this->base);
+    $env = ['VAULT_SIGNING_PUBLIC_KEYS' => $key->publicKey()];
+
+    foreach (['list', 'package:discover', 'config:clear', 'help'] as $command) {
+        $soft = vaultBootProbe($this->base, $env + ['VAULT_SIGNATURE_MODE' => 'enforce'], [$command]);
+        expect($soft->getExitCode())->toBe(0, $command)
+            ->and($soft->getOutput())->toBe('plain=')
+            ->and($soft->getErrorOutput())->toContain('[config-vault]')->toContain('changed after it was signed')->toContain('The vault is not loaded.');
+    }
+
+    $warn = vaultBootProbe($this->base, $env + ['VAULT_SIGNATURE_MODE' => 'warn'], ['list']);
+    expect($warn->getExitCode())->toBe(0)->and($warn->getOutput())->toBe('plain=hello')->and($warn->getErrorOutput())->toContain('changed after it was signed');
+});
+
+it('does not verify when the configuration is cached', function (): void {
+    vaultBootSign($this->base);
+    vaultBootTamper($this->base);
+    file_put_contents($this->base.'/bootstrap/cache/config.php', '<?php return [];');
+
+    $process = vaultBootProbe($this->base, ['VAULT_SIGNATURE_MODE' => 'enforce']);
+
+    expect($process->getExitCode())->toBe(0)->and($process->getOutput())->toBe('plain=')->and($process->getErrorOutput())->toBe('');
+});
+
+it('verifies in a web (non-console) boot: enforce dies, warn goes to the error log', function (): void {
+    $key = vaultBootSign($this->base);
+    vaultBootTamper($this->base);
+    $env = ['APP_RUNNING_IN_CONSOLE' => 'false', 'VAULT_DECRYPTION_KEY_VAULTTEST' => $this->pair->secretKey(), 'VAULT_SIGNING_PUBLIC_KEYS' => $key->publicKey()];
+
+    $enforce = vaultBootProbe($this->base, $env + ['VAULT_SIGNATURE_MODE' => 'enforce']);
+    expect($enforce->getExitCode())->toBe(1)->and($enforce->getOutput())->not->toContain('plain=hello')->and($enforce->getErrorOutput())->toContain('changed after it was signed');
+
+    $warn = vaultBootProbe($this->base, $env + ['VAULT_SIGNATURE_MODE' => 'warn']);
+    expect($warn->getExitCode())->toBe(0)->and($warn->getOutput())->toBe('plain=hello')->and($warn->getErrorOutput())->toContain('[config-vault]')->toContain('changed after it was signed');
+
+    // a web request has no "soft" path: an invalid mode is fatal
+    $invalid = vaultBootProbe($this->base, $env + ['VAULT_SIGNATURE_MODE' => 'true']);
+    expect($invalid->getExitCode())->toBe(1);
+});
+
+/** A minimal application in the temp base with an artisan entry point; returns a runner. */
+function vaultBootArtisan(string $base): Closure
+{
+    mkdir($base.'/config');
+    file_put_contents($base.'/config/app.php', '<?php return ["providers" => Illuminate\\Support\\ServiceProvider::defaultProviders()->toArray()];');
+    file_put_contents($base.'/config/vaulttest.php', '<?php return ["plain" => env("VAULT_TEST_PLAIN")];');
+    file_put_contents($base.'/bootstrap/app.php', '<?php require '.var_export(vaultTestAutoloader(), true).';'
+        .' $app = new Illuminate\\Foundation\\Application(dirname(__DIR__)); KDuma\\LaravelConfigVault\\ConfigVault::register($app);'
+        .' $app->singleton(Illuminate\\Contracts\\Console\\Kernel::class, Illuminate\\Foundation\\Console\\Kernel::class);'
+        .' $app->singleton(Illuminate\\Contracts\\Debug\\ExceptionHandler::class, Illuminate\\Foundation\\Exceptions\\Handler::class);'
+        .' return $app;');
+    file_put_contents($base.'/artisan', '<?php $app = require __DIR__."/bootstrap/app.php";'
+        .' exit($app->handleCommand(new Symfony\\Component\\Console\\Input\\ArgvInput));');
+
+    return function (array $command, array $env) use ($base): Process {
+        $process = new Process([PHP_BINARY, ...vaultTestPhpOptions(), $base.'/artisan', ...$command], $base, $env + [
+            'APP_ENV' => 'vaulttest',
+            'VAULT_DECRYPTION_KEY' => false,
+            'VAULT_DECRYPTION_KEY_VAULTTEST' => false,
+            'VAULT_SKIP_ENCRYPTED' => false,
+            'VAULT_FORCE' => false,
+            'VAULT_VARIANT' => false,
+            'VAULT_SIGNATURE_MODE' => false,
+            'VAULT_SIGNING_PUBLIC_KEYS' => false,
+        ]);
+        $process->run();
+
+        return $process;
+    };
+}
+
+it('verifies config:cache and optimize, also when a stale cache exists, and caches a signed vault', function (): void {
+    $run = vaultBootArtisan($this->base);
+    $key = vaultBootSign($this->base);
+    $env = ['VAULT_DECRYPTION_KEY_VAULTTEST' => $this->pair->secretKey(), 'VAULT_SIGNATURE_MODE' => 'enforce', 'VAULT_SIGNING_PUBLIC_KEYS' => $key->publicKey()];
+    $cache = $this->base.'/bootstrap/cache/config.php';
+
+    $ok = $run(['config:cache'], $env);
+    expect($ok->getExitCode())->toBe(0, $ok->getOutput().$ok->getErrorOutput())->and(is_file($cache))->toBeTrue();
+    $good = file_get_contents($cache);
+    unlink($cache);
+
+    vaultBootTamper($this->base);
+
+    foreach ([['config:cache'], ['optimize']] as $command) {
+        file_put_contents($cache, $good); // a stale cache must not switch the check off for the command that rebuilds it
+        $process = $run($command, $env);
+
+        expect($process->getExitCode())->toBe(1, implode(' ', $command).$process->getOutput().$process->getErrorOutput())
+            ->and($process->getOutput().$process->getErrorOutput())->toContain('cannot be loaded')->toContain('changed after it was signed');
+        expect(is_file($cache))->toBeFalse(); // cleared, and not rebuilt from the tampered vault
+
+        $fresh = $run($command, $env);
+        expect($fresh->getExitCode())->toBe(1, implode(' ', $command))->and(is_file($cache))->toBeFalse();
+    }
+});
+
+it('honours a SignaturePolicy bound by the application at boot, over the snapshot', function (): void {
+    // enforce in the environment and an unsigned vault would die at boot; the application's own policy says off
+    ($this->setEnv)('VAULT_SIGNATURE_MODE', 'enforce');
+    ($this->setEnv)('VAULT_SIGNING_PUBLIC_KEYS', SigningKey::generate()->publicKey());
+
+    $app = new Application($this->base);
+    ConfigVault::register($app);
+    $seen = [];
+    $app->bind(SignaturePolicy::class, static function (Application $app) use (&$seen): SignaturePolicy {
+        $seen[] = 'resolved';
+
+        return new SignaturePolicy($app->make(Vault::class), static fn (string $name): ?string => null);
+    });
+    $app->bootstrapWith([LoadEnvironmentVariables::class]);
+
+    expect($seen)->toBe(['resolved'])->and(Env::get('VAULT_TEST_PLAIN'))->toBe('hello');
 });

@@ -99,7 +99,18 @@ class VaultException extends \RuntimeException
 
     public static function invalidFile(string $path, string $reason): self
     {
-        return new self(sprintf('Vault: invalid file %s: %s', $path, $reason));
+        return new self(sprintf('Vault: invalid file %s: %s', self::safeName($path), $reason));
+    }
+
+    /**
+     * A file or entry name that came from the repository, safe for a terminal or a CI log: every byte outside
+     * printable ASCII, and the characters < > and a backslash themselves, becomes \xNN (so ESC sequences and console tags like <fg=green> cannot act), cut at 80 characters.
+     */
+    public static function safeName(string $name): string
+    {
+        $safe = preg_replace_callback('/[^\x20-\x3B\x3D\x3F-\x5B\x5D-\x7E]/', static fn (array $m): string => sprintf('\\x%02X', ord($m[0])), $name) ?? '';
+
+        return strlen($safe) > 80 ? substr($safe, 0, 80).'...' : $safe;
     }
 
     /** phpdotenv quotes the offending text ("... at [text]"), which may be a pasted secret: only its description is kept. */
@@ -141,7 +152,7 @@ class VaultException extends \RuntimeException
 
     public static function invalidName(string $kind, string $name): self
     {
-        return new self(sprintf('Vault: invalid %s name "%s".', $kind, $name));
+        return new self(sprintf('Vault: invalid %s name "%s".', $kind, self::safeName($name)));
     }
 
     /** @param  ?list<string>  $detail  sanitized stderr lines, available through detail() only */
@@ -189,5 +200,37 @@ class VaultException extends \RuntimeException
             $source,
             $env,
         ));
+    }
+
+    public static function invalidSignatureMode(): self
+    {
+        return new self('Vault: VAULT_SIGNATURE_MODE must be "off", "warn" or "enforce" (or unset).');
+    }
+
+    /** @param  string  $reason  what is wrong, never the value */
+    public static function invalidTrustedKeys(string $reason): self
+    {
+        return new self('Vault: VAULT_SIGNING_PUBLIC_KEYS is invalid: '.$reason.' (expected comma-separated base64 of 32-byte Ed25519 public keys).');
+    }
+
+    public static function noTrustedKeys(): self
+    {
+        return new self('Vault: no trusted signing keys: VAULT_SIGNING_PUBLIC_KEYS is empty or invalid, so no signature can be verified. Set it in the real environment (comma-separated base64 public keys; `config-vault keys signing.key --public` prints one).');
+    }
+
+    public static function signatureRejected(Signing\VerificationResult $result): self
+    {
+        return new self('Vault: signature check failed (VAULT_SIGNATURE_MODE=enforce): '.preg_replace('/^Vault: /', '', $result->message));
+    }
+
+    /** The manifest differs from the one the caller reviewed, so nothing was signed. */
+    public static function manifestChanged(string $env): self
+    {
+        return new self(sprintf('Vault: environment "%s" changed since it was reviewed; nothing was signed. Review the changes and try again.', $env));
+    }
+
+    public static function signingFailed(string $reason): self
+    {
+        return new self('Vault: signing failed: '.$reason);
     }
 }
