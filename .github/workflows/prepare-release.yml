@@ -1,7 +1,8 @@
 name: Prepare release
 
-# Manual: Actions -> Prepare release -> Run workflow (on main). Runs the tests, then bin/release bumps the versions,
-# commits to main, pushes annotated tags and starts release.yml for every tag (the registry credential trusts that workflow only).
+# Manual: Actions -> Prepare release -> Run workflow on main, or on a maintenance
+# branch X.Y.x for a patch of an older line. Runs the tests, then bin/release bumps the versions,
+# commits to the branch it runs on, pushes annotated tags and starts release.yml for every tag (the registry credential trusts that workflow only).
 # Pre-releases use X.Y.Z-beta.N (bump prerelease, prepatch/preminor/premajor, or custom).
 on:
   workflow_dispatch:
@@ -48,14 +49,14 @@ permissions:
 
 jobs:
   tests:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/') && endsWith(github.ref, '.x'))
     uses: ./.github/workflows/tests.yml
     permissions:
       contents: read
 
   release:
     needs: tests
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/') && endsWith(github.ref, '.x'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -73,6 +74,7 @@ jobs:
       - name: Prepare release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_BRANCH: ${{ github.ref_name }}
           PACKAGE: ${{ inputs.package }}
           BUMP: ${{ inputs.bump }}
           VERSION: ${{ inputs.version }}
