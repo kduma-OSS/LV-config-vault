@@ -11,11 +11,9 @@ name: Release
 # the registry needs a credential with the `publish` role and a `gh` secret that trusts this repository
 # (ref refs/tags/*, workflow .github/workflows/release.yml).
 #
-# config-vault-cli is published twice, independently: the PHAR as a Composer package (config-vault-cli), and as native binaries
-# (config-vault-cli-binary: micro.sfx of static-php-cli + the PHAR, one per target, built on a matching runner and smoke tested;
-# config-vault-cli-binary-publish: a generic package with the five binaries and SHA256SUMS in the registry, published only when all
-# five were built and tested). Both need only config-vault-cli-phar (builds and smoke tests the PHAR and the Composer zip, kept as
-# artifacts for 7 days), so a hiccup of one publish does not block the other, and "Re-run failed jobs" reuses the same bytes.
+# config-vault-cli-phar builds and smoke tests the PHAR and Composer zip. The Composer package and native binaries are published
+# independently to the registry. config-vault-cli-release waits for the Composer publish and all five native binary smoke tests,
+# then attaches the PHAR, five binaries and SHA256SUMS to the GitHub Release. "Re-run failed jobs" reuses the same artifacts.
 #
 # Normally started by "Prepare release" (bin/release): tags pushed with GITHUB_TOKEN do not trigger workflows, so it runs
 # `gh workflow run release.yml --ref <tag>`. A tag pushed by hand also works. Run workflow_dispatch only with a tag as the ref.
@@ -154,7 +152,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       id-token: write
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -174,14 +172,9 @@ jobs:
           registry: ${{ steps.registry.outputs.url }}
           archive: build/composer-package.zip
           version: ${{ needs.tag.outputs.version }}
-      - name: GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: bin/release-notes "$TAG"
 
   # Native binaries: micro.sfx (static-php-cli, bin/build-micro, cached by .github/actions/micro-sfx) with the PHAR appended.
-  # Independent of the Composer publish. A failed target fails the run before anything is published.
+  # Independent of the Composer publish. All targets must pass before publishing the binaries.
   config-vault-cli-binary:
     name: Binary (${{ matrix.target }})
     needs: [tag, config-vault-cli-phar]
@@ -232,6 +225,49 @@ jobs:
           retention-days: 7
           overwrite: true
           if-no-files-found: error
+
+  config-vault-cli-release:
+    needs: [tag, config-vault-cli, config-vault-cli-binary]
+    if: needs.tag.outputs.package == 'config-vault-cli'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: config-vault-phar
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: config-vault-binary-*
+          merge-multiple: true
+          path: release-assets
+      - name: Publish the GitHub Release and attachments
+        working-directory: release-assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mv -- config-vault config-vault.phar
+          assets=(
+            config-vault.phar
+            config-vault-linux-x86_64
+            config-vault-linux-aarch64
+            config-vault-macos-x86_64
+            config-vault-macos-arm64
+            config-vault-windows-x64.exe
+          )
+          for asset in "${assets[@]}"; do
+            if [[ ! -f $asset ]]; then
+              echo "::error::Missing release asset: $asset"
+              exit 1
+            fi
+          done
+          sha256sum -- "${assets[@]}" > SHA256SUMS
+          ../bin/release-notes "$TAG"
+          gh release upload "$TAG" --clobber "${assets[@]}" SHA256SUMS
 
   # One generic package kduma/config-vault-cli in the registry, a version with the five binaries and SHA256SUMS. Labels apply per
   # call, so there is one call per file; sreg appends files to the version within the registry's append window. skip-existing makes
