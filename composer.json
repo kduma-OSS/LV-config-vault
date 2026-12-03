@@ -11,7 +11,7 @@
                 "symlink": true,
                 "versions": {
                     "kduma/config-vault": "0.7.0",
-                    "kduma/laravel-config-vault": "0.7.0"
+                    "kduma/laravel-config-vault": "0.7.1"
                 }
             }
         }

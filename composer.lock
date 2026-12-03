@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "c76809c3bcd60e6461f89925d3112762",
+    "content-hash": "2e6b63e8373025d12c747672cebce7a4",
     "packages": [],
     "packages-dev": [
         {
@@ -1597,7 +1597,7 @@
             "dist": {
                 "type": "path",
                 "url": "packages/config-vault",
-                "reference": "8bda0546ac292e52829faf3d4de3e3d6fba9fd2e"
+                "reference": "680911dcd8ff0211f317d492d0fe6c9385b73a75"
             },
             "require": {
                 "ext-sodium": "*",
@@ -1645,11 +1645,11 @@
         },
         {
             "name": "kduma/laravel-config-vault",
-            "version": "0.7.0",
+            "version": "0.7.1",
             "dist": {
                 "type": "path",
                 "url": "packages/laravel-config-vault",
-                "reference": "3f696775ee9dce85f889adcad25dfea73b1e703f"
+                "reference": "519c4937c273bb22fbcb9299bd0f7483e811477f"
             },
             "require": {
                 "ext-sodium": "*",

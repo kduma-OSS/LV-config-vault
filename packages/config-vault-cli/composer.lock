@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "e0f63534af59fe4a3691d5a6743171fb",
+    "content-hash": "1e8f6baa1c1be16e8db9a4367e585807",
     "packages": [
         {
             "name": "brick/math",
@@ -1904,11 +1904,11 @@
         },
         {
             "name": "kduma/laravel-config-vault",
-            "version": "0.7.0",
+            "version": "0.7.1",
             "dist": {
                 "type": "path",
                 "url": "../laravel-config-vault",
-                "reference": "ae65553c9251a7ed02d877ad724dc468a537766a"
+                "reference": "ae23164dee45b2e23d0170236daf5b9e9c9f302f"
             },
             "require": {
                 "ext-sodium": "*",

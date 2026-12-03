@@ -20,7 +20,7 @@
             "options": {
                 "symlink": false,
                 "versions": {
-                    "kduma/laravel-config-vault": "0.7.0"
+                    "kduma/laravel-config-vault": "0.7.1"
                 }
             }
         }
@@ -30,7 +30,7 @@
         "ext-dom": "*",
         "ext-sodium": "*",
         "kduma/config-vault": "^0.7.0",
-        "kduma/laravel-config-vault": "^0.7.0",
+        "kduma/laravel-config-vault": "^0.7.1",
         "laravel-zero/framework": "^13.0",
         "laravel/prompts": "^0.3",
         "symfony/process": "^7.2",
